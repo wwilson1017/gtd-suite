@@ -27,6 +27,8 @@ AREA_STATUSES = ("active", "dropped")
 TODO_SOURCES = ("ui", "capture", "agent")
 
 MAX_TEXT_CHARS = 20_000
+# A Notes GTD note's body: high enough that nobody meets it in use.
+MAX_NOTE_BODY_CHARS = 1_000_000
 # Short-field caps, enforced at the SERVICE layer: bulk_update's fields dict
 # and the agent tools never pass through the typed Pydantic models, so the
 # models' max_length alone doesn't bound what reaches the UPDATE.
@@ -249,11 +251,11 @@ def validate_people(people) -> list[str]:
     return validate_tags(people, "people", "person")
 
 
-def validate_notes(notes, field: str = "notes") -> str:
-    """A long free-text field: notes, and a project's purpose and outcome."""
+def validate_notes(notes, field: str = "notes", max_chars: int = MAX_TEXT_CHARS) -> str:
+    """A long free-text field: notes, a project's purpose and outcome, a note's body."""
     text = str(notes or "")
-    if len(text) > MAX_TEXT_CHARS:
-        raise ValidationError(f"{field} too long (max {MAX_TEXT_CHARS} characters)")
+    if len(text) > max_chars:
+        raise ValidationError(f"{field} too long (max {max_chars:,} characters)")
     return text
 
 

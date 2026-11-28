@@ -76,7 +76,7 @@ export function Composer({ onCreated }: { onCreated: (note: Note) => void }) {
         rows={4}
         placeholder="Take a note… (markdown; - [ ] for a checklist, #tags anywhere)"
         aria-label="Note"
-        maxLength={20000}
+        maxLength={1_000_000}
         readOnly={saving}
         className={`${fieldCls} resize-y text-base sm:text-sm`}
       />

@@ -126,6 +126,38 @@ def test_search_by_tag_and_status_and_tag_counts(L):
             notes.search(L, **bad)
 
 
+def test_a_note_carries_its_first_hundred_distinct_tags():
+    body = "#t0 #T0 " + " ".join(f"#t{n}" for n in range(60_000))
+    tags = notes.tags_of(body)
+    assert tags == [f"t{n}" for n in range(notes.MAX_TAGS)] and notes.MAX_TAGS == 100
+
+
+def test_the_tag_strip_holds_the_most_used_tags(L, monkeypatch):
+    monkeypatch.setattr(notes, "TAG_COUNTS", 2)
+    notes.create(L, body="#a #b #c")
+    notes.create(L, body="#c #b")
+    assert notes.tag_counts(L) == [{"tag": "b", "count": 2}, {"tag": "c", "count": 2}]
+
+
+def test_a_page_of_long_notes_ends_early_and_the_next_one_picks_up(L, monkeypatch, freeze):
+    monkeypatch.setattr(notes, "PAGE_CHARS", 50)
+    made = []
+    for n in range(5):
+        freeze(f"2026-10-0{n + 1}T12:00:00Z")
+        made.append(notes.create(L, body=f"{n}" * 20)["id"])
+    newest = made[::-1]
+    pages, offset = [], 0
+    while offset is not None:
+        page = notes.search(L, offset=offset)
+        pages.append(ids(page))
+        offset = page["next_offset"]
+    assert pages == [newest[:2], newest[2:4], newest[4:]]
+    long = notes.create(L, body="x" * 60)["id"]  # past the budget alone: still a page
+    first = notes.search(L)
+    assert ids(first) == [long] and first["next_offset"] == 1
+    assert notes.search(L, limit=2)["next_offset"] == 1
+
+
 def test_a_snippet_is_one_line_around_the_first_hit():
     body = "x" * 200 + "\nthe needle\nis here" + "y" * 300
     snip = notes.snippet({"body": body}, "NEEDLE")
@@ -200,6 +232,9 @@ def test_the_notes_api_round_trip(new_list):
     assert c.get(f"{api}/notes", headers={"X-List": "999"}).status_code == 409
     cross = c.post(f"{api}/notes", json={"title": "x"}, headers={"Sec-Fetch-Site": "cross-site"})
     assert cross.status_code == 403
+    long = c.post(f"{api}/notes", json={"body": "z" * 25_000})
+    assert long.status_code == 200 and len(long.json()["body"]) == 25_000
+    assert c.post(f"{api}/notes", json={"body": "z" * (common.MAX_NOTE_BODY_CHARS + 1)}).status_code == 422
 
 
 # ── The agent link ────────────────────────────────────────────────────────────
@@ -230,6 +265,28 @@ async def test_an_agent_works_notes_over_mcp(connect, made):
         assert archived["notes"][0]["tags"] == ["home"]
         with pytest.raises(ToolError, match="Note not found"):
             await call(c, "note_get", id=999)
+
+
+@pytest.mark.anyio
+async def test_a_note_body_holds_a_million_characters_over_mcp(connect, made):
+    """Well past a todo's 20,000: create, rewrite, edit and append all reach the
+    new ceiling, and one character more is refused with nothing saved."""
+    cap = common.MAX_NOTE_BODY_CHARS
+    assert cap == 1_000_000 > common.MAX_TEXT_CHARS
+    lid = made["list_id"]
+    async with connect(link(made)) as c:
+        note = (await call(c, "note_create", body="a" * 25_000))["note"]
+        assert len(note["body"]) == 25_000
+        note = (await call(c, "note_update", id=note["id"], expected_version=1, body="b" * (cap - 12)))["note"]
+        await call(c, "note_append", id=note["id"], text="c" * 8)
+        await call(c, "note_edit", id=note["id"], old_str="b\n\nc", new_str="bxy\n\nc")
+        assert len(notes.get(lid, note["id"])["body"]) == cap
+        with pytest.raises(ToolError, match="body too long"):
+            await call(c, "note_append", id=note["id"], text="d")
+        with pytest.raises(ToolError, match="body too long"):
+            await call(c, "note_create", body="e" * (cap + 1))
+        assert len(notes.get(lid, note["id"])["body"]) == cap
+        assert notes.search(lid)["count"] == 1
 
 
 @pytest.mark.anyio

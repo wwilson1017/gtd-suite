@@ -239,7 +239,8 @@ NOTE_COMMANDS = {
         example={"request": "GET LINK?cmd=NOTE&id=12", "response": {"ok": True, "note": _NOTE}},
     ),
     "EXPORT_NOTES": Command(
-        f"Every note, archived ones too, whole, {notes.PAGE} a page: GET each answer's next_url until one has none.",
+        f"Every note, archived ones too, whole, up to {notes.PAGE} a page (fewer when notes are long): "
+        "GET each answer's next_url until one has none.",
         False,
         _cmd_export,
         args={"offset": Arg("integer", "the last page's next_offset")},
@@ -321,7 +322,7 @@ def _guide(ctx, row, today) -> dict:
         "reaches": ["notes"],
         "about": "The notes are Notes GTD: NOTES, NOTE, EXPORT_NOTES and the _NOTE commands.",
         "reads": {"notes": f"{ctx.mcp['url']}?cmd=NOTES&limit={notes.PAGE}"},
-        "limits": {"notes_per_list": cap, "notes_per_page": notes.PAGE, "note_body_chars": common.MAX_TEXT_CHARS},
+        "limits": {"notes_per_list": cap, "notes_per_page": notes.PAGE, "note_body_chars": common.MAX_NOTE_BODY_CHARS},
         "notes": {
             "tags": "inline #hashtags in the body; a heading's '# ' is not one",
             "checklists": "'- [ ] item' lines; EDIT_NOTE from '- [ ] item' to '- [x] item' ticks one",
