@@ -132,6 +132,13 @@ def test_a_body_of_many_thousand_tags_is_tagged_in_order():
     assert len(tags) == 60_000 and tags[:2] == ["t0", "t1"] and tags[-1] == "t59999"
 
 
+def test_the_tag_strip_holds_the_most_used_tags(L, monkeypatch):
+    monkeypatch.setattr(notes, "TAG_COUNTS", 2)
+    notes.create(L, body="#a #b #c")
+    notes.create(L, body="#c #b")
+    assert notes.tag_counts(L) == [{"tag": "b", "count": 2}, {"tag": "c", "count": 2}]
+
+
 def test_a_page_of_long_notes_ends_early_and_the_next_one_picks_up(L, monkeypatch, freeze):
     monkeypatch.setattr(notes, "PAGE_CHARS", 50)
     made = []

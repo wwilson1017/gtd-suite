@@ -31,6 +31,7 @@ FIELDS = frozenset({"title", "body", "color", "pinned", "status"})
 PAGE = 500  # notes per search page, at most
 PAGE_CHARS = 2_000_000  # body characters per search page: a page of long notes ends early
 SNIPPET_CHARS = 160
+TAG_COUNTS = 100  # tags in the app's tag strip, the most used first
 
 _COLS = (
     "id, title, body, tags, color, pinned, status, version, source, source_client, edited_by, created_at, updated_at"
@@ -189,13 +190,13 @@ def search(
 
 
 def tag_counts(list_id: int) -> list[dict]:
-    """Each tag of the active notes with how many carry it, the most used first."""
+    """The TAG_COUNTS most used tags of the active notes, with how many carry each."""
     return [
         dict(r)
         for r in db.get_db().execute(
             "SELECT t.value AS tag, COUNT(*) AS count FROM notes n, json_each(n.tags) t "
-            "WHERE n.list_id = ? AND n.status = 'active' GROUP BY t.value ORDER BY count DESC, tag",
-            (list_id,),
+            "WHERE n.list_id = ? AND n.status = 'active' GROUP BY t.value ORDER BY count DESC, tag LIMIT ?",
+            (list_id, TAG_COUNTS),
         )
     ]
 
