@@ -126,6 +126,31 @@ def test_search_by_tag_and_status_and_tag_counts(L):
             notes.search(L, **bad)
 
 
+def test_a_body_of_many_thousand_tags_is_tagged_in_order():
+    body = " ".join(f"#t{n}" for n in range(60_000)) + " #t0 #T1"
+    tags = notes.tags_of(body)
+    assert len(tags) == 60_000 and tags[:2] == ["t0", "t1"] and tags[-1] == "t59999"
+
+
+def test_a_page_of_long_notes_ends_early_and_the_next_one_picks_up(L, monkeypatch, freeze):
+    monkeypatch.setattr(notes, "PAGE_CHARS", 50)
+    made = []
+    for n in range(5):
+        freeze(f"2026-10-0{n + 1}T12:00:00Z")
+        made.append(notes.create(L, body=f"{n}" * 20)["id"])
+    newest = made[::-1]
+    pages, offset = [], 0
+    while offset is not None:
+        page = notes.search(L, offset=offset)
+        pages.append(ids(page))
+        offset = page["next_offset"]
+    assert pages == [newest[:2], newest[2:4], newest[4:]]
+    long = notes.create(L, body="x" * 60)["id"]  # past the budget alone: still a page
+    first = notes.search(L)
+    assert ids(first) == [long] and first["next_offset"] == 1
+    assert notes.search(L, limit=2)["next_offset"] == 1
+
+
 def test_a_snippet_is_one_line_around_the_first_hit():
     body = "x" * 200 + "\nthe needle\nis here" + "y" * 300
     snip = notes.snippet({"body": body}, "NEEDLE")

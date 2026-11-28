@@ -29,6 +29,7 @@ STATUSES = ("active", "archived")
 COLORS = ("", "red", "orange", "yellow", "green", "teal", "blue", "purple", "gray")
 FIELDS = frozenset({"title", "body", "color", "pinned", "status"})
 PAGE = 500  # notes per search page, at most
+PAGE_CHARS = 2_000_000  # body characters per search page: a page of long notes ends early
 SNIPPET_CHARS = 160
 
 _COLS = (
@@ -46,12 +47,12 @@ _LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s")
 def tags_of(body: str) -> list[str]:
     """The body's #hashtags outside code, lowercased, in first-seen order. Digits
     alone (#1, an issue number) are not a tag."""
-    tags: list[str] = []
+    tags: dict[str, None] = {}  # ordered and linear: a long body can hold many thousands
     for match in _TAG.finditer(_CODE.sub(" ", body)):
         tag = match.group(1).strip("/-").lower()
-        if tag and not tag.isdigit() and tag not in tags:
-            tags.append(tag)
-    return tags
+        if tag and not tag.isdigit():
+            tags.setdefault(tag)
+    return list(tags)
 
 
 def snippet(note: dict, query: str = "") -> str:
@@ -143,7 +144,9 @@ def search(
 ) -> dict:
     """Notes holding every word of `query` (title or body, any case) and `tag`:
     pinned first, then those with every word in the title, then the most recently
-    changed. `status` is active, archived or all."""
+    changed. `status` is active, archived or all. A page holds at most `limit` notes
+    and ends early, after one note at least, once its bodies pass PAGE_CHARS; the
+    sort reads ids alone, so long bodies are never sorted or all held at once."""
     if status != "all":
         _status(status)
     if not 1 <= limit <= PAGE:
@@ -164,18 +167,25 @@ def search(
         where.append("EXISTS (SELECT 1 FROM json_each(notes.tags) WHERE value = ?)")
         params.append(tag)
     in_title = " AND ".join(["title LIKE ? ESCAPE '\\'"] * len(words))
-    rows = (
-        db.get_db()
-        .execute(
-            f"SELECT {_COLS} FROM notes WHERE {' AND '.join(where)} ORDER BY pinned DESC, "
+    conn = db.get_db()
+    ids = [
+        r[0]
+        for r in conn.execute(
+            f"SELECT id FROM notes WHERE {' AND '.join(where)} ORDER BY pinned DESC, "
             + (f"({in_title}) DESC, " if words else "")
             + "updated_at DESC, id DESC LIMIT ? OFFSET ?",
             (*params, *[_like(w) for w in words], limit, offset),
         )
-        .fetchall()
-    )
-    notes = [_out(r) for r in rows]
-    return {"notes": notes, "count": len(notes), "next_offset": offset + limit if len(notes) == limit else None}
+    ]
+    notes, chars = [], 0
+    for note_id in ids:
+        note = _get(conn, list_id, note_id)
+        chars += len(note["body"])
+        if notes and chars > PAGE_CHARS:
+            break
+        notes.append(note)
+    more = len(notes) < len(ids) or len(ids) == limit
+    return {"notes": notes, "count": len(notes), "next_offset": offset + len(notes) if more else None}
 
 
 def tag_counts(list_id: int) -> list[dict]:

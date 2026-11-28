@@ -239,7 +239,8 @@ NOTE_COMMANDS = {
         example={"request": "GET LINK?cmd=NOTE&id=12", "response": {"ok": True, "note": _NOTE}},
     ),
     "EXPORT_NOTES": Command(
-        f"Every note, archived ones too, whole, {notes.PAGE} a page: GET each answer's next_url until one has none.",
+        f"Every note, archived ones too, whole, up to {notes.PAGE} a page (fewer when notes are long): "
+        "GET each answer's next_url until one has none.",
         False,
         _cmd_export,
         args={"offset": Arg("integer", "the last page's next_offset")},
