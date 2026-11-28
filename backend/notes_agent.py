@@ -321,7 +321,7 @@ def _guide(ctx, row, today) -> dict:
         "reaches": ["notes"],
         "about": "The notes are Notes GTD: NOTES, NOTE, EXPORT_NOTES and the _NOTE commands.",
         "reads": {"notes": f"{ctx.mcp['url']}?cmd=NOTES&limit={notes.PAGE}"},
-        "limits": {"notes_per_list": cap, "notes_per_page": notes.PAGE, "note_body_chars": common.MAX_TEXT_CHARS},
+        "limits": {"notes_per_list": cap, "notes_per_page": notes.PAGE, "note_body_chars": common.MAX_NOTE_BODY_CHARS},
         "notes": {
             "tags": "inline #hashtags in the body; a heading's '# ' is not one",
             "checklists": "'- [ ] item' lines; EDIT_NOTE from '- [ ] item' to '- [x] item' ticks one",

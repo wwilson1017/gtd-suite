@@ -75,6 +75,10 @@ def _color(value) -> str:
     return color
 
 
+def _body(value) -> str:
+    return common.validate_notes(value, "body", common.MAX_NOTE_BODY_CHARS)
+
+
 def _status(status) -> str:
     if status not in STATUSES:
         raise ValidationError(f"Invalid status '{status}'. Valid: {', '.join(STATUSES)}")
@@ -200,7 +204,7 @@ def create(
     source_client: str | None = None,
 ) -> dict:
     title = common.validate_short(title, "title")
-    body = common.validate_notes(body, "body")
+    body = _body(body)
     if not title and not body.strip():
         raise ValidationError("A note needs a title or a body")
     color = _color(color)
@@ -243,7 +247,7 @@ def update(list_id: int, note_id: int, fields: dict, version: int | None = None,
     if "title" in fields:
         sets["title"] = common.validate_short(fields["title"], "title")
     if "body" in fields:
-        sets["body"] = common.validate_notes(fields["body"], "body")
+        sets["body"] = _body(fields["body"])
     if "color" in fields:
         sets["color"] = _color(fields["color"])
     if "pinned" in fields:
@@ -280,7 +284,7 @@ def edit(list_id: int, note_id: int, old: str, new: str, by: str | None = None) 
             raise ValidationError(
                 f"old_str was found {found} times: include more of the surrounding text so it occurs once."
             )
-        _write(conn, note_id, {"body": common.validate_notes(note["body"].replace(old, new, 1), "body")}, by)
+        _write(conn, note_id, {"body": _body(note["body"].replace(old, new, 1))}, by)
         return _get(conn, list_id, note_id)
 
 
@@ -296,5 +300,5 @@ def append(list_id: int, note_id: int, text: str, by: str | None = None) -> dict
         body = note["body"].rstrip()
         last = body.rsplit("\n", 1)[-1]
         joint = "\n" if _LIST_ITEM.match(last) and _LIST_ITEM.match(text) else "\n\n"
-        _write(conn, note_id, {"body": common.validate_notes(f"{body}{joint}{text}" if body else text, "body")}, by)
+        _write(conn, note_id, {"body": _body(f"{body}{joint}{text}" if body else text)}, by)
         return _get(conn, list_id, note_id)
