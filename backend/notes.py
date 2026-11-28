@@ -32,6 +32,9 @@ PAGE = 500  # notes per search page, at most
 PAGE_CHARS = 2_000_000  # body characters per search page: a page of long notes ends early
 SNIPPET_CHARS = 160
 TAG_COUNTS = 100  # tags in the app's tag strip, the most used first
+# simplification: a note carries its first 100 distinct tags, which bounds tag search and the strip's
+# aggregation; a counts table kept on write when someone needs more
+MAX_TAGS = 100
 
 _COLS = (
     "id, title, body, tags, color, pinned, status, version, source, source_client, edited_by, created_at, updated_at"
@@ -46,13 +49,15 @@ _LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s")
 
 
 def tags_of(body: str) -> list[str]:
-    """The body's #hashtags outside code, lowercased, in first-seen order. Digits
-    alone (#1, an issue number) are not a tag."""
+    """The body's first MAX_TAGS distinct #hashtags outside code, lowercased, in
+    first-seen order. Digits alone (#1, an issue number) are not a tag."""
     tags: dict[str, None] = {}  # ordered and linear: a long body can hold many thousands
     for match in _TAG.finditer(_CODE.sub(" ", body)):
         tag = match.group(1).strip("/-").lower()
         if tag and not tag.isdigit():
             tags.setdefault(tag)
+            if len(tags) == MAX_TAGS:
+                break
     return list(tags)
 
 

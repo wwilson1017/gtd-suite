@@ -126,10 +126,10 @@ def test_search_by_tag_and_status_and_tag_counts(L):
             notes.search(L, **bad)
 
 
-def test_a_body_of_many_thousand_tags_is_tagged_in_order():
-    body = " ".join(f"#t{n}" for n in range(60_000)) + " #t0 #T1"
+def test_a_note_carries_its_first_hundred_distinct_tags():
+    body = "#t0 #T0 " + " ".join(f"#t{n}" for n in range(60_000))
     tags = notes.tags_of(body)
-    assert len(tags) == 60_000 and tags[:2] == ["t0", "t1"] and tags[-1] == "t59999"
+    assert tags == [f"t{n}" for n in range(notes.MAX_TAGS)] and notes.MAX_TAGS == 100
 
 
 def test_the_tag_strip_holds_the_most_used_tags(L, monkeypatch):
