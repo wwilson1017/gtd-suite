@@ -421,3 +421,30 @@ async def test_restore_keeps_revocation_and_repair_works(http, kit, store, capsy
     assert finish(fresh, {"date": "2026-11-30"})["url"] == first["url"]
     res = await http.post(store.path, headers={**ON_SITES, "X-Owner-Key": key}, content=b'{"op": "edit"}')
     assert res.status_code == 200
+
+
+# ── Owner-only data ───────────────────────────────────────────────────────────
+
+
+@pytest.mark.anyio
+async def test_owner_mode_refuses_visitors_and_keeps_owner_writes(http, store):
+    lid, sid = store.lid, store.page["id"]
+    sent = sites.add_record(name(store.page), "visitor", {"from": "visitor"})["id"]  # while shared
+    assert sites.update(lid, sid, data="owner")["data"] == "owner"
+    held = db.get_db().execute("SELECT data_bytes, data_records FROM sites WHERE id = ?", (sid,)).fetchone()
+    res = await http.post(store.path, headers=ON_SITES, content=b'{"from": "visitor"}')
+    assert res.status_code == 403 and res.json()["error"].startswith("This page only takes the owner's writes")
+    assert res.headers["access-control-allow-origin"] == "*"
+    after = db.get_db().execute("SELECT data_bytes, data_records FROM sites WHERE id = ?", (sid,)).fetchone()
+    assert tuple(after) == tuple(held)
+    key = sites.owner_key(lid, sid, "rotate")["owner_key"]
+    keyed = await http.post(store.path, headers={**ON_SITES, "X-Owner-Key": key}, content=b'{"op": "edit"}')
+    assert keyed.status_code == 200
+    added = sites.add_record(sid, "owner", {"op": "ack"}, list_id=lid)["id"]
+    for query in ("?last=20", "?last=20&by=visitor", "?since-id=0&last=20"):
+        answer = (await http.get(store.path + query, headers=ON_SITES)).json()
+        assert [r["id"] for r in answer["records"]] == [keyed.json()["id"], added], query
+    sites.update(lid, sid, data="shared")  # switching modes keeps every record
+    answer = (await http.get(store.path + "?last=20", headers=ON_SITES)).json()
+    assert [r["id"] for r in answer["records"]] == [sent, keyed.json()["id"], added]
+    assert len(sites.read_data(lid, sid)["records"]) == 3

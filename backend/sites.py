@@ -778,8 +778,8 @@ def _data_caps(conn, list_id: int) -> tuple[int, int]:
 
 
 def _data_setting_in(conn, list_id: int, value, row) -> str:
-    if value not in ("off", "collect", "shared"):
-        raise ValidationError("data must be 'off', 'collect' or 'shared'")
+    if value not in ("off", "collect", "shared", "owner"):
+        raise ValidationError("data must be 'off', 'collect', 'shared' or 'owner'")
     if row["kind"] != "page":
         raise ValidationError("Only a page can have data. Nothing was changed.")
     if value != "off":
@@ -819,7 +819,8 @@ def _data_page(path: str, *, conn=None):
 
 
 class OwnerKeyRefused(ValidationError):
-    """An X-Owner-Key write whose key is not the page's current one (403, never stored)."""
+    """An X-Owner-Key write whose key is not the page's current one, or a visitor's write to
+    an owner-only page (403, never stored)."""
 
 
 def _record(data) -> tuple[dict, str, int, list]:
@@ -842,6 +843,8 @@ def add_record(site_id_or_code, by: str, data, *, list_id: int | None = None) ->
     with db.transaction() as conn:
         if by == "visitor" and list_id is None:
             row = _data_page(site_id_or_code, conn=conn)
+            if row["data"] == "owner":
+                raise OwnerKeyRefused("This page only takes the owner's writes. Nothing was stored.")
         elif by == "owner" and list_id is not None:
             row = _row(conn, list_id, site_id_or_code, "page")
         else:
@@ -936,7 +939,7 @@ def page_data(path: str, pairs) -> dict:
         f"AND {servable})"
     )
     params = [row["id"], *live_params]
-    if row["data"] == "collect":
+    if row["data"] in ("collect", "owner"):
         by = "owner"
     if by is not None:
         sql += " AND by = ?"

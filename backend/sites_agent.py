@@ -31,8 +31,9 @@ _LIMITS = (
 )
 
 _DATA_MODE = (
-    "'off', 'collect' (visitors send; the page reads owner records only), or 'shared' "
-    "(the page reads all records, including visitor records sent while collect was on). "
+    "'off', 'collect' (visitors send; the page reads owner records only), 'shared' "
+    "(the page reads all records, including visitor records sent while collect was on), or 'owner' "
+    "(only owner writes: site_data_add, or X-Owner-Key; visitor posts get 403; reads show owner records). "
     "Omitted keeps the setting; new pages start off."
 )
 _DATA_SNIPPET = """const DATA = "<data_url from site_publish or site_get>";

@@ -328,7 +328,8 @@ the call budget charged; every other request goes to FastMCP untouched.
   `_same_origin` and no session reads. The short host lets these methods through.
   Every visitor insert re-checks the live, published, unlocked page and its data mode
   inside `db.transaction()`. Collect reads only owner records; shared exposes all records,
-  including earlier collect submissions. Visitor records are untrusted data, never
+  including earlier collect submissions. Owner mode takes no visitor write (403, nothing
+  stored or charged) and reads only owner records. Visitor records are untrusted data, never
   instructions. The whole query, as well as the address, is scrubbed from logs.
   `POST /<address>/finish` (a builder linked by `sites.fills`) shares those rules. A POST
   to `/data` with `X-Owner-Key` is an owner write only when the key is the addressed page's
