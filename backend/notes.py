@@ -92,12 +92,30 @@ def _status(status) -> str:
     return status
 
 
+def _account(conn, list_id: int) -> tuple[bool, bool, str | None]:
+    """(verified, hosted, plan): what the list's caps are picked by."""
+    row = conn.execute(f"SELECT {plan_caps.PLAN_COLUMNS} FROM lists WHERE id = ?", (list_id,)).fetchone()
+    return bool(row and row["email_verified_at"]), settings.open_signup(), plans.of(row) if row else None
+
+
+def _check_body(conn, list_id: int, body: str, before: str = "") -> None:
+    """Refuse a body past the list's limit (common.note_body_cap_for). One no longer
+    than it was passes, so a long note kept after its email was removed can still be
+    edited. Past the account's limit is always the unconfirmed case: _body has
+    already refused anything past the ceiling."""
+    limit = common.note_body_cap_for(*_account(conn, list_id))
+    if len(body) <= limit or len(body) <= len(before):
+        return
+    raise ValidationError(
+        f"A note holds {limit:,} characters until an email is confirmed in {apps.settings_page()}; "
+        f"this one would hold {len(body):,}. Nothing was changed."
+    )
+
+
 def _check_cap(conn, list_id: int) -> None:
     """Refuse one more note once the list holds its cap (common.note_cap_for).
     Archived notes count: nothing is ever deleted."""
-    row = conn.execute(f"SELECT {plan_caps.PLAN_COLUMNS} FROM lists WHERE id = ?", (list_id,)).fetchone()
-    verified, hosted = bool(row and row["email_verified_at"]), settings.open_signup()
-    plan = plans.of(row) if row else None
+    verified, hosted, plan = _account(conn, list_id)
     cap = common.note_cap_for(verified, hosted, plan)
     n = conn.execute("SELECT COUNT(*) FROM notes WHERE list_id = ?", (list_id,)).fetchone()[0]
     if n < cap:
@@ -227,6 +245,7 @@ def create(
     client = common.clean_source_client(source_client)
     with db.transaction() as conn:
         _check_cap(conn, list_id)
+        _check_body(conn, list_id, body)
         now = common.now_iso()
         note_id = conn.execute(
             "INSERT INTO notes (list_id, title, body, tags, color, pinned, source, source_client, "
@@ -279,6 +298,8 @@ def update(list_id: int, note_id: int, fields: dict, version: int | None = None,
             )
         if not sets.get("title", note["title"]) and not sets.get("body", note["body"]).strip():
             raise ValidationError("A note needs a title or a body")
+        if "body" in sets:
+            _check_body(conn, list_id, sets["body"], note["body"])
         _write(conn, note_id, sets, by)
         return _get(conn, list_id, note_id)
 
@@ -300,7 +321,9 @@ def edit(list_id: int, note_id: int, old: str, new: str, by: str | None = None) 
             raise ValidationError(
                 f"old_str was found {found} times: include more of the surrounding text so it occurs once."
             )
-        _write(conn, note_id, {"body": _body(note["body"].replace(old, new, 1))}, by)
+        body = _body(note["body"].replace(old, new, 1))
+        _check_body(conn, list_id, body, note["body"])
+        _write(conn, note_id, {"body": body}, by)
         return _get(conn, list_id, note_id)
 
 
@@ -316,5 +339,7 @@ def append(list_id: int, note_id: int, text: str, by: str | None = None) -> dict
         body = note["body"].rstrip()
         last = body.rsplit("\n", 1)[-1]
         joint = "\n" if _LIST_ITEM.match(last) and _LIST_ITEM.match(text) else "\n\n"
-        _write(conn, note_id, {"body": _body(f"{body}{joint}{text}" if body else text)}, by)
+        grown = _body(f"{body}{joint}{text}" if body else text)
+        _check_body(conn, list_id, grown, note["body"])
+        _write(conn, note_id, {"body": grown}, by)
         return _get(conn, list_id, note_id)
