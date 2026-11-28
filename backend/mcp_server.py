@@ -319,6 +319,14 @@ FOLDER_KEY_TOOLS = frozenset(
 )
 
 
+# The tools that set up or mint a credential: the main agent link's alone, never a key's.
+MAIN_LINK_ONLY = {
+    "brain_setup": "Only the main agent link can set up a brain.",
+    "site_template": "Only the main agent link can link a page to a template.",
+    "site_owner_key": "Only the main agent link can see or change a page's owner key.",
+}
+
+
 def refusal(name: str) -> str | None:
     """Why this caller may not call the tool `name`, or None: its app is off (or
     outside the key's apps), a read key's write tool, or a folder-limited key's
@@ -328,8 +336,8 @@ def refusal(name: str) -> str | None:
         return None
     if (app == "brain" or (key and key["apps"] == "brain")) and not _brains.get():
         return "This link reaches no active brain"
-    if name == "brain_setup" and key is not None:
-        return "Only the main agent link can set up a brain."
+    if name in MAIN_LINK_ONLY and key is not None:
+        return MAIN_LINK_ONLY[name]
     if app not in _apps_on.get():
         return (
             "This key reaches Common Brain only."

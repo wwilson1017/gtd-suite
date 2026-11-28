@@ -247,6 +247,7 @@ class _ShortHost:
                     (len(parts) == 2 and method in ("GET", "HEAD"))
                     or (parts[2:] == ["unlock"] and method == "POST")
                     or (parts[2:] == ["data"] and method in ("GET", "POST", "OPTIONS"))
+                    or (parts[2:] == ["finish"] and method in ("POST", "OPTIONS"))
                 )
             )
             if not served:

@@ -847,6 +847,11 @@ def _migrate(conn: sqlite3.Connection) -> None:
     38. `brain_reads` (readlog.py): a new table, empty; account bookkeeping like `ai_tools`.
     39. `brain_contradictions` (brain.flag_contradiction): a new table (in _SCHEMA, which runs
         at every start before this), empty; nothing here, as step 23.
+    40. `sites.fills` (the template a builder page fills), `sites.owner_key` (a browser's key
+        for owner writes) and `sites.last_fill_at` (a template's last fill): plain added
+        columns, empty on every existing page.
+    41. `template_outputs` (sites.fill_template): a new table, empty; one output page per
+        template and date.
     """
     from backend import brain, lists, sites  # here, not at the top: lists imports this module
 
@@ -1094,6 +1099,22 @@ def _migrate(conn: sqlite3.Connection) -> None:
                 "item_kind TEXT, item_id INTEGER, target TEXT NOT NULL DEFAULT '')"
             )
             conn.execute("CREATE INDEX IF NOT EXISTS idx_brain_reads_list ON brain_reads(list_id, id)")
+            # Step 40: templates others fill in (sites.fill_template) and owner-keyed writes.
+            have = {r["name"] for r in conn.execute("PRAGMA table_info(sites)")}
+            for name, declaration in (("fills", "INTEGER"), ("owner_key", "TEXT"), ("last_fill_at", "TEXT")):
+                if name not in have:
+                    conn.execute(f"ALTER TABLE sites ADD COLUMN {name} {declaration}")
+            # Step 41: each template's output page per date. ON DELETE CASCADE, as step 32: a
+            # version that does not know the table can still delete a page or a list.
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS template_outputs ("
+                "list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE, "
+                "template_id INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE, "
+                "out_date TEXT NOT NULL, "
+                "site_id INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE, "
+                "UNIQUE(template_id, out_date))"
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_template_outputs_list ON template_outputs(list_id)")
             # After the rebuild: SQLite refuses to drop a table a trigger names.
             for trigger in _rev_triggers():
                 conn.execute(trigger)

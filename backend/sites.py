@@ -30,7 +30,7 @@ import sqlite3
 import string
 import threading
 import unicodedata
-from datetime import timedelta
+from datetime import date, timedelta
 from urllib.parse import unquote, urlsplit
 
 from backend.plans import caps as plan_caps
@@ -51,8 +51,9 @@ ADDRESS_RE = re.compile(r"(?:([a-z0-9-]{1,20})-)?([A-Za-z0-9]{10})")
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)  # keeps offsets
 _COLUMNS = (
     "id, kind, code, name, title, format, target, bytes, status, source, source_client, "
-    "created_at, updated_at, views, password_hash, note, folder, data, data_records, layout, size, expires_at, short_name, short_grace_until"
-)
+    "created_at, updated_at, views, password_hash, note, folder, data, data_records, layout, size, expires_at, short_name, short_grace_until, "
+    "fills"
+)  # never owner_key: only the keyed handlers select it
 
 
 def _host_label(name: str) -> str:
@@ -121,6 +122,7 @@ def _view(row, views: bool, content: bool = False) -> dict:
     if out["kind"] == "page":
         del out["target"]
         out["data_url"] = _path_address(row) + "/data"
+        out["finish_url"] = _path_address(row) + "/finish"
         if content:
             out["content"] = row["body"]
     else:
@@ -360,26 +362,31 @@ def publish(
     name, title = _name(name), _title(title, content, fmt)  # before the write lock
     note, folder = _note(note or ""), _folder(folder or "")
     with db.transaction() as conn:
-        _fits(size, _page_bytes(conn, list_id))  # again: the level may have changed since
-        _check_cap(conn, list_id, "page")
-        mode = _data_setting_in(conn, list_id, "off" if data is None else data, {"kind": "page", "password_hash": ""})
-        new_id = _insert(
-            conn,
-            list_id,
-            data=mode,
-            kind="page",
-            name=name,
-            title=title,
-            format=fmt,
-            body=content,
-            bytes=size,
-            size=size,
-            note=note,
-            folder=folder,
-            source=source,
-            source_client=source_client,
-        )
-        return _view(_row(conn, list_id, new_id), _shows_views(conn, list_id))
+        return _publish_in(conn, list_id, content, size, fmt, name, title, note, folder, data, source, source_client)
+
+
+def _publish_in(conn, list_id, content, size, fmt, name, title, note, folder, data, source, source_client) -> dict:
+    """A new page from checked values, inside the caller's transaction."""
+    _fits(size, _page_bytes(conn, list_id))  # again: the level may have changed since
+    _check_cap(conn, list_id, "page")
+    mode = _data_setting_in(conn, list_id, "off" if data is None else data, {"kind": "page", "password_hash": ""})
+    new_id = _insert(
+        conn,
+        list_id,
+        data=mode,
+        kind="page",
+        name=name,
+        title=title,
+        format=fmt,
+        body=content,
+        bytes=size,
+        size=size,
+        note=note,
+        folder=folder,
+        source=source,
+        source_client=source_client,
+    )
+    return _view(_row(conn, list_id, new_id), _shows_views(conn, list_id))
 
 
 def shorten(
@@ -440,66 +447,100 @@ def update(
         _may_lock(db.get_db(), list_id, _row(db.get_db(), list_id, site_id, kind))
         hashed = _hash_password(password)
     with db.transaction() as conn:
-        row = _row(conn, list_id, site_id, kind)
-        fields: dict = {}
-        if data is not None:
-            # Judged against the lock as this call leaves it ('' unlocks; a new password is
-            # caught by the composed check below), so unlock-and-turn-on is one update.
-            fields["data"] = _data_setting_in(
-                conn,
-                list_id,
-                data,
-                {"kind": row["kind"], "password_hash": "" if password == "" else row["password_hash"]},
-            )
-        if row["kind"] == "link" and (content is not None or fmt is not None):
-            raise ValidationError("A short link has no content or format. Nothing was changed.")
-        if row["kind"] == "link" and password is not None:
-            raise ValidationError("Only a page can have a password. Nothing was changed.")
-        if password == "":
-            fields["password_hash"] = ""
-        elif hashed is not None:
-            _may_lock(conn, list_id, row)
-            fields["password_hash"] = hashed
-        # Checked on the row as it will be, so one call can't lock a page and turn data on.
-        if fields.get("password_hash", row["password_hash"]) and fields.get("data", row["data"]):
-            raise ValidationError(
-                "A locked page cannot have data: turn data off first, or leave it unlocked. Nothing was changed."
-            )
-        if row["layout"] == "files" and fmt is not None and content is None:
-            raise ValidationError("A files page has no body format; supply content to replace it")
-        if content is not None:
-            if row["layout"] == "files":
-                fields["format"] = _format(fmt or "markdown")
-                conn.execute("DELETE FROM site_files WHERE site_id = ?", (site_id,))
-            fields["layout"] = "body"
-            fields["body"], fields["bytes"] = _content(content, _page_bytes(conn, list_id))
-            fields["size"] = fields["bytes"]
-            # A republish that still carries the old snippet (location.pathname + "/data")
-            # must stay on its path, or its data calls break on the host's "/".
-            fields["legacy_path"] = int(bool(row["legacy_path"]) and "location.pathname" in fields["body"])
-        if fmt is not None:
-            fields["format"] = _format(fmt)
-        if title is not None:
-            fields["title"] = _title(title)
-        if note is not None:
-            fields["note"] = _note(note)
-        if folder is not None:
-            fields["folder"] = _folder(folder)
-        if status is not None:
-            if status not in STATUSES:
-                raise ValidationError("status must be 'published' or 'unpublished'")
-            fields["status"] = status
-            if status == "published" and row["layout"] == "files" and content is None:
-                own = conn.execute("SELECT sites_own_host FROM lists WHERE id = ?", (list_id,)).fetchone()
-                if not own[0]:
-                    raise ValidationError(_needs_own_host())
-        if fields:
-            if set(fields) - {"note", "folder"}:  # filing and noting are not a change of the page
-                fields["updated_at"] = common.now_iso()
-            conn.execute(
-                f"UPDATE sites SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?", (*fields.values(), row["id"])
-            )
-        return _view(_row(conn, list_id, site_id), _shows_views(conn, list_id))
+        return _update_in(
+            conn,
+            list_id,
+            site_id,
+            content=content,
+            fmt=fmt,
+            title=title,
+            status=status,
+            password=password,
+            hashed=hashed,
+            note=note,
+            folder=folder,
+            data=data,
+            kind=kind,
+        )
+
+
+def _update_in(
+    conn,
+    list_id: int,
+    site_id,
+    *,
+    content=None,
+    fmt=None,
+    title=None,
+    status=None,
+    password=None,
+    hashed=None,
+    note=None,
+    folder=None,
+    data=None,
+    kind: str | None = None,
+) -> dict:
+    """update's change, inside the caller's transaction; ``hashed`` is the new password's hash."""
+    row = _row(conn, list_id, site_id, kind)
+    fields: dict = {}
+    if data is not None:
+        # Judged against the lock as this call leaves it ('' unlocks; a new password is
+        # caught by the composed check below), so unlock-and-turn-on is one update.
+        fields["data"] = _data_setting_in(
+            conn,
+            list_id,
+            data,
+            {"kind": row["kind"], "password_hash": "" if password == "" else row["password_hash"]},
+        )
+    if row["kind"] == "link" and (content is not None or fmt is not None):
+        raise ValidationError("A short link has no content or format. Nothing was changed.")
+    if row["kind"] == "link" and password is not None:
+        raise ValidationError("Only a page can have a password. Nothing was changed.")
+    if password == "":
+        fields["password_hash"] = ""
+    elif hashed is not None:
+        _may_lock(conn, list_id, row)
+        fields["password_hash"] = hashed
+    # Checked on the row as it will be, so one call can't lock a page and turn data on.
+    if fields.get("password_hash", row["password_hash"]) and fields.get("data", row["data"]):
+        raise ValidationError(
+            "A locked page cannot have data: turn data off first, or leave it unlocked. Nothing was changed."
+        )
+    if row["layout"] == "files" and fmt is not None and content is None:
+        raise ValidationError("A files page has no body format; supply content to replace it")
+    if content is not None:
+        if row["layout"] == "files":
+            fields["format"] = _format(fmt or "markdown")
+            conn.execute("DELETE FROM site_files WHERE site_id = ?", (site_id,))
+        fields["layout"] = "body"
+        fields["body"], fields["bytes"] = _content(content, _page_bytes(conn, list_id))
+        fields["size"] = fields["bytes"]
+        # A republish that still carries the old snippet (location.pathname + "/data")
+        # must stay on its path, or its data calls break on the host's "/".
+        fields["legacy_path"] = int(bool(row["legacy_path"]) and "location.pathname" in fields["body"])
+    if fmt is not None:
+        fields["format"] = _format(fmt)
+    if title is not None:
+        fields["title"] = _title(title)
+    if note is not None:
+        fields["note"] = _note(note)
+    if folder is not None:
+        fields["folder"] = _folder(folder)
+    if status is not None:
+        if status not in STATUSES:
+            raise ValidationError("status must be 'published' or 'unpublished'")
+        fields["status"] = status
+        if status == "published" and row["layout"] == "files" and content is None:
+            own = conn.execute("SELECT sites_own_host FROM lists WHERE id = ?", (list_id,)).fetchone()
+            if not own[0]:
+                raise ValidationError(_needs_own_host())
+    if fields:
+        if set(fields) - {"note", "folder"}:  # filing and noting are not a change of the page
+            fields["updated_at"] = common.now_iso()
+        conn.execute(
+            f"UPDATE sites SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?", (*fields.values(), row["id"])
+        )
+    return _view(_row(conn, list_id, site_id), _shows_views(conn, list_id))
 
 
 def list_sites(
@@ -575,6 +616,8 @@ def _delete_site_in(conn, list_id: int, site_id: int) -> None:
     _row(conn, list_id, site_id)
     _clear_data_in(conn, site_id)
     conn.execute("DELETE FROM site_files WHERE site_id = ?", (site_id,))
+    # A deleted output frees its date (the next fill makes a new page); a deleted template, its map.
+    conn.execute("DELETE FROM template_outputs WHERE site_id = ? OR template_id = ?", (site_id, site_id))
     conn.execute("DELETE FROM sites WHERE id = ? AND list_id = ?", (site_id, list_id))
 
 
@@ -775,7 +818,12 @@ def _data_page(path: str, *, conn=None):
     return row
 
 
-def add_record(site_id_or_code, by: str, data, *, list_id: int | None = None) -> dict:
+class OwnerKeyRefused(ValidationError):
+    """An X-Owner-Key write whose key is not the page's current one (403, never stored)."""
+
+
+def _record(data) -> tuple[dict, str, int, list]:
+    """A record checked and serialised, with the scalar fields it is indexed by."""
     data, body, size = _record_body(data)
     fields = []
     for key, value in data.items():
@@ -786,6 +834,11 @@ def add_record(site_id_or_code, by: str, data, *, list_id: int | None = None) ->
             fields.append((key, value))
             if len(fields) == 20:
                 break
+    return data, body, size, fields
+
+
+def add_record(site_id_or_code, by: str, data, *, list_id: int | None = None) -> dict:
+    _, body, size, fields = _record(data)
     with db.transaction() as conn:
         if by == "visitor" and list_id is None:
             row = _data_page(site_id_or_code, conn=conn)
@@ -793,26 +846,41 @@ def add_record(site_id_or_code, by: str, data, *, list_id: int | None = None) ->
             row = _row(conn, list_id, site_id_or_code, "page")
         else:
             raise ValidationError("Invalid record author")
-        site_id, account = row["id"], row["list_id"]
-        cap, records = _data_caps(conn, account)
-        held_sql = "SELECT COALESCE(SUM(data_bytes), 0) FROM sites WHERE list_id = ?"
-        held = conn.execute(held_sql, (account,)).fetchone()[0]
-        charged = max(1_000, size)
-        if held + charged > cap or row["data_records"] >= records:
-            raise DataFull("Page data is full. Use Clear all in the Simple Sites app's records view.")
-        at = common.now_iso()
-        rid = conn.execute(
-            "INSERT INTO site_data (site_id, list_id, by, created_at, body, bytes) VALUES (?, ?, ?, ?, ?, ?)",
-            (site_id, account, by, at, body, size),
-        ).lastrowid
-        conn.executemany(
-            "INSERT INTO site_data_fields (record_id, site_id, list_id, key, value) VALUES (?, ?, ?, ?, ?)",
-            [(rid, site_id, account, key, value) for key, value in fields],
-        )
-        conn.execute(
-            "UPDATE sites SET data_bytes = data_bytes + ?, data_records = data_records + 1 WHERE id = ?",
-            (charged, site_id),
-        )
+        return _add_record_in(conn, row, by, body, size, fields)
+
+
+def add_record_owner_keyed(path: str, key: str, data) -> dict:
+    """A browser's owner record: the key must be the addressed page's current owner key,
+    checked in the same transaction as the insert, so a rotation lands before or after it."""
+    _, body, size, fields = _record(data)
+    with db.transaction() as conn:
+        row = _data_page(path, conn=conn)
+        if not (key and row["owner_key"] and hmac.compare_digest(key.encode(), row["owner_key"].encode())):
+            raise OwnerKeyRefused("That owner key is not this page's current key. Nothing was stored.")
+        return _add_record_in(conn, row, "owner", body, size, fields)
+
+
+def _add_record_in(conn, row, by: str, body: str, size: int, fields: list) -> dict:
+    site_id, account = row["id"], row["list_id"]
+    cap, records = _data_caps(conn, account)
+    held_sql = "SELECT COALESCE(SUM(data_bytes), 0) FROM sites WHERE list_id = ?"
+    held = conn.execute(held_sql, (account,)).fetchone()[0]
+    charged = max(1_000, size)
+    if held + charged > cap or row["data_records"] >= records:
+        raise DataFull("Page data is full. Use Clear all in the Simple Sites app's records view.")
+    at = common.now_iso()
+    rid = conn.execute(
+        "INSERT INTO site_data (site_id, list_id, by, created_at, body, bytes) VALUES (?, ?, ?, ?, ?, ?)",
+        (site_id, account, by, at, body, size),
+    ).lastrowid
+    conn.executemany(
+        "INSERT INTO site_data_fields (record_id, site_id, list_id, key, value) VALUES (?, ?, ?, ?, ?)",
+        [(rid, site_id, account, key, value) for key, value in fields],
+    )
+    conn.execute(
+        "UPDATE sites SET data_bytes = data_bytes + ?, data_records = data_records + 1 WHERE id = ?",
+        (charged, site_id),
+    )
     return {"ok": True, "id": rid, "at": at}
 
 
@@ -841,13 +909,15 @@ def _record_batch(rows, limit: int, byte_limit: int) -> tuple[list[dict], bool]:
 def page_data(path: str, pairs) -> dict:
     conn = db.get_db()
     row = _data_page(path, conn=conn)
-    last, by, filters, seen = 1, None, [], set()
+    last, by, since, filters, seen = 1, None, None, [], set()
     for key, value in pairs:
         if key in seen:
             raise ValidationError("Duplicate data filter")
         seen.add(key)
         if key == "last":
             last = _data_int(value, 1, 20, "last")
+        elif key == "since-id":  # a hyphen no field name has (_DATA_KEY), so ?after= stays a filter
+            since = _data_int(value, 0, 2**63 - 1, "since-id")
         elif key == "by":
             if value not in ("visitor", "owner"):
                 raise ValidationError("by must be 'visitor' or 'owner'")
@@ -874,6 +944,11 @@ def page_data(path: str, pairs) -> dict:
     for key, value in filters:
         sql += " AND id IN (SELECT record_id FROM site_data_fields WHERE site_id = ? AND key = ? AND value = ?)"
         params.extend((row["id"], key, value))
+    if since is not None:  # forward, as read_data: oldest first after the cursor, and where to go on
+        rows = conn.execute(sql + " AND id > ? ORDER BY id ASC LIMIT ?", (*params, since, last + 1))
+        records, more = _record_batch(rows, last, 1_000_000)
+        cursor = records[-1]["id"] if records else since
+        return {"records": records, "next": cursor, "more": more, "owner_seen": row["data_read_at"]}
     rows = conn.execute(sql + " ORDER BY id DESC LIMIT ?", (*params, last))
     records, more = _record_batch(rows, last, 1_000_000)
     return {"records": records[::-1], "more": more, "owner_seen": row["data_read_at"]}
@@ -924,6 +999,111 @@ def clear_data(list_id: int, site_id: int) -> None:
     with db.transaction() as conn:
         _row(conn, list_id, site_id, "page")
         _clear_data_in(conn, site_id)
+
+
+# ── Templates others fill in ──────────────────────────────────────────────────
+# A builder page (data on, linked by sites.fills) posts a record to /finish; the record is
+# embedded in the template's one empty slot and published as that date's output page.
+
+RECORD_SLOT = '<script type="application/json" id="record"></script>'
+FILL_SECONDS = 60  # one successful fill a minute per template; failures never count
+
+
+class FillConflict(ValidationError):
+    """The pages' state refuses the fill: an unlinked builder, or an output taken down (409)."""
+
+
+class FillTooSoon(ValidationError):
+    """The template was filled less than a minute ago (429)."""
+
+
+def link_template(list_id: int, builder_id, template_id) -> dict:
+    """Link a builder page to the template its Finish fills (None unlinks it)."""
+    if template_id is not None and type(template_id) is not int:
+        raise ValidationError("template must be a page id, or null to unlink")
+    with db.transaction() as conn:
+        _row(conn, list_id, builder_id, "page")
+        if template_id is not None:
+            _row(conn, list_id, template_id, "page")
+        conn.execute("UPDATE sites SET fills = ? WHERE id = ?", (template_id, builder_id))
+        return _view(_row(conn, list_id, builder_id), _shows_views(conn, list_id))
+
+
+def owner_key(list_id: int, site_id, action) -> dict:
+    """A page's owner key for browser owner writes (X-Owner-Key): get, rotate or off."""
+    if action not in ("get", "rotate", "off"):
+        raise ValidationError("action must be 'get', 'rotate' or 'off'")
+    with db.transaction() as conn:
+        key = _row(conn, list_id, site_id, "page")["owner_key"]
+        if action != "get":
+            key = secrets.token_urlsafe(32) if action == "rotate" else None
+            conn.execute("UPDATE sites SET owner_key = ? WHERE id = ?", (key, site_id))
+    return {"owner_key": key}
+
+
+def _fill_in(conn, list_id: int, template_id, record: dict, source: str, source_client) -> dict:
+    """Publish ``record`` into the template as its date's output page (the same page again
+    for the same date), inside the caller's transaction: any refusal rolls all of it back."""
+    template = _row(conn, list_id, template_id, "page")
+    servable, params = _servable_sql()
+    if (
+        not conn.execute(f"SELECT 1 FROM sites WHERE id = ? AND {servable}", (template["id"], *params)).fetchone()
+        or template["password_hash"]
+        or template["layout"] != "body"
+        or template["format"] != "html"
+        or template["body"].count(RECORD_SLOT) != 1
+    ):
+        raise ValidationError(f"The template must be a published, unlocked HTML page with exactly one {RECORD_SLOT}")
+    out_date = record.get("date")
+    try:
+        date.fromisoformat(out_date if isinstance(out_date, str) and len(out_date) == 10 else "")
+    except ValueError:
+        raise ValidationError("record.date must be a YYYY-MM-DD date. Nothing was stored.") from None
+    now = common.utcnow()
+    if template["last_fill_at"] and template["last_fill_at"] > common.to_iso(now - timedelta(seconds=FILL_SECONDS)):
+        raise FillTooSoon("This template was published less than a minute ago. Wait a minute and try again.")
+    conn.execute("UPDATE sites SET last_fill_at = ? WHERE id = ?", (common.to_iso(now), template["id"]))
+    # "<" escaped, so nothing in the record can close the script element.
+    embedded = json.dumps(record).replace("<", "\\u003c")
+    output = template["body"].replace(RECORD_SLOT, RECORD_SLOT.replace("><", f">{embedded}<"), 1)
+    title = record.get("title") if isinstance(record.get("title"), str) else None
+    mapped = conn.execute(
+        "SELECT site_id FROM template_outputs WHERE template_id = ? AND out_date = ?", (template["id"], out_date)
+    ).fetchone()
+    if mapped:
+        if _row(conn, list_id, mapped[0], "page")["status"] != "published":
+            raise FillConflict("The owner took this meeting down. Nothing was stored.")
+        return _update_in(conn, list_id, mapped[0], content=output, title=title or None)
+    content, size = _content(output, _page_bytes(conn, list_id))
+    page = _publish_in(
+        conn, list_id, content, size, "html", "", _title(title, content, "html"), "", "", None, source, source_client
+    )
+    conn.execute(
+        "INSERT INTO template_outputs (list_id, template_id, out_date, site_id) VALUES (?, ?, ?, ?)",
+        (list_id, template["id"], out_date, page["id"]),
+    )
+    return page
+
+
+def fill_template(list_id: int, template_id, record, *, source_client: str | None = None) -> dict:
+    """The chat path: fill the template with ``record``, storing no record."""
+    record = _record_body(record)[0]
+    with db.transaction() as conn:
+        page = _fill_in(conn, list_id, template_id, record, "agent", source_client)
+    return {"url": page["address"], "site_id": page["id"]}
+
+
+def finish(path: str, data) -> dict:
+    """A builder's Finish: its record stored (visitor) and published through its template,
+    in one transaction."""
+    record, body, size, fields = _record(data)
+    with db.transaction() as conn:
+        builder = _data_page(path, conn=conn)
+        if not builder["fills"]:
+            raise FillConflict("This page isn't linked to a meeting template. Nothing was stored.")
+        saved = _add_record_in(conn, builder, "visitor", body, size, fields)
+        page = _fill_in(conn, builder["list_id"], builder["fills"], record, "builder", None)
+    return {"ok": True, "record_id": saved["id"], "url": page["address"]}
 
 
 # ── Locked pages ────────────────────────────────────────────────────────
