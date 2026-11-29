@@ -12,6 +12,8 @@ else is reached by a token in the path, where an unknown or rotated token is a
                                   account routes (email, sign-in link, apps on/off,
                                   restore, sign out)
     POST /api/c/{capture token}   write-only inbox drop
+    GET  /api/b/{board token}     a board link (board_links.py): one board's open cards;
+                                  POST …/cards adds one, POST …/cards/{id}/done completes one
     POST /api/lists               create a list and sign this browser in to it
     GET  /api/config              what this server offers, and whether this browser is signed in
     POST /api/signin              mail sign-in links for an address's confirmed lists (always the same answer)
@@ -44,6 +46,7 @@ from typing import cast
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
 
 from backend.plans import routes as plan_routes
 from backend.plans import plans
@@ -51,6 +54,7 @@ from backend.plans import extension
 from backend.plans import settings as plan_settings
 from backend import (
     apps,
+    board_links,
     brain,
     common,
     connect,
@@ -116,6 +120,8 @@ _MAX_BODY_BYTES = 64 * 1024
 create_limiter = IPRateLimiter(window=3600, max_hits=10)  # lists per IP
 capture_ip_limiter = IPRateLimiter(window=60, max_hits=30)  # one NAT firing captures
 capture_token_limiter = IPRateLimiter(window=60, max_hits=30)  # one link, however many IPs
+board_ip_limiter = IPRateLimiter(window=60, max_hits=60)  # a room of phones on one NAT
+board_token_limiter = IPRateLimiter(window=60, max_hits=60)  # one board link, however many IPs
 # Writes per LIST (keyed on its id, so new links or sessions do not reset it), whoever sends them.
 write_limiter = IPRateLimiter(window=60, max_hits=300)
 recover_limiter = IPRateLimiter(window=900, max_hits=5)  # mail requests per IP: sign-in, confirm
@@ -942,3 +948,82 @@ async def public_capture(token: str, request: Request):
             raise _wrong_token(request)
         raise
     return {"ok": True, "id": todo["id"]}
+
+
+# ── Public: board links ───────────────────────────────────────────────────────
+
+_BOARD_MAX_BYTES = 8 * 1024
+
+
+def _board_answer(body: dict | None, status: int = 200, headers: dict | None = None) -> Response:
+    """Every board-link answer, errors too: JSON, any origin, never cached."""
+    headers = {**_NO_STORE, "Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff", **(headers or {})}
+    if body is None:
+        return Response(status_code=status, headers=headers)
+    return JSONResponse(body, status_code=status, headers=headers)
+
+
+@router.api_route("/b/{token}", methods=["GET", "OPTIONS"])
+async def board_link(token: str, request: Request):
+    return await _board_link(token, request)
+
+
+@router.api_route("/b/{token}/cards", methods=["POST", "OPTIONS"])
+async def board_link_add(token: str, request: Request):
+    return await _board_link(token, request)
+
+
+@router.api_route("/b/{token}/cards/{card_id}/done", methods=["POST", "OPTIONS"])
+async def board_link_done(token: str, card_id: str, request: Request):
+    return await _board_link(token, request, card_id)
+
+
+async def _board_link(token: str, request: Request, card_id: str | None = None):
+    """A board link (board_links.py). The traffic limits run before the token is looked
+    up, as capture's do; a miss is a wrong link (404, then 429), never 401."""
+    if request.method == "OPTIONS":
+        return _board_answer(
+            None,
+            204,
+            {
+                "Access-Control-Allow-Methods": "GET, POST",
+                "Access-Control-Allow-Headers": "Content-Type",
+                "Access-Control-Max-Age": "600",
+            },
+        )
+    if not (board_ip_limiter.allow(client_ip(request)) and board_token_limiter.allow(token)):
+        return _board_answer({"ok": False, "error": "rate limit"}, 429, {"Retry-After": "60"})
+    payload: dict | None = {}
+    if request.method == "POST":
+        body = b""
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > _BOARD_MAX_BYTES:
+                return _board_answer({"ok": False, "error": "too large"}, 413)
+        try:
+            payload = json.loads(body or b"{}")
+        except (ValueError, RecursionError):
+            payload = None
+        if not isinstance(payload, dict):
+            return _board_answer({"ok": False, "error": "Invalid JSON"}, 400)
+    try:
+        if request.method == "GET":
+            answer = await asyncio.to_thread(board_links.read, token)
+        elif card_id is None:
+            answer = await asyncio.to_thread(board_links.add, token, payload.get("title"), payload.get("owner"))
+        elif card_id.isascii() and card_id.isdigit() and len(card_id) < 16:
+            answer = await asyncio.to_thread(board_links.done, token, int(card_id))
+        else:
+            return _board_answer({"ok": False, "error": "not found"}, 404)
+    except board_links.Gone:
+        status = ratelimit.wrong_token_status(request)
+        return _board_answer(
+            {"ok": False, "error": "not found"}, status, {"Retry-After": "600"} if status == 429 else None
+        )
+    except NotFoundError as e:
+        return _board_answer({"ok": False, "error": str(e)}, 404)
+    except ValidationError as e:
+        return _board_answer({"ok": False, "error": str(e)}, 400)
+    except ConflictError as e:
+        return _board_answer({"ok": False, "error": str(e)}, 409)
+    return _board_answer(answer)

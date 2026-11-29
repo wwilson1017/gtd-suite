@@ -64,6 +64,13 @@ def test_route_table_is_exactly_the_planned_surface(client):
         ("POST", f"{a}/restore"),
         ("GET", "/api/zip/{token}"),  # a one-use Sites zip ticket (site_routes.zip_link)
         ("POST", "/api/c/{token}"),
+        # A board link (board_links.py): one board's cards, add one, mark one done
+        ("GET", "/api/b/{token}"),
+        ("OPTIONS", "/api/b/{token}"),
+        ("POST", "/api/b/{token}/cards"),
+        ("OPTIONS", "/api/b/{token}/cards"),
+        ("POST", "/api/b/{token}/cards/{card_id}/done"),
+        ("OPTIONS", "/api/b/{token}/cards/{card_id}/done"),
         ("POST", "/api/lists"),
         ("POST", "/api/connect"),
         ("POST", "/api/connect/poll"),
@@ -78,6 +85,8 @@ def test_route_table_is_exactly_the_planned_surface(client):
         ("GET", f"{a}/boards/{{board_id}}"),
         ("PUT", f"{a}/boards/{{board_id}}"),
         ("GET", f"{a}/boards/{{board_id}}/archived"),
+        ("GET", f"{a}/boards/{{board_id}}/link"),
+        ("POST", f"{a}/boards/{{board_id}}/link"),
         ("POST", f"{a}/boards/{{board_id}}/columns"),
         ("PUT", f"{a}/columns/{{column_id}}"),
         ("POST", f"{a}/boards/{{board_id}}/cards"),

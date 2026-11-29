@@ -40,7 +40,7 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 
 from backend.plans import plans
 from backend.plans import extension
-from backend import apps, boards, common, lists, pages, recordings, service, settings
+from backend import apps, board_links, boards, common, lists, pages, recordings, service, settings
 from backend.common import NotFoundError, ValidationError
 from backend.models import TodoBulkUpdate, TodoCreate, TodoUpdate
 
@@ -626,6 +626,11 @@ def _card(ctx, args, body):
     return {"card": boards.get_card(ctx.list_id, args["id"], thread=True)}
 
 
+def _board_link(ctx, args, body):
+    _known(body, ("action",))
+    return board_links.link(ctx.list_id, args["project"], body.get("action"))
+
+
 def _create_project(ctx, args, body):
     _known(body, ("name", "notes", "columns", "template", "starts_on"))
     if body.get("template") not in (None, ""):
@@ -789,6 +794,20 @@ _BOARD_COMMANDS = {
                 "ok": True,
                 "project": {"id": 2, "columns": [{"name": "Doing", "done": False, "cards": [_CARD_EXAMPLE]}]},
             },
+        },
+    ),
+    "BOARD_LINK": Command(
+        "Get, rotate or turn off a project's board link: a public address where a page lists "
+        "its open cards, adds one (POST <url>/cards {title, owner?}) and marks one done "
+        "(POST <url>/cards/<id>/done).",
+        True,
+        _board_link,
+        args=_PROJECT_ARG,
+        body="action: 'get', 'rotate' or 'off'",
+        example={
+            "request": "POST LINK?cmd=BOARD_LINK&project=Safety",
+            "body": {"action": "rotate"},
+            "response": {"ok": True, "project": 2, "url": "https://todogtd.com/api/b/a-long-random-token"},
         },
     ),
     "CARD": Command(

@@ -30,6 +30,8 @@ backend/
                  cover; in Done = complete), labels; integer positions renumbered per move; a card
                  version refuses stale edits, and a move that names one (Todo's Undo of a card)
   board_routes.py  the board API under /api/app (same owner, X-List and no-store rules)
+  board_links.py  a board's public link (/api/b/<token>, router.py): one board's open cards, add, done;
+                 token in its own table (out of content, so a restore turns every link off)
   recordings.py  Projects GTD as Basecamp: everything in a project but its card table is a recording
                  (message, to-do list, group, to-do, subtask, comment, folder, document, link, event,
                  check-in question, answer) with comments, boosts, the activity trail (events),
