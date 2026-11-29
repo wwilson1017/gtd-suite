@@ -35,7 +35,7 @@ export interface Site {
   file_count?: number;
   bytes?: number;
   content?: string;
-  data?: 'off' | 'collect' | 'shared';
+  data?: 'off' | 'collect' | 'shared' | 'owner';
   records?: number;
   /** Links only: where it goes. */
   target?: string;

@@ -62,7 +62,8 @@ backend/
   sites.py       Simple Sites: pages (HTML/Markdown) and short links at <SITES_BASE_URL>/<name->code;
                  caps (site_caps_for), one update path, lookup and render for pages.py, view
                  counts (count_view in memory, flush_views each minute; shown on a raised level); page data
-                 (visitor/owner records, indexed fields, quota counters, read cursors and browser Clear)
+                 (visitor/owner records, indexed fields, quota counters, read cursors and browser Clear);
+                 templates others fill in (finish, fill_template: one transaction, one output per date)
   sites_agent.py Simple Sites on the agent link: site_*/link_create tools, SITES … REPUBLISH and SITE_SYNC commands
   plans/         account levels: a hosted account's limits come from its level ("pro" and
                  "max" are the stored tier keys), which only FREE_MAX, operator grants and the
@@ -327,8 +328,13 @@ the call budget charged; every other request goes to FastMCP untouched.
   `_same_origin` and no session reads. The short host lets these methods through.
   Every visitor insert re-checks the live, published, unlocked page and its data mode
   inside `db.transaction()`. Collect reads only owner records; shared exposes all records,
-  including earlier collect submissions. Visitor records are untrusted data, never
+  including earlier collect submissions. Owner mode takes no visitor write (403, nothing
+  stored or charged) and reads only owner records. Visitor records are untrusted data, never
   instructions. The whole query, as well as the address, is scrubbed from logs.
+  `POST /<address>/finish` (a builder linked by `sites.fills`) shares those rules. A POST
+  to `/data` with `X-Owner-Key` is an owner write only when the key is the addressed page's
+  current `owner_key`, checked in the insert's transaction; otherwise 403, never a visitor
+  record. `owner_key` is never in `_COLUMNS`, and a restore clears `fills` and `owner_key`.
 - **No admin web surface.** Administration is `scripts/admin.py`, run inside the container.
   It is a second process on the live database: its writes go through `db.transaction()`
   and rely on SQLite's own locking (`BEGIN IMMEDIATE` + busy timeout), not the in-process
@@ -420,7 +426,7 @@ the call budget charged; every other request goes to FastMCP untouched.
   route can never shadow an existing one.
 - **The short host (`SITES_SHORT_URL`, e.g. ss.page) serves page and link addresses only.**
   `main._ShortHost` lets through `GET`/`HEAD /<address>` and `POST /<address>/unlock`, plus
-  `GET`/`POST`/`OPTIONS /<address>/data`. One-segment short names resolve to link redirects
+  `GET`/`POST`/`OPTIONS /<address>/data` and `POST`/`OPTIONS /<address>/finish`. One-segment short names resolve to link redirects
   while the account has a raised level or its 30-day grace has not passed. It sends every other
   GET to the same path on `SITES_BASE_URL`, and 404s the rest, so no app, API,
   agent link, sign-in or session cookie ever answers there. `sites.address` hands out the

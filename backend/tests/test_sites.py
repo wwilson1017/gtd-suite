@@ -466,6 +466,9 @@ SITE_TOOLS = {
     "site_republish",
     "site_list",
     "site_get",
+    "site_template",
+    "site_owner_key",
+    "site_fill",
 }
 
 
@@ -492,8 +495,20 @@ async def test_the_tools_and_commands_answer_only_while_sites_is_on(connect, htt
     for name in SITE_TOOLS:  # nothing an agent reaches deletes
         assert tools[name].annotations.destructive_hint is False, name
     guide = (await http.get(f"/link/{made['agent_token']}")).json()
-    assert {"DECK_GUIDE", "SITES", "SITE", "PUBLISH", "SHORTEN", "UNPUBLISH", "REPUBLISH"} <= set(guide["commands"])
+    assert {
+        "DECK_GUIDE",
+        "SITES",
+        "SITE",
+        "PUBLISH",
+        "SHORTEN",
+        "UNPUBLISH",
+        "REPUBLISH",
+        "SITE_TEMPLATE",
+        "SITE_OWNER_KEY",
+        "SITE_FILL",
+    } <= set(guide["commands"])
     assert guide["howto"]["deck"].startswith("DECK_GUIDE:")
+    assert "X-Owner-Key" in guide["howto"]["fill_template"]
     assert not [n for n in guide["commands"] if "DELETE" in n]
     assert guide["limits"]["pages_per_list"] == 1 and guide["reads"]["sites"].endswith("?cmd=SITES")
 

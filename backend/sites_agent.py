@@ -16,7 +16,8 @@ from pathlib import Path
 from backend.plans import extension, plans
 from backend import agent_cmd, apps, common, db, mcp_server, settings, sites
 from backend.agent_cmd import Arg, Command
-from backend.mcp_server import _arg, _client_name, _list_id, _tool
+from backend.common import ValidationError
+from backend.mcp_server import _arg, _client_name, _key, _list_id, _tool
 
 _DECK_DIR = Path(__file__).with_name("deck_guide")
 _DECK_GUIDE = (_DECK_DIR / "guide.md").read_text(encoding="utf-8")
@@ -30,8 +31,9 @@ _LIMITS = (
 )
 
 _DATA_MODE = (
-    "'off', 'collect' (visitors send; the page reads owner records only), or 'shared' "
-    "(the page reads all records, including visitor records sent while collect was on). "
+    "'off', 'collect' (visitors send; the page reads owner records only), 'shared' "
+    "(the page reads all records, including visitor records sent while collect was on), or 'owner' "
+    "(only owner writes: site_data_add, or X-Owner-Key; visitor posts get 403; reads show owner records). "
     "Omitted keeps the setting; new pages start off."
 )
 _DATA_SNIPPET = """const DATA = "<data_url from site_publish or site_get>";
@@ -287,6 +289,65 @@ def site_data_add(
     return sites.add_record(id, "owner", data, list_id=_list_id.get())
 
 
+_FILL_GUIDE = (
+    "A deck others fill in: a whole HTML template page with exactly one empty "
+    + sites.RECORD_SLOT
+    + " (the deck guide's slot; window.deckRender(record) builds slides from it). "
+    "site_template / SITE_TEMPLATE links a builder page (data on) to it; the builder's script POSTs "
+    "the record, a JSON object with date (YYYY-MM-DD) and an optional title, to its finish_url, "
+    "and gets {ok, record_id, url}. site_fill / SITE_FILL does the same from chat and stores no record. "
+    "One output page per date: the same date again updates it at the same address. A template "
+    "publishes at most once a minute. site_owner_key / SITE_OWNER_KEY gives a page a key: a POST to "
+    "its data_url with the header X-Owner-Key stores an owner record (403 for a wrong or old key). "
+    "Only the main agent link links templates and sees owner keys."
+)
+
+
+def _main_link_only(name: str) -> None:
+    if _key.get() is not None:  # mcp_server.refusal refuses first; this holds for any other caller
+        raise ValidationError(mcp_server.MAIN_LINK_ONLY[name])
+
+
+def _fill_doc(fn):
+    fn.__doc__ = (fn.__doc__ or "") + " " + _FILL_GUIDE
+    return fn
+
+
+@_tool("Link a builder page to a template", read_only=False, app="sites")
+@_fill_doc
+def site_template(
+    builder: _arg(int, "The builder page's id (data on); its Finish fills the template"),
+    template: _arg(int | None, "The template page's id; null unlinks the builder"),
+) -> dict:
+    """Link a builder page to the template its Finish publishes into, or unlink it
+    (unpublishing the builder also stops it). Main agent link only."""
+    _main_link_only("site_template")
+    return {"site": sites.link_template(_list_id.get(), builder, template)}
+
+
+@_tool("Get or change a page's owner key", read_only=False, app="sites")
+def site_owner_key(
+    page: _arg(int, "The page's id"),
+    action: _arg(str, "'get' (the current key, or null), 'rotate' (a new key; the old one stops) or 'off'"),
+) -> dict:
+    """A page's owner key: a browser POST to its data_url with header X-Owner-Key and
+    this key stores an owner record. Main agent link only. Never put the key on a page
+    that others open."""
+    _main_link_only("site_owner_key")
+    return sites.owner_key(_list_id.get(), page, action)
+
+
+@_tool("Publish a record through a template", read_only=False, app="sites")
+@_fill_doc
+def site_fill(
+    template: _arg(int, "The template page's id"),
+    record: _arg(dict, "A JSON object with date (YYYY-MM-DD) and an optional title, at most 300,000 bytes"),
+) -> dict:
+    """Publish the record into the template as that date's page (the same date updates
+    the same page) and get {url, site_id}. Stores no record."""
+    return sites.fill_template(_list_id.get(), template, record, source_client=_client_name())
+
+
 # ── Agent Commands ────────────────────────────────────────────────────────────
 
 _PAGE_FIELDS = ("content", "format", "title", "name", "note", "folder", "data")
@@ -407,6 +468,21 @@ def _data(ctx, args, body):
     return sites.read_data(ctx.list_id, args["id"], args.get("since", 0), args.get("limit", 100))
 
 
+def _template(ctx, args, body):
+    agent_cmd._known(body, ("template",))
+    return {"site": sites.link_template(ctx.list_id, args["builder"], body.get("template"))}
+
+
+def _owner_key(ctx, args, body):
+    agent_cmd._known(body, ("action",))
+    return sites.owner_key(ctx.list_id, args["id"], body.get("action"))
+
+
+def _fill(ctx, args, body):
+    agent_cmd._known(body, ("record",))
+    return sites.fill_template(ctx.list_id, args["id"], body.get("record"), source_client=ctx.client)
+
+
 def _data_add(ctx, args, body):
     agent_cmd._known(body, ("data",))
     return sites.add_record(args["id"], "owner", body.get("data"), list_id=ctx.list_id)
@@ -467,6 +543,42 @@ COMMANDS = {
             "request": "POST LINK?cmd=SITE_DATA_ADD&id=3",
             "body": {"data": {"ack": 7}},
             "response": {"ok": True, "id": 8, "at": "2026-10-25T15:04:05.000Z"},
+        },
+    ),
+    "SITE_TEMPLATE": Command(
+        "Link a builder page to the template its Finish publishes into; template null unlinks it.",
+        True,
+        _template,
+        args={"builder": Arg("integer", "the builder page's id", required=True)},
+        body="template (the template page's id, or null)",
+        example={
+            "request": "POST LINK?cmd=SITE_TEMPLATE&builder=3",
+            "body": {"template": 4},
+            "response": {"ok": True, "site": {**_PAGE, "fills": 4}},
+        },
+    ),
+    "SITE_OWNER_KEY": Command(
+        "Get, rotate or turn off a page's owner key, for X-Owner-Key owner writes to its data_url.",
+        True,
+        _owner_key,
+        args=_SITE_ID,
+        body="action: 'get', 'rotate' or 'off'",
+        example={
+            "request": "POST LINK?cmd=SITE_OWNER_KEY&id=3",
+            "body": {"action": "rotate"},
+            "response": {"ok": True, "owner_key": "a long random key"},
+        },
+    ),
+    "SITE_FILL": Command(
+        "Publish a record into a template as that date's page (the same date updates it). Stores no record.",
+        True,
+        _fill,
+        args={"id": Arg("integer", "the template page's id", required=True)},
+        body="record (required JSON object: date YYYY-MM-DD, optional title, the slides' data)",
+        example={
+            "request": "POST LINK?cmd=SITE_FILL&id=4",
+            "body": {"record": {"date": "2026-11-30", "title": "Morning meeting"}},
+            "response": {"ok": True, "url": "https://simplesites.app/k7Qm2xPa9R", "site_id": 5},
         },
     ),
     "SITES": Command(
@@ -590,6 +702,7 @@ def _guide(ctx, row, today) -> dict:
             "deck": "DECK_GUIDE: read the presentation guide and copy its HTML template before making a deck",
             "file_sync": "SITE_SYNC: " + sites.SYNC_NEXT,
             "page_data": _DATA_GUIDE,
+            "fill_template": _FILL_GUIDE,
             "publish": "PUBLISH, then give the user the address from the answer",
             "update_page": "PUBLISH with ?id= and the whole new content: the address stays",
             "take_down": "UNPUBLISH; REPUBLISH brings it back. Only the user can delete",
