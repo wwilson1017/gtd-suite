@@ -117,8 +117,8 @@
       if (k !== i) s.querySelectorAll('video,audio').forEach(v => v.pause());
     });
     slides[i].querySelectorAll('.step').forEach(e => e.classList.toggle('shown', !!revealed));
-    // Only a real address keeps #N: in a srcdoc, blob or about: frame, replace() would navigate away.
-    if (/^https?:$/.test(location.protocol)) location.replace('#' + (i + 1));
+    // Only a real address or file keeps #N: in a srcdoc, blob or about: frame, replace() would navigate away.
+    if (/^(https?|file):$/.test(location.protocol)) location.replace('#' + (i + 1));
     $('num').textContent = (i + 1) + ' / ' + slides.length;
   }
   function next() { const s = slides[i].querySelector('.step:not(.shown)'); if (s) s.classList.add('shown'); else if (i < slides.length - 1) show(i + 1); }
