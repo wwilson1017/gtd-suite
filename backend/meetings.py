@@ -6,8 +6,9 @@ caller's client_ref and a JSON state with the pages' ids (and those of Builders 
 longer used, with whose they were), the hosts, the title, the boards' names and ids, and hashes of
 the create and repair that made it, to know a retry. Never a key or a token: the owner key is in
 `sites`, a board's in `board_links`, and neither is in any answer. The row is not content: a
-restore leaves it (it is how repair finds every page) and turns every grant off, and then only
-repair turns them back on (_Work.broken).
+restore leaves it (it is how repair finds every page) and turns every grant off. Until the Store
+has a key again, every change but a revoke waits for repair (_Work.broken), which also takes down
+what the restore brought back; an owner who makes a key in Sites first skips that.
 
 Every action is one transaction: a failure anywhere leaves everything as it was, and the same
 call can be sent again.
@@ -288,11 +289,20 @@ class _Work:
         """Take a host's Builder down and remember whose it was: a restore can bring it back."""
         page_id = self.state["builders"].pop(host)
         self.state["retired"].append(["builder", page_id, host])
-        self.take_down(page_id)
+        self.take_down_of(host)
+
+    def take_down_of(self, host: str) -> None:
+        """Every Builder the host has had, but not one they have now."""
+        for kind, page_id, *whose in self.state["retired"]:
+            if kind == "builder" and whose == [host]:
+                self.take_down(page_id)
 
     def take_down(self, page_id) -> None:
+        """Off, and unlinked: publishing it again gives nobody Finish."""
         if self.exists(page_id):
-            sites._update_in(self.conn, self.list_id, page_id, status="unpublished")
+            sites.link_template_in(self.conn, self.list_id, page_id, None)
+            if self.row_of(page_id)["status"] == "published":
+                sites._update_in(self.conn, self.list_id, page_id, status="unpublished")
 
     def board_urls(self, slides: list) -> dict:
         """The link of each board the slides use: the project by its id, else by name (a second
@@ -415,7 +425,7 @@ def _named(r: dict) -> list:
 
 def _repair(work: _Work, template: dict | None, hosts: list[str]) -> None:
     """After a restore, which can delete pages made since the snapshot and bring retired ones back
-    published: trust none. Keep the newest Store left, at a new address and under a new key, take
+    published: trust none. Keep the Store left, at a new address and under a new key, take
     everything else down, and start fresh Builders."""
     s = work.state
     dropped = [h for h, i in s["builders"].items() if h not in hosts and work.status(i, builder=True) == "working"]
@@ -427,7 +437,7 @@ def _repair(work: _Work, template: dict | None, hosts: list[str]) -> None:
     s["retired"].append(["store", s["store"]])
     stores = [r[1] for r in s["retired"] if r[0] == "store" and work.exists(r[1])]
     if stores:
-        s["store"] = max(stores)
+        s["store"] = stores[0]  # never two: a new one is made only when none is left
     s["retired"] = [r for r in s["retired"] if r != ["store", s["store"]] or not stores]
     _need(not work.down(), work.down())
     for role, mode in (("events", "shared"), ("meeting", "off"), ("setup", "off")):
@@ -461,24 +471,32 @@ def _repair(work: _Work, template: dict | None, hosts: list[str]) -> None:
 def _revoke(work: _Work, host: str) -> dict:
     """The host's Builder goes down and the Store moves to a new address, so their copy of the
     old one stops answering. Needs no template, project or board, and grants nothing: no key
-    changes, and a page that is down stays down."""
+    changes or is written, and a page that is down stays down."""
     s, note = work.state, {}
     work.retire(host)
     if work.exists(s["store"]):
-        url = lambda: sites._view(work.row_of(s["store"]), False)["data_url"]  # noqa: E731
-        old = url()
+        path = lambda: "/{name}-{code}/data".format(**work.row_of(s["store"]))  # noqa: E731
+        old = path()
         sites.new_address_in(work.conn, work.list_id, s["store"])
-        for page_id in s["builders"].values():  # only the address: the rest of the page stays as it is
-            work.conn.execute("UPDATE sites SET body = replace(body, ?, ?) WHERE id = ?", (old, url(), page_id))
+        for page_id in (*s["builders"].values(), s["setup"]):  # only the address: the rest of the page stays as it is
+            work.conn.execute(
+                "UPDATE sites SET body = replace(body, ?, ?), updated_at = ? WHERE id = ?",
+                (old, path(), common.now_iso(), page_id),
+            )
+        if work.exists(s["setup"]):
+            note["setup"] = (
+                f"Until the next refresh, Setup still lists {host}'s Builder link, which no longer opens, and offers "
+                f"{host} under Add host: the owner leaves both alone."
+            )
         try:
             work.record(s["store"], {"kind": "nextup", "op": "remove", "host": host})
-        except sites.DataFull as e:
+        except sites.DataFull:
             note["next_up"] = (
-                f"{host} is removed, but Next Up still lists them: {e} Then the owner takes them out of the rotation "
-                "on Setup."
+                f"{host} is removed, but Next Up still lists them, because page data is full. The owner frees space by "
+                "clearing other pages they no longer need in Simple Sites, never the Store: Clear all on the page with "
+                f"id {s['store']} destroys the meeting's template, hosts and history. Then they take {host} out of the "
+                "rotation on Setup. If the Store itself is at its limit of records, clearing other pages doesn't help."
             )
-        if work.exists(s["setup"]) and work.exists(s["events"]):
-            work.populate_setup()
     return note
 
 
@@ -548,7 +566,8 @@ def run(list_id: int, action, *, client_ref=None, template=None, hosts=None, hos
                     any(r[2:] == [who] for r in s["retired"]),
                     f"No Builder for {who!r}. Hosts: {', '.join(s['builders'])}.",
                 )
-                return {"meeting": work.answer(ref), "already_revoked": True}  # a retry
+                work.take_down_of(who)  # a retry, or one of their Builders was turned back on
+                return {"meeting": work.answer(ref), "already_revoked": True}
             note = _revoke(work, who)
             s.pop("repaired", None)
             work.save(ref)

@@ -187,9 +187,11 @@ tell them what it has and what differs, and ask before any change: don't `refres
   who already have a Builder, so a new name always comes through you.
 - **`revoke_host`** (`host`): **only when the person asks for that host to be removed**, never to make a list of hosts
   match; a host they didn't mention stays. It takes their Builder down, takes them out of Next Up, and moves the Store
-  to a new address, so their copy of the old one stops answering. Nothing else changes: the owner keeps the same Setup
-  link (reload it if it is open) and the other hosts their Builder links; a page that is down stays down. If the answer
-  has `next_up`, the host is removed but Next Up still lists them: tell the person why and what to do.
+  to a new address, so their copy of the old one stops answering. Otherwise only that address changes, in the other
+  Builders and Setup: the owner keeps the same Setup link and key (reload it if it is open) and the other hosts their
+  Builder links; a page that is down stays down. Setup's own list keeps the removed host's dead link until a `refresh`.
+  If the answer has `next_up`, the host is removed but Next Up still lists them: tell the person why and what to do.
+  Never turn a removed host's Builder back on.
   **What a revoked host keeps:** the page they saved still holds the board links and the Events address. They can read
   and change those boards until the owner turns the board link off or rotates it (then `refresh`), and they can send
   false "presented" records, which the owner corrects on Setup. Tell the owner.
@@ -200,7 +202,9 @@ tell them what it has and what differs, and ask before any change: don't `refres
   whose Builder works: list every host, and use `revoke_host` for one the person asked to remove. (After a restore no
   Builder works, so the hosts the owner confirms are the hosts.) Every Builder gets a new address to hand out, and the
   Store a new address and key; send `template` too if the answer asks for it. After a restore, repair soon: a Store that
-  was deleted and then restored answers at its old address, to a revoked host too, until the repair.
+  was deleted (by the owner, or by an earlier restore) and then restored answers at the address it had then, to a
+  revoked host too, until the repair. If the owner makes a new key in Simple Sites first, nothing asks for a repair: the
+  restored pages stay up, so have them turn the key off, then `repair`.
 
 A Builder shown as `not_working` is down, unlinked or deleted, maybe on purpose: don't hand it out. The owner turns it
 back on in Simple Sites, or asks you to revoke that host and add them again. An answer with `problem` names the page

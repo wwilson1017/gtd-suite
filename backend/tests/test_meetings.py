@@ -311,7 +311,10 @@ def test_revoke_moves_the_store(lid):
     for data in ({"kind": "nextup", "op": "out", "host": ANA}, {"kind": "today", "n": 1}, {"kind": "ideas", "n": 1}):
         sites.add_record(old["store"], "owner", data, list_id=lid)
     before, kept = records(lid, old["store"]), {h: html(lid, old["builders"][h]) for h in (ANA, "Ben")}
-    run(lid, "revoke_host", host=ODD)
+    setup = html(lid, old["setup"])
+    with db.transaction() as conn:
+        conn.execute("UPDATE sites SET updated_at = '1999' WHERE list_id = ?", (lid,))
+    answer = meetings.run(lid, "revoke_host", client_ref="daily", host=ODD)
     s = check_pages(lid)
     now = row(s["store"])
     assert list(s["builders"]) == [ANA, "Ben"] and s["store"] == old["store"] and len(sites.list_sites(lid)) == pages
@@ -320,9 +323,13 @@ def test_revoke_moves_the_store(lid):
     )
     for h in (ANA, "Ben"):  # the address changed in the other Builders, and nothing else did
         assert html(lid, s["builders"][h]) == kept[h].replace(store["code"], now["code"]) != kept[h]
-    assert html(lid, s["meeting"]) == meeting and "Ben" in html(lid, s["setup"])
+    assert html(lid, s["meeting"]) == meeting
+    assert html(lid, s["setup"]) == setup.replace(store["code"], now["code"]) != setup  # and so in Setup
+    assert "Setup still lists" in answer["setup"] and ODD in answer["setup"]
+    for p in (s["builders"][ANA], s["builders"]["Ben"], s["setup"]):
+        assert row(p)["updated_at"] > "2000" and row(p)["bytes"] == len(html(lid, p).encode())
     assert row(old["builders"][ODD])["status"] == "unpublished"
-    assert sites.address(row(old["builders"][ODD])) not in html(lid, s["setup"])
+    assert row(old["builders"][ODD])["fills"] is None
     with pytest.raises(NotFoundError):
         finish(old["builders"][ODD], {"date": "2026-12-01"})
     finish(s["builders"]["Ben"], {"date": "2026-12-01"})  # an open tab of another host still finishes
@@ -332,9 +339,83 @@ def test_revoke_moves_the_store(lid):
     assert again["already_revoked"] is True and everything() == before
     with pytest.raises(ValidationError, match="No Builder"):
         run(lid, "revoke_host", host="Nobody")
+    run(lid, "refresh")
+    assert sites.address(row(old["builders"][ODD])) not in html(lid, s["setup"])
     run(lid, "add_host", host=ODD)
     run(lid, "revoke_host", host=ODD)  # back, and revoked again: not taken for the retry
     assert list(check_pages(lid)["builders"]) == [ANA, "Ben"]
+
+
+@pytest.mark.parametrize("how", ["turned back on", "restored", "deleted"])
+def test_a_removed_hosts_builder_that_is_back_goes_down_again(lid, capsys, how):
+    create(lid, hosts=[ANA, "Cy"])
+    gone, snapshot = state(lid)["builders"]["Cy"], backup.snapshot()
+    run(lid, "revoke_host", host="Cy")
+    if how == "restored":
+        restore_list.restore(snapshot, lid, db.db_path())
+    elif how == "deleted":
+        sites.delete_site(lid, gone)
+    else:
+        sites.update(lid, gone, status="published")
+        with pytest.raises((NotFoundError, ValidationError)):  # unlinked: publishing it gives nobody Finish
+            finish(gone, {"date": "2026-12-01"})
+        sites.link_template(lid, gone, state(lid)["meeting"])  # even linked again by hand
+    assert meetings.run(lid, "revoke_host", client_ref="daily", host="Cy")["already_revoked"] is True
+    if how != "deleted":
+        assert row(gone)["status"] == "unpublished" and row(gone)["fills"] is None
+    ana = row(state(lid)["builders"][ANA])
+    assert ana["status"] == "published" and (how == "restored" or ana["fills"] == state(lid)["meeting"])
+
+
+def test_a_host_added_back_keeps_their_new_builder(lid):
+    create(lid, hosts=[ANA, "Cy"])
+    first = state(lid)["builders"]["Cy"]
+    run(lid, "revoke_host", host="Cy")
+    run(lid, "revoke_host", host=ANA)
+    run(lid, "add_host", host="Cy")
+    second = state(lid)["builders"]["Cy"]
+    sites.update(lid, first, status="published")
+    meetings.run(lid, "revoke_host", client_ref="daily", host=ANA)  # another host's retry
+    assert row(second)["status"] == "published" and row(second)["fills"] == state(lid)["meeting"]
+    assert row(first)["status"] == "published"  # only that host's pages
+    assert second in check_pages(lid)["builders"].values()
+    run(lid, "revoke_host", host="Cy")  # both of Cy's go
+    assert [row(p)["status"] for p in (first, second)] == ["unpublished"] * 2
+
+
+@pytest.mark.parametrize("how", ["cut off", "replaced"])
+def test_a_revoke_never_writes_the_key(lid, how):
+    create(lid, hosts=[ANA, "Cy"])
+    s = state(lid)
+    if how == "cut off":
+        sites.owner_key(lid, s["store"], "rotate")
+    else:
+        sites.update(lid, s["setup"], content="<p>mine</p>", fmt="html")
+    key, setup, old = row(s["store"])["owner_key"], html(lid, s["setup"]), row(s["store"])["code"]
+    assert key not in setup
+    run(lid, "revoke_host", host="Cy")
+    assert html(lid, s["setup"]) == setup.replace(old, row(s["store"])["code"])
+    assert row(s["store"])["owner_key"] == key and all(key not in html(lid, p["id"]) for p in sites.list_sites(lid))
+
+
+def test_a_revoke_reaches_builders_filled_under_another_base_address(lid, monkeypatch):
+    create(lid, hosts=[ANA, "Cy"])
+    s = state(lid)
+    old, before = row(s["store"]), html(lid, s["builders"][ANA])
+    monkeypatch.setenv("SITES_SHORT_URL", "https://short.example")
+    run(lid, "revoke_host", host="Cy")
+    assert html(lid, s["builders"][ANA]) == before.replace(old["code"], row(s["store"])["code"]) != before
+
+
+def test_a_revoke_changes_only_the_stores_whole_path(lid):
+    create(lid, hosts=[ANA, "Cy"])
+    s = state(lid)
+    path = "/{name}-{code}".format(**row(s["store"]))
+    near = f"<p>{path}/dat {path}x/data x{path[1:]}/data</p>"
+    sites.update(lid, s["builders"][ANA], content=near + path + "/data", fmt="html")
+    run(lid, "revoke_host", host="Cy")
+    now = "/{name}-{code}/data".format(**row(s["store"]))
+    assert html(lid, s["builders"][ANA]) == near + now
 
 
 def test_a_restore_turns_every_grant_off_until_repair(lid, capsys):
@@ -623,6 +704,7 @@ def test_nothing_else_about_the_meeting_stops_a_revoke(lid, monkeypatch, why):
         assert unreachable(old) and html(lid, s["builders"]["Ben"]) == other.replace(old["code"], code) != other
         assert row(s["store"])["owner_key"] == (None if why in ("key off", "restored") else old["owner_key"])
         assert records(lid, s["store"])[-1] == {"kind": "nextup", "op": "remove", "host": "Cy"}
+    assert ("setup" in answer) == (why not in ("setup gone", "store gone"))
     if why in ("meeting gone", "events gone", "setup gone", "store gone", "key off", "restored"):
         assert answer["meeting"]["needs"] == "repair"
 
@@ -635,6 +717,8 @@ def test_a_full_account_still_revokes_and_says_next_up_lists_the_host(lid, monke
         m.setattr(sites.common, "site_data_caps_for", lambda *a: (1, 1000))
         answer = meetings.run(lid, "revoke_host", client_ref="daily", host="Cy")
     assert "Cy is removed, but Next Up still lists them" in answer["next_up"] and "full" in answer["next_up"]
+    assert f"never the Store: Clear all on the page with id {s['store']} destroys" in answer["next_up"]
+    assert "Use Clear all" not in answer["next_up"] and "clearing other pages" in answer["next_up"]
     assert [b["host"] for b in answer["meeting"]["builders"]] == [ANA, "Ben"]
     assert unreachable(old) and records(lid, s["store"]) == before
     check_pages(lid)
@@ -645,7 +729,7 @@ def test_an_unexpected_error_in_a_revoke_changes_nothing_and_the_retry_works(lid
     create(lid, hosts=[ANA, "Ben", "Cy"])
     before = everything()
     with monkeypatch.context() as m:
-        m.setattr(meetings._Work, "populate_setup", lambda *a: (_ for _ in ()).throw(error))
+        m.setattr(meetings._Work, "record", lambda *a: (_ for _ in ()).throw(error))
         with pytest.raises(type(error)):
             run(lid, "revoke_host", host="Cy")
     assert everything() == before

@@ -95,6 +95,19 @@
     throw new Error('the ' + by + ' history is too long to read');
   }
 
+  // Every record, with Next Up as it is now. Finish passes the Store's address from this page as it is now, since a
+  // host removed while this tab is open moves the Store; a page that can't be read leaves the address it opened with.
+  async function read(at) {
+    const [store, events] = await Promise.all([readAll(at, 'owner'), readAll(EVENTS, 'visitor')]);
+    state = NextUp.fold(store, events);
+    $('nextup').replaceChildren(...state.next.map(h => el('li', { textContent: h })));
+    return store;
+  }
+  async function storeNow() {
+    const html = await fetch(location.href, { cache: 'no-store' }).then(r => r.ok ? r.text() : '').catch(() => '');
+    return (/const STORE = "([^"]+)"/.exec(html) || [])[1] || STORE;
+  }
+
   // ---- what each step is ----
   // Slice-1 templates have no filled_by: pictures, boards and the closing slide were done for you, the rest the host's.
   const filledBy = s => s.filled_by || (s.type === 'board' || s.type === 'picture' || s.nextup ? 'done' : 'host');
@@ -322,17 +335,22 @@
   }).length;
   // This page can't read published decks, so the server says when the date already has one (?new=1 refuses to
   // replace it) and the host chooses, every time: someone else may have replaced this page's own deck since.
-  const publish = async replace => {
-    const sent = body(), day = date();
+  const publish = async agreed => {
+    const day = date();
     $('finish').disabled = true; $('result').className = ''; $('result').textContent = 'Publishing…';
     try {
-      const r = await fetch(FINISH + (replace ? '' : '?new=1'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: sent });
+      await read(await storeNow());   // a failure is shown below, and nothing is sent
+      changed();   // Finish's own checks, for the draft as it is now
+      if (date() !== day || $('finish').disabled) return $('result').replaceChildren();
+      $('finish').disabled = true;
+      const sent = body();
+      const r = await fetch(FINISH + (sent === agreed ? '' : '?new=1'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: sent });
       const j = await r.json().catch(() => ({}));
       if (j.exists) {
         const n = blank();
         $('result').className = 'bad';
         // The answer is for the deck that was sent: Finish's own checks still hold, and a deck edited since is asked about again.
-        const answer = () => date() !== day || $('finish').disabled ? $('result').replaceChildren() : publish(body() === sent);
+        const answer = () => date() !== day || $('finish').disabled ? $('result').replaceChildren() : publish(sent);
         return $('result').replaceChildren(`There is already a deck for ${day}. Publishing replaces all of it` +
           (n ? `, and ${n} of your slides here ${n === 1 ? 'is' : 'are'} empty` : '') + '. Not published yet. ',
           el('button', { className: 'small', type: 'button', textContent: 'Replace it', onclick: answer }));
@@ -343,18 +361,16 @@
       $('result').textContent = 'Not published: ' + e.message; $('result').className = 'bad';
     } finally { changed(); }   // the meter, not a blanket enable, decides whether Finish is on
   };
-  $('finish').onclick = () => publish(false);
+  $('finish').onclick = () => publish();
 
   (async () => {
     try {
-      const [store, events] = await Promise.all([readAll(STORE, 'owner'), readAll(EVENTS, 'visitor')]);
+      const store = await read(STORE);
       const latest = kind => store.filter(r => r.data && r.data.kind === kind).pop();
       const t = latest('template');
       today = latest('today'); ideas = latest('ideas');
       if (!t || !Array.isArray(t.data.slides)) throw new Error('no template yet: ask the owner to finish setup');
       template = t.data;
-      state = NextUp.fold(store, events);
-      $('nextup').replaceChildren(...state.next.map(h => el('li', { textContent: h })));
       load();
     } catch (e) { $('status').textContent = 'Could not load: ' + e.message; $('status').className = 'bad'; }
   })();

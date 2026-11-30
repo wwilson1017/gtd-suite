@@ -942,15 +942,15 @@ def page_data(path: str, pairs) -> dict:
                 raise ValidationError("Use at most 5 field filters, valid keys and values up to 200 characters")
             filters.append((key, value))
     # The page's live state is re-checked in the same statement, so a page unpublished, locked,
-    # switched off or to collect, or a list put away, after the lookup above shows nothing more.
+    # switched off, moved or to collect, or a list put away, after the lookup above shows nothing more.
     servable, live_params = _servable_sql("s.")
     sql = (
         "SELECT * FROM site_data WHERE site_id = ? AND EXISTS (SELECT 1 FROM sites s WHERE "
-        "s.id = site_data.site_id AND s.data != '' AND s.password_hash = '' "
+        "s.id = site_data.site_id AND s.code = ? AND s.data != '' AND s.password_hash = '' "
         "AND (site_data.by = 'owner' OR s.data = 'shared') "
         f"AND {servable})"
     )
-    params = [row["id"], *live_params]
+    params = [row["id"], row["code"], *live_params]
     if row["data"] in ("collect", "owner"):
         by = "owner"
     if by is not None:

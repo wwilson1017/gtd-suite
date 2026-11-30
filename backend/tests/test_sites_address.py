@@ -76,6 +76,26 @@ async def test_a_moved_page_answers_only_at_its_new_address(http, lid):  # noqa:
     assert new["owner_key"] == old["owner_key"] and new["data_records"] == old["data_records"] + 1  # the UP write
 
 
+async def test_a_read_past_its_lookup_shows_nothing_after_a_move(lid, monkeypatch):
+    page = make(lid)
+    old, found = row(page), sites._data_page
+
+    def moved_after(path, **kw):
+        r = found(path, **kw)
+        move(lid, page)
+        return r
+
+    monkeypatch.setattr(sites, "_data_page", moved_after)
+    assert sites.page_data(f"{old['name']}-{old['code']}", [("by", "owner"), ("since-id", "0")])["records"] == []
+
+
+async def test_a_moved_page_keeps_its_name_in_its_new_host(lid):
+    page = make(lid, "setup")
+    old = row(page)
+    move(lid, page)
+    assert row(page)["host"].startswith("setup-") and row(page)["host"] != old["host"]
+
+
 async def test_a_restore_from_before_the_move_does_not_bring_the_old_address_back(http, lid, capsys):  # noqa: F811
     page = make(lid)
     sites.owner_key(lid, page, "rotate")

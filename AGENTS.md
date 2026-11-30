@@ -71,7 +71,7 @@ backend/
                  scripts/sync-meeting-kit.sh), meeting_setup and meeting_enable_own_address
   meetings.py    morning meetings assembled from the kit (meeting_setup): create, refresh, add or revoke a
                  host, repair; one transaction each. The `meetings` row holds page ids, host names, the
-                 title and board names and ids, never a key or token, and is not content: a restore leaves it and only repair turns grants back on
+                 title and board names and ids, never a key or token, and is not content: a restore leaves it, and every change but a revoke waits for repair
   plans/         account levels: a hosted account's limits come from its level ("pro" and
                  "max" are the stored tier keys), which only FREE_MAX, operator grants and the
                  optional extension set
@@ -331,7 +331,8 @@ the call budget charged; every other request goes to FastMCP untouched.
   Daily ListObjectsV2 reconciliation deletes sites/ keys missing from inventory and older than
   24 hours, catching PUTs that finish after GC or admin delete. Restore keeps the live inventory
   and restores missing-blob sites unpublished; a page that still exists keeps its live code
-  and host, so an address it gave up (`sites.new_address_in`) never comes back. Agents never delete files or blobs.
+  and host, so an address it gave up (`sites.new_address_in`) does not come back. One deleted
+  since the snapshot returns at the snapshot's address. Agents never delete files or blobs.
   A signed file URL handed out before a takedown, unpublish or password change can keep
   working until it expires, at most 12 hours. `sites._servable_sql` covers every public
   lookup and visitor data route; suspension and expiry cannot be bypassed through an old
