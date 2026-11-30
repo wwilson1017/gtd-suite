@@ -70,8 +70,8 @@ backend/
                  meeting_guide (meeting_kit/: guide.md plus kit/, vendored from the skills repo at SOURCE by
                  scripts/sync-meeting-kit.sh), meeting_setup and meeting_enable_own_address
   meetings.py    morning meetings assembled from the kit (meeting_setup): create, refresh, add or revoke a
-                 host, repair; one transaction each. The `meetings` row holds page ids, never a key or
-                 token, and is not content: a restore leaves it and only repair turns grants back on
+                 host, repair; one transaction each. The `meetings` row holds page ids, host names, the
+                 title and board names and ids, never a key or token, and is not content: a restore leaves it and only repair turns grants back on
   plans/         account levels: a hosted account's limits come from its level ("pro" and
                  "max" are the stored tier keys), which only FREE_MAX, operator grants and the
                  optional extension set

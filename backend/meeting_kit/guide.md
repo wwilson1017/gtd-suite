@@ -177,8 +177,7 @@ host who isn't on the roster: Next as it is.
 ## Later changes
 
 All are `meeting_setup` with the same `client_ref`; `get` lists the meetings, so a lost chat loses nothing. Each is all
-or nothing: after a refusal or a failure, nothing has changed, and the same call can be sent again (only a revoke goes
-further, below). **Make only the change the person asked for.** If a meeting they ask you to set up is already there,
+or nothing: after a refusal or a failure, nothing has changed, and the same call can be sent again. **Make only the change the person asked for.** If a meeting they ask you to set up is already there,
 tell them what it has and what differs, and ask before any change: don't `refresh`, `repair` or `revoke_host` to match.
 
 - **`refresh`:** republishes every page from the current kit and the current board links, with a new link where one was
@@ -188,30 +187,34 @@ tell them what it has and what differs, and ask before any change: don't `refres
   who already have a Builder, so a new name always comes through you.
 - **`revoke_host`** (`host`): **only when the person asks for that host to be removed**, never to make a list of hosts
   match; a host they didn't mention stays. It takes their Builder down, takes them out of Next Up, and moves the Store
-  to a new address and key, so their copy of its address stops answering. The owner keeps the same Setup link and the
-  other hosts their Builder links.
+  to a new address, so their copy of the old one stops answering. Nothing else changes: the owner keeps the same Setup
+  link (reload it if it is open) and the other hosts their Builder links; a page that is down stays down. If the answer
+  has `next_up`, the host is removed but Next Up still lists them: tell the person why and what to do.
   **What a revoked host keeps:** the page they saved still holds the board links and the Events address. They can read
   and change those boards until the owner turns the board link off or rotates it (then `refresh`), and they can send
   false "presented" records, which the owner corrects on Setup. Tell the owner.
-  **If the answer has `paused`,** the host is cut off but Finish is off for every host until you `repair`: tell the
-  person, do what it says, then repair with the hosts they confirm.
 - **`repair`** (`hosts`): only when an answer says it is needed: after a restore, which turns every grant off (Builders
   stop publishing, the owner key is dead) and can bring retired pages back; when a page the meeting can't do without is
-  deleted; or after a revoke that was cut short. It is refused otherwise. Until then every other change is refused.
-  Confirm the current hosts with the owner in chat, never from the restored Setup page. Every Builder gets a new address
-  to hand out; send `template` too if the answer says no Store is left.
+  deleted; or when the owner key is off. It is refused otherwise, and until then every other change but a revoke is
+  refused. Confirm the current hosts with the owner in chat, never from the restored Setup page. Repair removes nobody
+  whose Builder works: list every host, and use `revoke_host` for one the person asked to remove. (After a restore no
+  Builder works, so the hosts the owner confirms are the hosts.) Every Builder gets a new address to hand out, and the
+  Store a new address and key; send `template` too if the answer asks for it. After a restore, repair soon: a Store that
+  was deleted and then restored answers at its old address, to a revoked host too, until the repair.
 
 A Builder shown as `not_working` is down, unlinked or deleted, maybe on purpose: don't hand it out. The owner turns it
 back on in Simple Sites, or asks you to revoke that host and add them again. An answer with `problem` names the page
-that is off and what to do.
+that is off and what to do. Two things `get` can't see: "Own address for each page" turned off (every change but a
+revoke is refused, saying so), and a Meeting page whose content was replaced (Finish is refused; `refresh` puts it back).
 
 ## A meeting `meeting_setup` doesn't know
 
 One made page by page or with the skill's `setup.py` isn't in `get`, and can't be adopted. To cut a host off there:
 
-1. Find its pages with `site_list` (their notes or titles say "Morning meeting"). `site_get` a Builder to see whose it is
-   (`HOST = "Ana"`). The Store is the page whose data mode is `owner`: check its records with `site_data`. If there is
-   more than one meeting, ask which. Keep a copy of the last `template` record.
+1. Find its pages with `site_list` by how their addresses start: `setup-`, `store-`, `events-`, `meeting-` and one
+   `builder-` per host (their titles are all alike). **Ask the owner which Builder address is that host's:** Setup lists
+   them. Never `site_get` these pages: a Builder holds the board links and Setup the owner key. If there is more than one
+   Store, ask which meeting. Read the Store with `site_data` and keep a copy of its last `template` record.
 2. `site_unpublish` that host's Builder **and** the Store. Both: their copy of the Builder holds the Store's address.
    The other Builders stop loading too, so say so first.
 3. Set the meeting up afresh with `create` and that template, hand out the new links, then, with the person's OK,

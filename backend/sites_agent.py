@@ -166,7 +166,7 @@ def meeting_setup(
     ) = None,
 ) -> dict:
     """Set up a morning meeting, or change one: the server makes and fills every page
-    itself, all or nothing (a revoke that fails still cuts the host off). Call meeting_guide first. Give the owner the Setup address
+    itself, all or nothing. Call meeting_guide first. Give the owner the Setup address
     and each host their own Builder address. Only revoke a host the person asked to
     remove, never to match a list. Main agent link only."""
     _main_link_only("meeting_setup")

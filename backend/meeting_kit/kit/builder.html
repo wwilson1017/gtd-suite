@@ -331,9 +331,11 @@
       if (j.exists) {
         const n = blank();
         $('result').className = 'bad';
-        return $('result').replaceChildren(n ? `There is already a deck for ${day}. Publishing replaces all of it, and ` +
-          `${n} of your slides here ${n === 1 ? 'is' : 'are'} empty. Not published yet. ` : `Replace the deck for ${day}? `,
-          el('button', { className: 'small', type: 'button', textContent: 'Replace it', onclick: () => date() === day ? publish(true) : $('result').replaceChildren() }));
+        // The answer is for the deck that was sent: Finish's own checks still hold, and a deck edited since is asked about again.
+        const answer = () => date() !== day || $('finish').disabled ? $('result').replaceChildren() : publish(body() === sent);
+        return $('result').replaceChildren(`There is already a deck for ${day}. Publishing replaces all of it` +
+          (n ? `, and ${n} of your slides here ${n === 1 ? 'is' : 'are'} empty` : '') + '. Not published yet. ',
+          el('button', { className: 'small', type: 'button', textContent: 'Replace it', onclick: answer }));
       }
       if (!r.ok || !j.ok) throw new Error(j.error || `The server answered ${r.status}`);
       $('result').replaceChildren('Published: ', ext(j.url, j.url));

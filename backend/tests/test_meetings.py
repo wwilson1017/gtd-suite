@@ -3,6 +3,7 @@
 import copy
 import json
 import re
+import sqlite3
 import threading
 from urllib.parse import urlsplit
 
@@ -139,10 +140,10 @@ def test_a_retry_makes_nothing_and_a_second_meeting_reuses_the_board(lid):
     assert len(tokens()) == 1 and len(meetings.run(lid, "get")["meetings"]) == 2
 
 
-@pytest.mark.parametrize("action", ["create", "refresh", "add_host", "repair"])
+@pytest.mark.parametrize("action", ["create", "refresh", "add_host", "repair", "revoke_host"])
 def test_a_failure_anywhere_changes_nothing_and_the_retry_works(lid, monkeypatch, action):
     """Every write function fails on each of its calls in turn; each time, nothing at all is left."""
-    kw = {"refresh": {"template": TEMPLATE}, "add_host": {"host": "Cy"},
+    kw = {"refresh": {"template": TEMPLATE}, "add_host": {"host": "Cy"}, "revoke_host": {"host": ODD},
           "repair": {"hosts": [ANA]}, "create": {"template": TEMPLATE, "hosts": [ANA]}}[action]  # fmt: skip
     if action != "create":
         create(lid)
@@ -150,7 +151,8 @@ def test_a_failure_anywhere_changes_nothing_and_the_retry_works(lid, monkeypatch
         broken(lid)
     before, failures = everything(), 0
     for module, name in ((sites, "_publish_in"), (sites, "_update_in"), (sites, "_add_record_in"),
-                         (sites, "owner_key_in"), (sites, "link_template_in"), (board_links, "link_in")):  # fmt: skip
+                         (sites, "owner_key_in"), (sites, "link_template_in"), (sites, "new_address_in"),
+                         (board_links, "link_in")):  # fmt: skip
         real = getattr(module, name)
         for nth in range(1, 30):
             calls = []
@@ -287,23 +289,44 @@ def test_add_host_and_its_retry(lid):
         run(lid, "add_host", host="cy")
 
 
+def data_path(r):
+    return f"{r['name']}-{r['code']}"
+
+
+def unreachable(r):
+    """The Store's address in `r`, a row as it was, answers nobody (every form over HTTP: test_sites_address.py)."""
+    assert sites.lookup_host(r["host"]) is None
+    with pytest.raises(NotFoundError):
+        sites.page_data(data_path(r), [])
+    with pytest.raises(NotFoundError):
+        sites.add_record_owner_keyed(data_path(r), r["owner_key"] or "x", {"kind": "x"})
+    return True
+
+
 def test_revoke_moves_the_store(lid):
-    create(lid)
-    old = state(lid)
-    old_key = row(old["store"])["owner_key"]
-    sites.add_record(old["store"], "owner", {"kind": "nextup", "op": "out", "host": ANA}, list_id=lid)
-    for n in (1, 2):
-        sites.add_record(old["store"], "owner", {"kind": "today", "n": n}, list_id=lid)
-        sites.add_record(old["store"], "owner", {"kind": "ideas", "n": n}, list_id=lid)
+    create(lid, hosts=[ANA, "Ben", ODD])
+    old, pages = state(lid), len(sites.list_sites(lid))
+    store, key = row(old["store"]), row(old["store"])["owner_key"]
+    meeting = html(lid, old["meeting"])
+    for data in ({"kind": "nextup", "op": "out", "host": ANA}, {"kind": "today", "n": 1}, {"kind": "ideas", "n": 1}):
+        sites.add_record(old["store"], "owner", data, list_id=lid)
+    before, kept = records(lid, old["store"]), {h: html(lid, old["builders"][h]) for h in (ANA, "Ben")}
     run(lid, "revoke_host", host=ODD)
     s = check_pages(lid)
-    assert list(s["builders"]) == [ANA] and s["store"] != old["store"] and row(s["store"])["owner_key"] != old_key
-    assert [row(old["store"])["status"], row(old["builders"][ODD])["status"]] == ["unpublished"] * 2
+    now = row(s["store"])
+    assert list(s["builders"]) == [ANA, "Ben"] and s["store"] == old["store"] and len(sites.list_sites(lid)) == pages
+    assert (
+        now["owner_key"] == key and (now["code"], now["host"]) != (store["code"], store["host"]) and unreachable(store)
+    )
+    for h in (ANA, "Ben"):  # the address changed in the other Builders, and nothing else did
+        assert html(lid, s["builders"][h]) == kept[h].replace(store["code"], now["code"]) != kept[h]
+    assert html(lid, s["meeting"]) == meeting and "Ben" in html(lid, s["setup"])
+    assert row(old["builders"][ODD])["status"] == "unpublished"
+    assert sites.address(row(old["builders"][ODD])) not in html(lid, s["setup"])
     with pytest.raises(NotFoundError):
         finish(old["builders"][ODD], {"date": "2026-12-01"})
-    assert [(r["kind"], r.get("op") or r.get("n")) for r in records(lid, s["store"])] == [
-        ("template", None), ("nextup", "roster"), ("nextup", "out"), ("nextup", "remove"), ("today", 2), ("ideas", 2),
-    ]  # fmt: skip
+    finish(s["builders"]["Ben"], {"date": "2026-12-01"})  # an open tab of another host still finishes
+    assert records(lid, s["store"]) == [*before, {"kind": "nextup", "op": "remove", "host": ODD}]
     before = everything()
     again = meetings.run(lid, "revoke_host", client_ref="daily", host=ODD)  # a retry
     assert again["already_revoked"] is True and everything() == before
@@ -311,17 +334,19 @@ def test_revoke_moves_the_store(lid):
         run(lid, "revoke_host", host="Nobody")
     run(lid, "add_host", host=ODD)
     run(lid, "revoke_host", host=ODD)  # back, and revoked again: not taken for the retry
-    assert list(check_pages(lid)["builders"]) == [ANA]
+    assert list(check_pages(lid)["builders"]) == [ANA, "Ben"]
 
 
 def test_a_restore_turns_every_grant_off_until_repair(lid, capsys):
     create(lid)
-    snapshot = backup.snapshot()
+    first, snapshot = row(state(lid)["store"]), backup.snapshot()
     run(lid, "revoke_host", host=ODD)
+    second = row(state(lid)["store"])
     run(lid, "add_host", host="Cy")
     after = state(lid)
     restore_list.restore(snapshot, lid, db.db_path())
     assert tokens() == [] and not db.get_db().execute("SELECT 1 FROM sites WHERE fills OR owner_key").fetchone()
+    assert unreachable(first)  # the address the revoked host had, before the repair
     before = everything()
     for action, kw in (("refresh", {}), ("add_host", {"host": "Di"}),
                        ("create", {"template": TEMPLATE, "hosts": [ANA, ODD]})):  # fmt: skip
@@ -337,6 +362,7 @@ def test_a_restore_turns_every_grant_off_until_repair(lid, capsys):
     assert sorted(live) == sorted([s["meeting"], s["events"], s["setup"], s["store"], *s["builders"].values()])
     ops = [(r["op"], r.get("host")) for r in records(lid, s["store"]) if r["kind"] == "nextup"]
     assert ops == [("roster", None), ("remove", ODD), ("add", ANA), ("add", "Cy")]
+    assert unreachable(first) and unreachable(second) and s["store"] == after["store"]
     finish(s["builders"]["Cy"], {"date": "2026-12-01"})
 
 
@@ -345,7 +371,7 @@ def test_repair_after_a_restore_from_before_the_meeting(lid, capsys):
     create(lid)
     restore_list.restore(snapshot, lid, db.db_path())
     sites.publish(lid, "# Someone else's page")  # ids are never reused
-    with pytest.raises(ValidationError, match="send the template"):
+    with pytest.raises(ValidationError, match="send `template` too"):
         run(lid, "repair", hosts=[ANA])
     run(lid, "repair", hosts=[ANA], template=TEMPLATE)
     s = check_pages(lid)
@@ -463,7 +489,7 @@ def test_repair_is_refused_while_the_meeting_works(lid):
             run(lid, "repair", hosts=hosts)
     assert everything() == before
     broken(lid)
-    run(lid, "repair", hosts=[ANA, "Ben"])
+    run(lid, "repair", hosts=[ANA, "Ben"])  # as after a restore: the owner's roster stands
     before = everything()
     again = meetings.run(lid, "repair", client_ref="daily", hosts=[ANA, "Ben"])
     assert again["already_repaired"] is True and everything() == before
@@ -524,16 +550,15 @@ def test_a_core_page_the_owner_took_down_refuses_and_is_named(lid, role):
     (listed,) = meetings.run(lid, "get")["meetings"]
     assert "unpublished" in listed["problem"] and "needs" not in listed and "http" not in json.dumps(listed)
     assert everything() == before
-    answer = meetings.run(lid, "revoke_host", client_ref="daily", host=ODD)  # goes through all the same
-    assert row(page)["status"] == "unpublished" and ("paused" in answer) == (role == "store")
 
 
-def test_repair_leaves_a_core_page_the_owner_took_down(lid):
+@pytest.mark.parametrize("role", ["meeting", "events", "setup", "store"])
+def test_repair_leaves_a_core_page_the_owner_took_down(lid, role):
     create(lid)
     broken(lid)
-    unpublish(lid, state(lid)["meeting"])
+    unpublish(lid, state(lid)[role])
     before = everything()
-    with pytest.raises(ValidationError, match="Meeting page .* is unpublished"):
+    with pytest.raises(ValidationError, match=f"{role.capitalize()} page .* is unpublished"):
         run(lid, "repair", hosts=[ANA])
     assert everything() == before
 
@@ -542,53 +567,229 @@ def test_a_locked_meeting_page_is_named(lid):
     create(lid)
     with db.transaction() as conn:
         conn.execute("UPDATE sites SET password_hash = 'x' WHERE id = ?", (state(lid)["meeting"],))
-    with pytest.raises(ValidationError, match="has a password"):
+    with pytest.raises(ValidationError, match="locked with a password"):
         run(lid, "refresh")
 
 
-CUTS = ["page cap", "data cap", "crash", "broken", "bad template", "own address off"]
+@pytest.mark.parametrize(
+    "why",
+    ["page cap", "archived", "link off", "no project", "projects off", "own address off", "bad slides", "bad slide",
+     "no template", "meeting gone", "events gone", "setup gone", "store gone", "key off", "restored"],
+)  # fmt: skip
+def test_nothing_else_about_the_meeting_stops_a_revoke(lid, monkeypatch, why):
+    create(lid, hosts=[ANA, "Ben", "Cy"])
+    s, board = state(lid), boards.list_boards(lid)[0]["id"]
+    old, held = row(s["store"]), tokens()
+    if why == "page cap":
+        count = len(sites.list_sites(lid))
+        monkeypatch.setattr(sites.common, "site_caps_for", lambda *a: (count, 0))
+    elif why == "archived":
+        boards.update_board(lid, board, {"status": "archived"})
+    elif why == "link off":
+        board_links.link(lid, board, "off")
+        held = []
+    elif why == "no project":
+        with db.transaction() as conn:
+            state_now = {**s, "boards": {"safety": {"name": "Safety", "id": 9999}}}
+            conn.execute("UPDATE meetings SET state = ?", (json.dumps(state_now),))
+    elif why == "projects off":
+        only(lid, "todo", "sites")
+    elif why == "own address off":
+        sites_own(lid, 0)
+    elif why == "bad slides":
+        sites.add_record(s["store"], "owner", {"kind": "template", "slides": 5}, list_id=lid)
+    elif why == "bad slide":
+        bad = {"kind": "template", **TEMPLATE, "slides": [{"type": "board", "board": ["x"]}, "words"]}
+        sites.add_record(s["store"], "owner", bad, list_id=lid)
+    elif why == "no template":
+        sites.clear_data(lid, s["store"])
+    elif why.endswith("gone"):
+        sites.delete_site(lid, s[why.split()[0]])
+    elif why == "key off":
+        sites.owner_key(lid, s["store"], "off")
+    else:
+        broken(lid)
+    other, projects = html(lid, s["builders"]["Ben"]), len(everything()["boards"])
+    answer = meetings.run(lid, "revoke_host", client_ref="daily", host="Cy")
+    now = state(lid)
+    assert list(now["builders"]) == [ANA, "Ben"] and "Cy" not in answer["meeting"].get("hosts", [])
+    assert row(s["builders"]["Cy"])["status"] == "unpublished" and "next_up" not in answer
+    assert tokens() == held and len(everything()["boards"]) == projects  # nothing made, nothing turned on
+    for host in (ANA, "Ben"):  # everyone else is as they were
+        b = row(s["builders"][host])
+        assert b["status"] == "published" and b["fills"] == (None if why == "restored" else s["meeting"])
+    if why != "store gone":
+        code = row(s["store"])["code"]
+        assert unreachable(old) and html(lid, s["builders"]["Ben"]) == other.replace(old["code"], code) != other
+        assert row(s["store"])["owner_key"] == (None if why in ("key off", "restored") else old["owner_key"])
+        assert records(lid, s["store"])[-1] == {"kind": "nextup", "op": "remove", "host": "Cy"}
+    if why in ("meeting gone", "events gone", "setup gone", "store gone", "key off", "restored"):
+        assert answer["meeting"]["needs"] == "repair"
 
 
-@pytest.mark.parametrize("why", CUTS)
-def test_a_revoke_that_cannot_finish_still_cuts_the_host_off(lid, monkeypatch, why):
-    create(lid, hosts=[ANA, "Ben", ODD])
+def test_a_full_account_still_revokes_and_says_next_up_lists_the_host(lid, monkeypatch):
+    create(lid, hosts=[ANA, "Ben", "Cy"])
     s = state(lid)
-    old_key, old_store = row(s["store"])["owner_key"], s["store"]
+    old, before = row(s["store"]), records(lid, s["store"])
     with monkeypatch.context() as m:
-        if why == "page cap":
-            held = len(sites.list_sites(lid))
-            m.setattr(sites.common, "site_caps_for", lambda *a: (held, 0))
-        elif why == "data cap":
-            m.setattr(sites.common, "site_data_caps_for", lambda *a: (1, 1000))
-        elif why == "crash":
-            m.setattr(meetings._Work, "populate", lambda *a: 1 / 0)
-        elif why == "broken":
-            broken(lid)
-        elif why == "bad template":
-            sites.add_record(s["store"], "owner", {"kind": "template", "slides": 5}, list_id=lid)
-        else:
-            sites_own(lid, 0)
-        answer = meetings.run(lid, "revoke_host", client_ref="daily", host=ODD)
-    assert answer["cut_off"] == ODD and "paused for EVERY host" in answer["paused"] and "http" not in str(answer)
-    assert "repair" in answer["meeting"]["needs"] and "division" not in str(answer)
-    expected = {"page cap": "pages, the limit", "data cap": "Page data is full", "crash": "unexpected error"}
-    assert expected.get(why, "") in answer["paused"] and f"id {old_store}" in answer["paused"]
-    assert [row(i)["status"] for i in (s["builders"][ODD], old_store)] == ["unpublished"] * 2
-    assert row(old_store)["owner_key"] is None and old_key
-    for host in s["builders"]:
-        with pytest.raises((NotFoundError, ValidationError)):
-            finish(s["builders"][host], {"date": "2026-12-01"})
+        m.setattr(sites.common, "site_data_caps_for", lambda *a: (1, 1000))
+        answer = meetings.run(lid, "revoke_host", client_ref="daily", host="Cy")
+    assert "Cy is removed, but Next Up still lists them" in answer["next_up"] and "full" in answer["next_up"]
+    assert [b["host"] for b in answer["meeting"]["builders"]] == [ANA, "Ben"]
+    assert unreachable(old) and records(lid, s["store"]) == before
+    check_pages(lid)
+
+
+@pytest.mark.parametrize("error", [sqlite3.OperationalError("database is locked"), ZeroDivisionError("bug")])
+def test_an_unexpected_error_in_a_revoke_changes_nothing_and_the_retry_works(lid, monkeypatch, error):
+    create(lid, hosts=[ANA, "Ben", "Cy"])
     before = everything()
-    again = meetings.run(lid, "revoke_host", client_ref="daily", host=ODD)  # a retry
-    assert again["already_revoked"] and again["meeting"]["needs"] == "repair" and everything() == before
-    sites_own(lid, 1)
-    with pytest.raises(ValidationError, match="repair"):
+    with monkeypatch.context() as m:
+        m.setattr(meetings._Work, "populate_setup", lambda *a: (_ for _ in ()).throw(error))
+        with pytest.raises(type(error)):
+            run(lid, "revoke_host", host="Cy")
+    assert everything() == before
+    run(lid, "revoke_host", host="Cy")
+    assert list(check_pages(lid)["builders"]) == [ANA, "Ben"]
+
+
+@pytest.mark.parametrize("role", ["store", "meeting", "events", "setup"])
+def test_a_revoke_never_republishes_a_page_and_says_it_is_down(lid, role):
+    create(lid)
+    s = state(lid)
+    old, key = row(s["store"]), row(s["store"])["owner_key"]
+    unpublish(lid, s[role])
+    answer = meetings.run(lid, "revoke_host", client_ref="daily", host=ODD)
+    assert row(s[role])["status"] == "unpublished" and "unpublished" in answer["meeting"]["problem"]
+    assert row(s["store"])["owner_key"] == key and row(s["store"])["code"] != old["code"]
+    sites.update(lid, s[role], status="published")  # back up, and the host's old address still answers nobody
+    assert unreachable(old) and list(check_pages(lid)["builders"]) == [ANA]
+
+
+def test_repair_never_drops_a_working_host(lid):
+    """Key off and a page gone leave the Builders linked; a restore unlinks every one."""
+    create(lid, hosts=[ANA, "Ben", "Cy"])
+    key_off = lambda: sites.owner_key(lid, state(lid)["store"], "off")  # noqa: E731
+    gone = lambda: sites.delete_site(lid, state(lid)["events"])  # noqa: E731
+    meeting_gone = lambda: sites.delete_site(lid, state(lid)["meeting"])  # noqa: E731
+    for damage in (key_off, gone, meeting_gone):
+        damage()
+        before = everything()
+        with pytest.raises(ValidationError, match="Ben, Cy has a working Builder.*revoke_host"):
+            run(lid, "repair", hosts=[ANA])
+        assert everything() == before
+        assert [b["host"] for b in run(lid, "repair", hosts=[ANA, "Ben", "Cy"])["builders"]] == [ANA, "Ben", "Cy"]
+    key_off()
+    unpublish(lid, state(lid)["builders"]["Cy"])  # not working: the owner took it down, so it may be left out
+    run(lid, "repair", hosts=[ANA, "Ben"])
+    key_off()
+    unpublish(lid, state(lid)["store"])  # a takedown is never undone, whatever the roster
+    for hosts in ([ANA], [ANA, "Ben"]):
+        before = everything()
+        with pytest.raises(ValidationError, match="Store page .* is unpublished|working Builder"):
+            run(lid, "repair", hosts=hosts)
+        assert everything() == before
+
+
+def test_after_a_restore_the_owners_roster_stands(lid, capsys):
+    create(lid, hosts=[ANA, "Ben", "Cy"])
+    restore_list.restore(backup.snapshot(), lid, db.db_path())
+    for page in state(lid)["builders"].values():
+        assert row(page)["status"] == "published" and row(page)["fills"] is None
+    assert [b["host"] for b in run(lid, "repair", hosts=[ANA])["builders"]] == [ANA]
+    check_pages(lid)
+
+
+def test_a_second_restore_is_not_taken_for_the_repairs_retry(lid, capsys):
+    create(lid)
+    snapshot = backup.snapshot()
+    for _ in range(2):
+        restore_list.restore(snapshot, lid, db.db_path())
+        answer = meetings.run(lid, "repair", client_ref="daily", hosts=[ANA, ODD])
+        assert "already_repaired" not in answer
+        check_pages(lid)
+
+
+def test_a_store_deleted_then_restored_moves_at_the_repair(lid, capsys):
+    """Readable at its old address until the repair: the restore has no live row to keep (the guide says so)."""
+    create(lid)
+    old, snapshot = row(state(lid)["store"]), backup.snapshot()
+    run(lid, "revoke_host", host=ODD)
+    sites.delete_site(lid, state(lid)["store"])
+    restore_list.restore(snapshot, lid, db.db_path())
+    assert sites.page_data(data_path(old), [])["records"]
+    with pytest.raises(sites.OwnerKeyRefused):
+        sites.add_record_owner_keyed(data_path(old), old["owner_key"], {"kind": "x"})
+    run(lid, "repair", hosts=[ANA])
+    assert unreachable({**old, "host": row(state(lid)["store"])["host"] + "x"}) and unreachable(old)
+    check_pages(lid)
+
+
+def test_a_replaced_store_that_a_restore_brings_back_is_used_and_moved(lid, capsys):
+    create(lid)
+    first, snapshot = state(lid)["store"], backup.snapshot()
+    old = row(first)
+    sites.delete_site(lid, first)
+    run(lid, "repair", hosts=[ANA, ODD], template=TEMPLATE)
+    second = state(lid)["store"]
+    restore_list.restore(snapshot, lid, db.db_path())  # the first is back, the second is gone
+    run(lid, "repair", hosts=[ANA, ODD])
+    assert state(lid)["store"] == first != second and unreachable(old)
+    check_pages(lid)
+    ids = [r["id"] for r in sites.list_sites(lid) if r["status"] == "published"]
+    s = state(lid)
+    assert sorted(ids) == sorted([s["meeting"], s["events"], s["setup"], s["store"], *s["builders"].values()])
+
+
+@pytest.mark.parametrize("bad", [{"type": "board", "board": ["x"]}, "words"])
+def test_a_repair_with_a_bad_saved_slide_says_the_way_out_and_it_works(lid, bad):
+    create(lid)
+    template = {"kind": "template", **TEMPLATE, "slides": [bad]}
+    sites.add_record(state(lid)["store"], "owner", template, list_id=lid)
+    broken(lid)
+    with pytest.raises(ValidationError, match="send a corrected `template` with refresh or repair"):
+        run(lid, "repair", hosts=[ANA, ODD])
+    run(lid, "repair", hosts=[ANA, ODD], template=TEMPLATE)
+    check_pages(lid)
+
+
+def test_a_cleared_store_says_so_and_takes_the_template(lid):
+    create(lid)
+    sites.clear_data(lid, state(lid)["store"])
+    for act in ("refresh", "repair"):
+        if act == "repair":
+            broken(lid)
+        with pytest.raises(ValidationError, match="its Store is gone or was cleared"):
+            run(lid, act, **({"hosts": [ANA, ODD]} if act == "repair" else {}))
+    run(lid, "repair", hosts=[ANA, ODD], template=TEMPLATE)
+    assert [r["kind"] for r in records(lid, check_pages(lid)["store"])] == ["template", "nextup"]
+
+
+@pytest.mark.parametrize("role", ["meeting", "events", "setup", "store"])
+@pytest.mark.parametrize("column", ["suspended_at", "expires_at"])
+def test_a_suspended_or_expired_page_is_named_with_what_lifts_it(lid, role, column):
+    create(lid)
+    page = state(lid)[role]
+    with db.transaction() as conn:
+        conn.execute(f"UPDATE sites SET {column} = '2020-01-01T00:00:00Z' WHERE id = ?", (page,))
+    told = f"{role.capitalize()} page .* not being served.*doesn't lift that"
+    with pytest.raises(ValidationError, match=told):
         run(lid, "refresh")
-    run(lid, "repair", hosts=[ANA, "Ben"], **({"template": TEMPLATE} if why == "bad template" else {}))
-    now = check_pages(lid)
-    assert list(now["builders"]) == [ANA, "Ben"] and now["store"] != old_store
-    assert {"kind": "nextup", "op": "remove", "host": ODD} in records(lid, now["store"])
-    finish(now["builders"]["Ben"], {"date": "2026-12-01"})
+    broken(lid)
+    with pytest.raises(ValidationError, match=told):
+        run(lid, "repair", hosts=[ANA, ODD])
+
+
+@pytest.mark.parametrize("role", ["events", "store"])
+@pytest.mark.parametrize("mode", ["off", "collect"])
+def test_a_store_or_events_page_with_its_data_changed_is_named(lid, role, mode):
+    create(lid)
+    sites.update(lid, state(lid)[role], data=mode)
+    (listed,) = meetings.run(lid, "get")["meetings"]
+    assert f"{role.capitalize()} page" in listed["problem"] and f"set to data {mode}" in listed["problem"]
+    assert "http" not in json.dumps(listed)
+    with pytest.raises(ValidationError, match=f"set to data {mode}"):
+        run(lid, "refresh")
 
 
 def sites_own(lid, on):
@@ -606,15 +807,13 @@ def test_a_refused_revoke_of_nobody_cuts_nothing(lid):
 
 
 @pytest.mark.parametrize("bad", [{"type": "board", "board": ["x"]}, "words"])
-def test_a_bad_saved_slide_is_refused_and_never_blocks_a_revoke(lid, bad):
+def test_a_bad_saved_slide_is_refused_plainly(lid, bad):
     create(lid)
     template = {"kind": "template", **TEMPLATE, "slides": [*TEMPLATE["slides"], bad]}
     sites.add_record(state(lid)["store"], "owner", template, list_id=lid)
     for action, kw in (("refresh", {}), ("add_host", {"host": "Di"})):
         with pytest.raises(ValidationError, match="saved template"):
             run(lid, action, **kw)
-    answer = meetings.run(lid, "revoke_host", client_ref="daily", host=ODD)
-    assert "paused" not in answer and list(check_pages(lid)["builders"]) == [ANA]
     run(lid, "refresh", template=TEMPLATE)
 
 
@@ -701,19 +900,37 @@ async def test_a_chat_client_goes_from_own_address_to_a_published_deck(connect, 
     check_pages(acct["id"])
 
 
-def test_a_chat_revoke_of_a_meeting_made_another_way(lid):
-    """The guide's way for a meeting meeting_setup doesn't know: take its Builder and Store down."""
-    create(lid)
-    s = state(lid)
-    path = f"{row(s['store'])['name']}-{row(s['store'])['code']}"
-    with db.transaction() as conn:
-        conn.execute("DELETE FROM meetings")
-    assert sites.page_data(path, [])["records"]
-    for page in (s["builders"][ODD], s["store"]):
-        assert "Morning meeting" in row(page)["note"]  # how the guide says to find them
-        unpublish(lid, page)
+@pytest.mark.anyio
+async def test_a_chat_revoke_of_a_meeting_made_the_old_way(connect, lid, acct):  # noqa: F811
+    """The guide's way for a meeting meeting_setup doesn't know, with a chat client's tools, on pages made as
+    setup.py and the old guide made them: one title for all, no note, told apart by the address alone."""
+    made = {}
+    async with connect(f"http://testserver{acct['path']}") as c:
+        placeholder = "<!doctype html><title>Setting up</title><p>Setting up.</p>"
+        for name, data in (("setup", "off"), ("store", "owner"), ("events", "shared"), ("meeting", "off"),
+                           ("builder", "collect"), ("builder", "collect")):  # fmt: skip
+            page = (await call(c, "site_publish", content=placeholder, format="html", name=name, data=data))["page"]
+            made.setdefault(name, []).append(page["id"])
+        for builder in made["builder"]:
+            await call(c, "site_template", builder=builder, template=made["meeting"][0])
+        sites.add_record(made["store"][0], "owner", {"kind": "template"}, list_id=lid)
+        listed = (await call(c, "site_list"))["sites"]
+        assert {(p["title"], p["note"]) for p in listed} == {("Setting up", "")}
+        starts = lambda kind: [p for p in listed if p["address"].startswith(f"https://{kind}-")]  # noqa: E731
+        for kind, ids in made.items():
+            assert sorted(p["id"] for p in starts(kind)) == sorted(ids)
+        said = sites.address(row(made["builder"][1]))  # the owner says which Builder is that host's
+        (builder,) = [p for p in listed if p["address"] == said]
+        (store,) = starts("store")
+        old = row(store["id"])
+        for page in (builder, store):
+            await call(c, "site_unpublish", id=page["id"])
     with pytest.raises(NotFoundError):
-        finish(s["builders"][ODD], {"date": "2026-12-01"})
+        finish(builder["id"], {"date": "2026-12-01"})
     with pytest.raises(NotFoundError):
-        sites.page_data(path, [])
-    create(lid, hosts=[ANA])
+        sites.page_data(data_path(old), [])
+    assert row(made["builder"][0])["status"] == "published"
+    guide = (meetings.KIT_DIR / "guide.md").read_text()
+    steps = guide[guide.index("doesn't know\n") :]
+    assert "`site_get`" not in steps.replace("Never `site_get`", "")
+    assert all(f"`{kind}-`" in steps for kind in made)
