@@ -852,6 +852,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
         columns, empty on every existing page.
     41. `template_outputs` (sites.fill_template): a new table, empty; one output page per
         template and date.
+    42. `board_links` (board_links.py): a new table, empty; one revocable public link per board.
     """
     from backend import brain, lists, sites  # here, not at the top: lists imports this module
 
@@ -1115,6 +1116,14 @@ def _migrate(conn: sqlite3.Connection) -> None:
                 "UNIQUE(template_id, out_date))"
             )
             conn.execute("CREATE INDEX IF NOT EXISTS idx_template_outputs_list ON template_outputs(list_id)")
+            # Step 42: a board's public link. Not content (out of apps.content_tables), so a
+            # restore, which deletes and reinserts boards, turns every link off by the cascade.
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS board_links ("
+                "board_id INTEGER PRIMARY KEY REFERENCES boards(id) ON DELETE CASCADE, "
+                "list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE, "
+                "token TEXT NOT NULL UNIQUE, created TEXT NOT NULL)"
+            )
             # After the rebuild: SQLite refuses to drop a table a trigger names.
             for trigger in _rev_triggers():
                 conn.execute(trigger)

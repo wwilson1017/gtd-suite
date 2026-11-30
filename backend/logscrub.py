@@ -19,7 +19,7 @@ from collections.abc import Mapping
 
 from backend import apps, settings
 
-_TOKEN_PATH = re.compile(r"(/(?:w|c|link|signin|recover|mcp|zip|connect)/)[^/?#\s\"']+")
+_TOKEN_PATH = re.compile(r"(/(?:w|c|b|link|signin|recover|mcp|zip|connect)/)[^/?#\s\"']+")
 # /<token>/mcp. Only a segment that looks like a token (lists.mint_token makes 43
 # characters), so the host of a full URL ending in /mcp is left readable. The class
 # keeps - and _: tokens minted before 2026-10-11 carry them and are still live.
