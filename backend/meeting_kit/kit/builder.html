@@ -104,7 +104,7 @@
     return store;
   }
   async function storeNow() {
-    const html = await fetch(location.href, { cache: 'no-store' }).then(r => r.ok ? r.text() : '').catch(() => '');
+    const html = await fetch(location.href, { cache: 'no-store' }).then(r => r.text()).catch(() => '');
     return (/const STORE = "([^"]+)"/.exec(html) || [])[1] || STORE;
   }
 
@@ -349,8 +349,8 @@
       if (j.exists) {
         const n = blank();
         $('result').className = 'bad';
-        // The answer is for the deck that was sent: Finish's own checks still hold, and a deck edited since is asked about again.
-        const answer = () => date() !== day || $('finish').disabled ? $('result').replaceChildren() : publish(sent);
+        // The answer is for the deck that was sent: a deck edited since is asked about again.
+        const answer = () => date() !== day ? $('result').replaceChildren() : publish(sent);
         return $('result').replaceChildren(`There is already a deck for ${day}. Publishing replaces all of it` +
           (n ? `, and ${n} of your slides here ${n === 1 ? 'is' : 'are'} empty` : '') + '. Not published yet. ',
           el('button', { className: 'small', type: 'button', textContent: 'Replace it', onclick: answer }));
