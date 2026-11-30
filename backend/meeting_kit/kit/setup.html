@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Meeting setup</title>
+<style>
+  :root { --bg:#f6f7f8; --ink:#1d2329; --muted:#5b6672; --line:#d5dbe1; --accent:#185a91; --bad:#b3261e; --card:#fff }
+  @media (prefers-color-scheme: dark) { :root { --bg:#16191c; --ink:#eef1f4; --muted:#a3adb8; --line:#333b44; --accent:#85c7ff; --bad:#ff8a80; --card:#1f2327 } }
+  * { box-sizing:border-box }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif }
+  main { max-width:760px; margin:0 auto; padding:20px 16px 80px }
+  h1 { font-size:24px; margin:0 0 4px } .muted { color:var(--muted) } .bad { color:var(--bad) }
+  fieldset { border:1px solid var(--line); border-radius:10px; background:var(--card); margin:14px 0; padding:14px }
+  legend { font-weight:600; padding:0 6px }
+  input, textarea, select { font:inherit; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink) }
+  textarea { width:100%; min-height:90px }
+  button { font:inherit; padding:7px 14px; border-radius:8px; border:1px solid var(--accent); background:var(--accent); color:#fff; cursor:pointer }
+  button.ghost { background:none; color:var(--accent) }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px }
+  li { margin:4px 0 } a { color:var(--accent); word-break:break-all }
+</style>
+</head>
+<body>
+<main>
+  <h1>Meeting setup</h1>
+  <p class="muted">Only you should have this page: it holds the key that edits the meeting. <span id="status"></span></p>
+  <fieldset><legend>Next up</legend><ol id="order"></ol></fieldset>
+  <fieldset><legend>Hosts</legend>
+    <p class="muted">One name per line, in turn order. Saving starts a new rotation from the date below.</p>
+    <textarea id="hosts" aria-label="Hosts"></textarea>
+    <div class="row"><label>From <input type="date" id="from"></label><button id="roster" type="button">Save hosts</button></div>
+  </fieldset>
+  <fieldset><legend>One change</legend>
+    <div class="row">
+      <select id="op" aria-label="Change">
+        <option value="out">Out (away)</option><option value="in">Back in</option><option value="add">Add</option>
+        <option value="remove">Remove</option><option value="cross">Mark presented</option><option value="uncross">Not presented</option>
+      </select>
+      <input id="who" placeholder="Host" aria-label="Host"><input type="date" id="when" aria-label="Date (presented changes)">
+      <button id="save" type="button">Save change</button>
+    </div>
+  </fieldset>
+  <fieldset><legend>Builder links</legend><p class="muted">Send each host their own link.</p><ul id="builders"></ul></fieldset>
+  <p id="msg" aria-live="polite"></p>
+</main>
+<script type="application/json" id="cfg">"__BUILDERS_JSON__"</script>
+<script>/*NEXTUP_JS*/</script>
+<script>
+(() => {
+  // Fixed at setup, never read from data: the Store's data URL and owner key, the Events data URL, and the Builder links.
+  const STORE = "__STORE_DATA__", KEY = "__OWNER_KEY__", EVENTS = "__EVENTS_DATA__";
+  const BUILDERS = JSON.parse(document.getElementById('cfg').textContent);
+  const $ = id => document.getElementById(id), d = new Date();
+  $('from').value = $('when').value = [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
+  $('builders').replaceChildren(...BUILDERS.map(b => {
+    const li = document.createElement('li'), a = document.createElement('a');
+    a.href = b.url; a.textContent = b.host + ': ' + b.url; a.target = '_blank'; a.rel = 'noreferrer noopener';
+    li.append(a); return li;
+  }));
+
+  async function readAll(url, by) {
+    let since = 0, out = [];
+    for (let n = 0; n < 500; n++) {
+      const r = await fetch(`${url}?by=${by}&since-id=${since}&last=20`, { cache: 'no-store' });
+      const j = await r.json();
+      if (!r.ok || !Array.isArray(j.records)) throw new Error(j.error || 'could not read');
+      out.push(...j.records.filter(x => x.by === by));
+      if (!j.more) return out;
+      since = j.next;
+    }
+    return out;
+  }
+  async function refresh() {
+    try {
+      const [store, events] = await Promise.all([readAll(STORE, 'owner'), readAll(EVENTS, 'visitor')]);
+      const s = NextUp.fold(store, events);
+      $('hosts').value = s.hosts.join('\n');
+      $('order').replaceChildren(...s.hosts.map(h => Object.assign(document.createElement('li'), {
+        textContent: h + (s.out.includes(h) ? ' (out)' : s.crossed.includes(h) ? ' (presented this round)' : '') })));
+      $('status').textContent = '';
+    } catch (e) { $('status').textContent = 'Could not load: ' + e.message; }
+  }
+  // An owner op, sent as its own record (two tabs can't lose each other's edits). Redirects are refused, so the key
+  // only ever goes to the Store URL above.
+  async function send(op) {
+    $('msg').className = ''; $('msg').textContent = 'Saving…';
+    try {
+      const r = await fetch(STORE, { method: 'POST', redirect: 'error', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', 'X-Owner-Key': KEY }, body: JSON.stringify({ kind: 'nextup', ...op }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) throw new Error(j.error || `The server answered ${r.status}`);
+      $('msg').textContent = 'Saved.';
+      await refresh();
+    } catch (e) { $('msg').className = 'bad'; $('msg').textContent = 'Not saved: ' + e.message; }
+  }
+  $('roster').onclick = () => send({ op: 'roster', from: $('from').value,
+    hosts: $('hosts').value.split('\n').map(s => s.trim()).filter(Boolean) });
+  $('save').onclick = () => {
+    const op = $('op').value, host = $('who').value.trim();
+    send(op === 'cross' || op === 'uncross' ? { op, host, date: $('when').value } : { op, host });
+  };
+  refresh();
+})();
+</script>
+</body>
+</html>
