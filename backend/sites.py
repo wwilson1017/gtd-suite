@@ -1410,7 +1410,7 @@ def _file_limits(row) -> tuple[int, int]:
 def _needs_own_host() -> str:
     return (
         "A folder site needs its own address. Ask the person to turn on 'Own address for each page' "
-        f"in {apps.settings_page()} ({settings.app_url('sites')}/app/connect/addresses); an AI cannot turn it on."
+        f"in {apps.settings_page()} ({settings.app_url('sites')}/app/connect/addresses), or turn it on with meeting_enable_own_address (main agent link only)."
     )
 
 
