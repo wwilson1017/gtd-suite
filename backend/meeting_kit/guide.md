@@ -157,7 +157,7 @@ The record holds the finished slides, never the template's rules:
 | host `text`, or the host's own slide | `text` with `title`, `text` (one line each, `\n` between) and `pictures` (up to 4); the template's values where the host says nothing |
 | host `picture` | `picture` with `src` and the template's `alt` |
 | host `video` | `video` with `title`, the template's `advance`, and `youtube` **or** `tiktok` (a full link; `vm.tiktok.com` links don't work) |
-| host `quote` | `quote` with `text`, `cite`, `questions` (a list) |
+| host `quote` | `quote` with `text`, `cite` (only who said it: the slide shows it as is, so no source or link) and `questions` (a list) |
 | `nextup` (the closing slide) | `text` with its `title`, and `text` `Next up: ` + up to 3 names joined by `, `, or empty when there are none (below) |
 | `rotating` | `text` with its `title`, and `text` = `items[n mod count]`, where `n` counts the dates from the template's `from` up to but **not including** this one on which the slide was due |
 | `today` | `text` with its `title`, and `text` = the today record's items for its `section`, one per line; `empty` (else `Nothing today.`) when there are none; **empty text unless the record's `date` is this date** |
@@ -181,7 +181,8 @@ or nothing: after a refusal or a failure, nothing has changed, and the same call
   decks never change. To show a rotated board link on today's deck, publish that deck again.
 - **`add_host`** (`host`): their own Builder, and a place at the end of Next Up. Setup's own Add host only offers people
   who already have a Builder, so a new name always comes through you.
-- **`revoke_host`** (`host`): takes their Builder down, takes them out of Next Up, and moves the Store to a new address
+- **`revoke_host`** (`host`): **only when the person asks for that host to be removed**, never to make a list of hosts match;
+  a host they didn't mention stays. It takes their Builder down, takes them out of Next Up, and moves the Store to a new address
   and key, so their copy of its address stops answering. The owner keeps the same Setup link and the other hosts their
   Builder links.
 - **`repair`** (`hosts`): after a restore, which turns every grant off (Builders stop publishing, the owner key is dead)
