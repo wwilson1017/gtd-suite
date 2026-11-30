@@ -168,7 +168,8 @@ def meeting_setup(
     """Set up a morning meeting, or change one: the server makes and fills every page
     itself, all or nothing. Call meeting_guide first. Give the owner the Setup address
     and each host their own Builder address. Only revoke a host the person asked to
-    remove, never to match a list. Main agent link only."""
+    remove, never to match a list; pass the answer's `setup` and `next_up` on to the
+    owner, and refresh only if they agree. Main agent link only."""
     _main_link_only("meeting_setup")
     return meetings.run(
         _list_id.get(),

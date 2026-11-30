@@ -336,10 +336,11 @@ def test_revoke_moves_the_store(lid):
     assert records(lid, s["store"]) == [*before, {"kind": "nextup", "op": "remove", "host": ODD}]
     before = everything()
     again = meetings.run(lid, "revoke_host", client_ref="daily", host=ODD)  # a retry
-    assert again["already_revoked"] is True and everything() == before
+    assert again["already_revoked"] is True and everything() == before and again["setup"] == answer["setup"]
     with pytest.raises(ValidationError, match="No Builder"):
         run(lid, "revoke_host", host="Nobody")
     run(lid, "refresh")
+    assert "setup" not in meetings.run(lid, "revoke_host", client_ref="daily", host=ODD)  # no longer so
     assert sites.address(row(old["builders"][ODD])) not in html(lid, s["setup"])
     run(lid, "add_host", host=ODD)
     run(lid, "revoke_host", host=ODD)  # back, and revoked again: not taken for the retry
@@ -383,6 +384,37 @@ def test_a_host_added_back_keeps_their_new_builder(lid):
     assert [row(p)["status"] for p in (first, second)] == ["unpublished"] * 2
 
 
+@pytest.mark.parametrize(
+    "ops, listed",
+    [
+        ([], False),
+        ([{"op": "add", "host": "Cy"}], True),
+        ([{"op": "add", "host": "Cy"}, {"op": "remove", "host": "Cy"}], False),
+        ([{"op": "roster", "hosts": [ANA, "Cy"]}], True),
+        ([{"op": "roster", "hosts": [ANA, "Cy"]}, {"op": "roster", "hosts": [ANA]}], False),
+        ([{"op": "add", "host": "Cy"}, {"op": "roster", "hosts": "Cy"}, {"op": "out", "host": "Cy"}], True),
+        ([{"op": "add", "host": "Di"}], False),
+        ([{"op": "add", "host": "Cy"}, {"op": "remove", "host": "Di"}], True),
+    ],
+)
+def test_revoking_a_host_the_owner_put_back_in_next_up_takes_them_out_again(lid, monkeypatch, ops, listed):
+    create(lid, hosts=[ANA, "Cy"])
+    run(lid, "revoke_host", host="Cy")
+    store = state(lid)["store"]
+    for op in ops:
+        sites.add_record(store, "owner", {"kind": "nextup", **op}, list_id=lid)
+    sites.add_record(store, "owner", {"kind": "other", "op": "add", "host": "Cy"}, list_id=lid)
+    before, address = records(lid, store), row(store)["code"]
+    with monkeypatch.context() as m:
+        m.setattr(sites.common, "site_data_caps_for", lambda *a: (1, 1000))
+        full = meetings.run(lid, "revoke_host", client_ref="daily", host="Cy")
+    assert ("next_up" in full) == listed and records(lid, store) == before
+    again = meetings.run(lid, "revoke_host", client_ref="daily", host="Cy")
+    assert again["already_revoked"] is True and "next_up" not in again and row(store)["code"] == address
+    assert records(lid, store) == [*before, *([{"kind": "nextup", "op": "remove", "host": "Cy"}] if listed else [])]
+    assert "offers Cy under Add host" in again["setup"]
+
+
 @pytest.mark.parametrize("how", ["cut off", "replaced"])
 def test_a_revoke_never_writes_the_key(lid, how):
     create(lid, hosts=[ANA, "Cy"])
@@ -393,7 +425,8 @@ def test_a_revoke_never_writes_the_key(lid, how):
         sites.update(lid, s["setup"], content="<p>mine</p>", fmt="html")
     key, setup, old = row(s["store"])["owner_key"], html(lid, s["setup"]), row(s["store"])["code"]
     assert key not in setup
-    run(lid, "revoke_host", host="Cy")
+    answer = meetings.run(lid, "revoke_host", client_ref="daily", host="Cy")
+    assert ("setup" in answer) == (how == "cut off")  # a Setup that lists nobody needs no warning
     assert html(lid, s["setup"]) == setup.replace(old, row(s["store"])["code"])
     assert row(s["store"])["owner_key"] == key and all(key not in html(lid, p["id"]) for p in sites.list_sites(lid))
 
@@ -704,7 +737,7 @@ def test_nothing_else_about_the_meeting_stops_a_revoke(lid, monkeypatch, why):
         assert unreachable(old) and html(lid, s["builders"]["Ben"]) == other.replace(old["code"], code) != other
         assert row(s["store"])["owner_key"] == (None if why in ("key off", "restored") else old["owner_key"])
         assert records(lid, s["store"])[-1] == {"kind": "nextup", "op": "remove", "host": "Cy"}
-    assert ("setup" in answer) == (why not in ("setup gone", "store gone"))
+    assert ("setup" in answer) == (why != "setup gone")
     if why in ("meeting gone", "events gone", "setup gone", "store gone", "key off", "restored"):
         assert answer["meeting"]["needs"] == "repair"
 

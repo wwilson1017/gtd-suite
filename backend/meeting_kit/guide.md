@@ -189,8 +189,11 @@ tell them what it has and what differs, and ask before any change: don't `refres
   match; a host they didn't mention stays. It takes their Builder down, takes them out of Next Up, and moves the Store
   to a new address, so their copy of the old one stops answering. Otherwise only that address changes, in the other
   Builders and Setup: the owner keeps the same Setup link and key (reload it if it is open) and the other hosts their
-  Builder links; a page that is down stays down. Setup's own list keeps the removed host's dead link until a `refresh`.
-  If the answer has `next_up`, the host is removed but Next Up still lists them: tell the person why and what to do.
+  Builder links; a page that is down stays down. **If the
+  answer has `setup` or `next_up`, pass it on to the owner.** `setup`: until a `refresh`, Setup lists the removed host's
+  dead link and offers them under Add host, which would put them back in Next Up; ask, and `refresh` only if the owner
+  agrees. `next_up`: the host is removed but Next Up still lists them; say why and what to do. Revoking the same host
+  again repeats what still holds, and takes them out of Next Up if they were added back.
   Never turn a removed host's Builder back on.
   **What a revoked host keeps:** the page they saved still holds the board links and the Events address. They can read
   and change those boards until the owner turns the board link off or rotates it (then `refresh`), and they can send
@@ -209,7 +212,7 @@ tell them what it has and what differs, and ask before any change: don't `refres
 A Builder shown as `not_working` is down, unlinked or deleted, maybe on purpose: don't hand it out. The owner turns it
 back on in Simple Sites, or asks you to revoke that host and add them again. An answer with `problem` names the page
 that is off and what to do. Two things `get` can't see: "Own address for each page" turned off (every change but a
-revoke is refused, saying so), and a Meeting page whose content was replaced (Finish is refused; `refresh` puts it back).
+revoke is refused, saying so; a Builder open during a revoke must then be reloaded before Finish), and a Meeting page whose content was replaced (Finish is refused; `refresh` puts it back).
 
 ## A meeting `meeting_setup` doesn't know
 

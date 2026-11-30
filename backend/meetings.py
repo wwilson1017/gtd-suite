@@ -472,7 +472,7 @@ def _revoke(work: _Work, host: str) -> dict:
     """The host's Builder goes down and the Store moves to a new address, so their copy of the
     old one stops answering. Needs no template, project or board, and grants nothing: no key
     changes or is written, and a page that is down stays down."""
-    s, note = work.state, {}
+    s = work.state
     work.retire(host)
     if work.exists(s["store"]):
         path = lambda: "/{name}-{code}/data".format(**work.row_of(s["store"]))  # noqa: E731
@@ -483,11 +483,26 @@ def _revoke(work: _Work, host: str) -> dict:
                 "UPDATE sites SET body = replace(body, ?, ?), updated_at = ? WHERE id = ?",
                 (old, path(), common.now_iso(), page_id),
             )
-        if work.exists(s["setup"]):
-            note["setup"] = (
-                f"Until the next refresh, Setup still lists {host}'s Builder link, which no longer opens, and offers "
-                f"{host} under Add host: the owner leaves both alone."
-            )
+    return _off_next_up(work, host, always=True)
+
+
+def _off_next_up(work: _Work, host: str, always: bool = False) -> dict:
+    """Take the host out of Next Up (on a retry, only if it still lists them), and what the owner must know."""
+    s, note = work.state, {}
+    if work.exists(s["setup"]) and _js({"host": host})[:-1] in work.row_of(s["setup"])["body"]:
+        note["setup"] = (
+            f"Until the next refresh, Setup still lists {host}'s Builder link, which no longer opens, and offers {host} "
+            "under Add host, which would put them back in Next Up. Tell the owner, and refresh if they agree."
+        )
+    if work.exists(s["store"]):
+        listed = False
+        for r in work.records(s["store"]):
+            if r.get("kind") == "nextup" and r.get("op") == "roster" and isinstance(r.get("hosts"), list):
+                listed = host in r["hosts"]
+            elif r.get("kind") == "nextup" and r.get("host") == host and r.get("op") in ("add", "remove"):
+                listed = r["op"] == "add"
+        if not (listed or always):
+            return note
         try:
             work.record(s["store"], {"kind": "nextup", "op": "remove", "host": host})
         except sites.DataFull:
@@ -567,7 +582,8 @@ def run(list_id: int, action, *, client_ref=None, template=None, hosts=None, hos
                     f"No Builder for {who!r}. Hosts: {', '.join(s['builders'])}.",
                 )
                 work.take_down_of(who)  # a retry, or one of their Builders was turned back on
-                return {"meeting": work.answer(ref), "already_revoked": True}
+                note = _off_next_up(work, who)  # the owner may have added them back on Setup
+                return {"meeting": work.answer(ref), "already_revoked": True, **note}
             note = _revoke(work, who)
             s.pop("repaired", None)
             work.save(ref)
