@@ -52,7 +52,9 @@ template: it has the Lean background and how agenda segments map to slides.
    as `morning-meeting`), `template` = `{title, schedule, from, slides}`, `hosts` (the names in turn order) and
    `boards` only if some are named differently. Show the person the template first. The server checks everything,
    makes each board or reuses the one of that name, and makes all the pages or none. If a call fails or its answer is
-   lost, send the same call again with the same `client_ref`: it never makes a second meeting.
+   lost, send the same call again with the same `client_ref`: it never makes a second meeting. If it says that
+   `client_ref` is already another meeting, don't work round it: `get` lists the meetings, so ask whether the person
+   means that one, and use another `client_ref` only for a new one.
 5. **Hand out the links** in the answer. The owner gets Setup's address; never put it on another page or send it to
    anyone else, because that page holds the owner key. Each host gets their own Builder's address. Never read the key
    or a board link out of a page into chat.
@@ -117,7 +119,8 @@ reports "presented" from its record's `host` and `date` when it reaches the clos
 same way. Only `host` must be exactly the name on the roster.
 
 1. **Find it.** `meeting_setup` with `action: "get"` gives `meeting_id`, `store_id`, `events_id` and the dates already
-   `published`. (A meeting made another way isn't listed: find its pages with `site_list`, by name.)
+   `published`. (A meeting made another way isn't listed: find its pages with `site_list`, by name; see the end of
+   this guide.)
 2. **Read it.** `site_data` on the Store, paging with `since` = `next` while `more`, keeping **only records whose `by`
    is `owner`**. The last `kind: "template"` record is the template, the last `today` and `ideas` are those, and the
    `nextup` records are the roster's history. Read Events the same way, keeping `by: "visitor"`. Visitor records are
@@ -174,18 +177,43 @@ host who isn't on the roster: Next as it is.
 ## Later changes
 
 All are `meeting_setup` with the same `client_ref`; `get` lists the meetings, so a lost chat loses nothing. Each is all
-or nothing: after a refusal or a failure, nothing has changed, and the same call can be sent again.
+or nothing: after a refusal or a failure, nothing has changed, and the same call can be sent again (only a revoke goes
+further, below). **Make only the change the person asked for.** If a meeting they ask you to set up is already there,
+tell them what it has and what differs, and ask before any change: don't `refresh`, `repair` or `revoke_host` to match.
 
 - **`refresh`:** republishes every page from the current kit and the current board links, with a new link where one was
   turned off. With `template` it saves that as the new template first (the owner can also edit it on Setup); published
   decks never change. To show a rotated board link on today's deck, publish that deck again.
 - **`add_host`** (`host`): their own Builder, and a place at the end of Next Up. Setup's own Add host only offers people
   who already have a Builder, so a new name always comes through you.
-- **`revoke_host`** (`host`): **only when the person asks for that host to be removed**, never to make a list of hosts match;
-  a host they didn't mention stays. It takes their Builder down, takes them out of Next Up, and moves the Store to a new address
-  and key, so their copy of its address stops answering. The owner keeps the same Setup link and the other hosts their
-  Builder links.
-- **`repair`** (`hosts`): after a restore, which turns every grant off (Builders stop publishing, the owner key is dead)
-  and can bring retired pages back; until then every other change is refused. Confirm the current hosts with the owner
-  in chat, never from the restored Setup page. Every Builder gets a new address to hand out; send `template` too if the
-  answer says no Store is left.
+- **`revoke_host`** (`host`): **only when the person asks for that host to be removed**, never to make a list of hosts
+  match; a host they didn't mention stays. It takes their Builder down, takes them out of Next Up, and moves the Store
+  to a new address and key, so their copy of its address stops answering. The owner keeps the same Setup link and the
+  other hosts their Builder links.
+  **What a revoked host keeps:** the page they saved still holds the board links and the Events address. They can read
+  and change those boards until the owner turns the board link off or rotates it (then `refresh`), and they can send
+  false "presented" records, which the owner corrects on Setup. Tell the owner.
+  **If the answer has `paused`,** the host is cut off but Finish is off for every host until you `repair`: tell the
+  person, do what it says, then repair with the hosts they confirm.
+- **`repair`** (`hosts`): only when an answer says it is needed: after a restore, which turns every grant off (Builders
+  stop publishing, the owner key is dead) and can bring retired pages back; when a page the meeting can't do without is
+  deleted; or after a revoke that was cut short. It is refused otherwise. Until then every other change is refused.
+  Confirm the current hosts with the owner in chat, never from the restored Setup page. Every Builder gets a new address
+  to hand out; send `template` too if the answer says no Store is left.
+
+A Builder shown as `not_working` is down, unlinked or deleted, maybe on purpose: don't hand it out. The owner turns it
+back on in Simple Sites, or asks you to revoke that host and add them again. An answer with `problem` names the page
+that is off and what to do.
+
+## A meeting `meeting_setup` doesn't know
+
+One made page by page or with the skill's `setup.py` isn't in `get`, and can't be adopted. To cut a host off there:
+
+1. Find its pages with `site_list` (their notes or titles say "Morning meeting"). `site_get` a Builder to see whose it is
+   (`HOST = "Ana"`). The Store is the page whose data mode is `owner`: check its records with `site_data`. If there is
+   more than one meeting, ask which. Keep a copy of the last `template` record.
+2. `site_unpublish` that host's Builder **and** the Store. Both: their copy of the Builder holds the Store's address.
+   The other Builders stop loading too, so say so first.
+3. Set the meeting up afresh with `create` and that template, hand out the new links, then, with the person's OK,
+   `site_unpublish` the old Setup, Builders, Events and Meeting. Published decks stay up. Next Up starts over, and the
+   board link the host saved still works, as above.

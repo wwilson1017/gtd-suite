@@ -153,7 +153,7 @@ def meeting_setup(
         str,
         "'get' (list meetings: page ids, addresses, dates already published), 'create' (client_ref, template, hosts, "
         "boards), 'refresh' (current kit and board links, and a new template if given), 'add_host' or 'revoke_host' "
-        "(host), 'repair' (after a restore: hosts, the roster the owner confirmed in chat)",
+        "(host), 'repair' (only when an answer says so: hosts, the roster the owner confirmed in chat)",
     ),
     client_ref: _arg(
         str | None, "A stable name for this meeting, required except for get; reuse it on every retry and change"
@@ -166,7 +166,7 @@ def meeting_setup(
     ) = None,
 ) -> dict:
     """Set up a morning meeting, or change one: the server makes and fills every page
-    itself, all or nothing. Call meeting_guide first. Give the owner the Setup address
+    itself, all or nothing (a revoke that fails still cuts the host off). Call meeting_guide first. Give the owner the Setup address
     and each host their own Builder address. Only revoke a host the person asked to
     remove, never to match a list. Main agent link only."""
     _main_link_only("meeting_setup")

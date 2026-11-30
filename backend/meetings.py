@@ -5,12 +5,15 @@ A meeting is a set of Simple Sites pages (meeting_kit/guide.md) and one `meeting
 caller's client_ref and the pages' ids, retired ones too. Never a key or a token: the owner
 key is in `sites`, a board's in `board_links`, and neither is in any answer. The row is not
 content: a restore leaves it (it is how repair finds every page) and turns every grant off,
-and then only repair turns them back on (_live).
+and then only repair turns them back on (_Work.broken).
 
-Every action is one transaction: a failure anywhere leaves everything as it was.
+Every action is one transaction: a failure anywhere leaves everything as it was. Only a
+revoke that fails goes further: the host is still cut off, and the meeting waits for repair (_cut).
 """
 
+import hashlib
 import json
+import logging
 import re
 from datetime import date
 from pathlib import Path
@@ -18,11 +21,17 @@ from pathlib import Path
 from backend import board_links, boards as projects, common, db, lists, settings, sites
 from backend.common import NotFoundError, ValidationError
 
+log = logging.getLogger(__name__)
+
 KIT_DIR = Path(__file__).with_name("meeting_kit")
 _KIT = {p.name: p.read_text(encoding="utf-8") for p in (KIT_DIR / "kit").iterdir()}
 _PAGE = '<!doctype html><meta name="robots" content="noindex"><title>{0}</title><p>{0}.</p>'
 _SETTING_UP, _EMPTY = _PAGE.format("Setting up"), _PAGE.format("Nothing here")
 BOARDS = {"safety": "Safety", "ofi": "OFI", "henkaten": "Henkaten"}
+REPAIR = (
+    "This meeting's pages or grants were removed (a restore does that, and so does a revoke that was cut short). "
+    "Confirm the current hosts with the owner in chat, then use action 'repair' with those hosts."
+)
 ACTIONS = ("get", "create", "refresh", "add_host", "revoke_host", "repair")
 MAX_HOSTS = 60
 SECTIONS = ("starred", "calendar", "waiting", "wins", "checkins")
@@ -76,7 +85,9 @@ def _is_date(value) -> bool:
 
 def _slide(n: int, s, boards_map: dict) -> None:
     where = f"Slide {n}"
-    _need(isinstance(s, dict) and s.get("type") in _FIELDS, f"{where}: type must be one of {', '.join(_FIELDS)}.")
+    _need(
+        isinstance(s, dict) and s.get("type") in tuple(_FIELDS), f"{where}: type must be one of {', '.join(_FIELDS)}."
+    )
     kind, by = s["type"], s.get("filled_by")
     valid = ("type", "title", "when", "filled_by", *_FIELDS[kind])
     unknown = sorted(set(s) - set(valid))
@@ -206,10 +217,58 @@ class _Work:
         )
         return [json.loads(r["body"]) for r in rows]
 
-    def template(self) -> dict:
+    def template(self, strict: bool = True) -> dict:
+        """The Store's latest template. Setup saves what the owner types, so a slide may be bad:
+        refused, or (a revoke, which must go through) left out."""
         found = [r for r in self.records(self.state["store"]) if r.get("kind") == "template"]
         _need(found and isinstance(found[-1].get("slides"), list), "The meeting has no template: send one.")
-        return found[-1]
+        good = [s for s in found[-1]["slides"] if isinstance(s, dict) and isinstance(s.get("board", ""), str)]
+        _need(
+            not strict or len(good) == len(found[-1]["slides"]),
+            "The saved template has a slide that isn't valid: ask the owner to correct it on Setup, or refresh with "
+            "a new template.",
+        )
+        return {**found[-1], "slides": good}
+
+    # ── Is it working? ──
+
+    def status(self, page_id, builder: bool = False) -> str:
+        """'working', or why a page isn't. A page the owner took down stays down."""
+        if not self.exists(page_id):
+            return "missing"
+        row = self.row_of(page_id)
+        servable, params = sites._servable_sql()
+        if not self.conn.execute(f"SELECT 1 FROM sites WHERE id = ? AND {servable}", (page_id, *params)).fetchone():
+            return "unpublished" if row["status"] != "published" else "not being served"
+        if builder and row["fills"] != self.state["meeting"]:
+            return "unlinked from the meeting"
+        if builder and not row["data"]:
+            return "saving is off"
+        return "working"
+
+    def broken(self) -> bool:
+        """A page the meeting can't do without is gone, or its owner key is: a restore, or a
+        revoke cut short (_cut), turns it off. Only repair, with a roster the owner confirmed,
+        puts that right."""
+        s = self.state
+        core = (s["meeting"], s["events"], s["setup"], s["store"])
+        return not (all(map(self.exists, core)) and self.row_of(s["store"])["owner_key"])
+
+    def down(self, roles=("meeting", "events", "setup", "store")) -> str:
+        """The pages that are there but off, and what to do; empty when all are on."""
+        off = [(r, self.state[r], self.status(self.state[r])) for r in roles if self.exists(self.state[r])]
+        out = [f"The {r.capitalize()} page (id {i}) is {why}." for r, i, why in off if why != "working"]
+        if (
+            "meeting" in roles
+            and self.exists(self.state["meeting"])
+            and self.row_of(self.state["meeting"])["password_hash"]
+        ):
+            out.append(f"The Meeting page (id {self.state['meeting']}) has a password, so nothing can be published.")
+        tail = "Ask the owner if that was meant; if not, they turn it back on (or unlock it) in Simple Sites."
+        return " ".join([*out, tail]) if out else ""
+
+    def problem(self) -> str:
+        return REPAIR if self.broken() else self.down()
 
     def new_store(self) -> None:
         self.state["store"] = self.page("store", "owner", content=_EMPTY)
@@ -261,11 +320,11 @@ class _Work:
             out[key] = url or board_links.link_in(self.conn, self.list_id, known["id"], "rotate")["url"]
         return out
 
-    def populate(self) -> None:
+    def populate(self, strict: bool = True) -> None:
         """Every page from the current kit. Meeting knows only the Events address (Preview's copy not
         even that) and the board links; Builders and Setup get the Store's; only Setup gets the key."""
         conn, list_id, state = self.conn, self.list_id, self.state
-        template = self.template()
+        template = self.template(strict)
         urls = self.board_urls(template["slides"])
         view = lambda page_id: sites._view(self.row_of(page_id), False)  # noqa: E731
         put = lambda page_id, html: sites._update_in(conn, list_id, page_id, content=html)  # noqa: E731
@@ -276,8 +335,11 @@ class _Work:
         builder = _inline("builder.html", "nextup.js", "rules.js")
         links = []
         for host, page_id in state["builders"].items():
+            if not self.exists(page_id):
+                continue
             page = view(page_id)
-            links.append({"host": host, "url": page["address"]})
+            if self.status(page_id, builder=True) == "working":
+                links.append({"host": host, "url": page["address"]})
             slots = {"DECK_JSON": preview, "STORE_DATA": store, "EVENTS_DATA": events, "CATALOG_JSON": None}
             put(page_id, _fill(builder, FINISH_URL=page["finish_url"], HOST=host, **slots))
         key = self.row_of(state["store"])["owner_key"]
@@ -294,6 +356,10 @@ class _Work:
     def answer(self, client_ref: str) -> dict:
         """Ids and the addresses to hand out. No key, token, data_url or finish_url."""
         state, out = self.state, {"client_ref": client_ref, "title": self.state["title"]}
+        problem = self.problem()
+        if problem:  # no address is handed out as working
+            needs = {"needs": "repair"} if self.broken() else {}
+            return {**out, "hosts": list(state["builders"]), "problem": problem, **needs}
         for role in ("meeting", "store", "events"):
             out[f"{role}_id"] = state[role]
         row = self.row_of(state["setup"])
@@ -302,10 +368,11 @@ class _Work:
             "address": sites.address(row),
             "for": "the owner only: this page holds the key",
         }
-        out["builders"] = [
-            {"host": host, "id": page_id, "address": sites.address(self.row_of(page_id))}
-            for host, page_id in state["builders"].items()
-        ]
+        out["builders"] = []
+        for host, page_id in state["builders"].items():
+            status = self.status(page_id, builder=True)
+            where = {"address": sites.address(self.row_of(page_id))} if status == "working" else {"not_working": status}
+            out["builders"].append({"host": host, "id": page_id, **where})
         rows = self.conn.execute(
             "SELECT o.out_date, s.* FROM template_outputs o JOIN sites s ON s.id = o.site_id "
             "WHERE o.template_id = ? ORDER BY o.out_date DESC LIMIT 60",
@@ -313,20 +380,6 @@ class _Work:
         )
         out["published"] = [{"date": r["out_date"], "address": sites.address(r), "status": r["status"]} for r in rows]
         return out
-
-
-def _live(work: _Work) -> None:
-    """Refuse an ordinary change once a page is gone or a restore has turned the grants off:
-    only repair, with a roster the owner confirmed, turns them back on."""
-    s = work.state
-    pages = [s["meeting"], s["events"], s["setup"], s["store"], *s["builders"].values()]
-    ok = all(map(work.exists, pages)) and work.row_of(s["store"])["owner_key"]
-    ok = ok and all(work.row_of(b)["fills"] == s["meeting"] for b in s["builders"].values())
-    _need(
-        ok,
-        "This meeting's pages or grants were removed (a restore does that). Confirm the current hosts with the owner "
-        "in chat, then use action 'repair' with those hosts.",
-    )
 
 
 # ── The actions ───────────────────────────────────────────────────────────────
@@ -343,6 +396,10 @@ def _create(work: _Work, template, hosts: list[str]) -> None:
     work.record(s["store"], {"kind": "nextup", "op": "roster", "hosts": hosts, "from": template["from"]})
 
 
+def _named(r: dict) -> list:
+    return [*(r["hosts"] if isinstance(r.get("hosts"), list) else []), r.get("host")]
+
+
 def _repair(work: _Work, template: dict | None, hosts: list[str]) -> None:
     """After a restore, which can delete pages made since the snapshot and bring retired ones back
     published: trust none. Copy the newest Store left, retire everything, start fresh Builders."""
@@ -356,7 +413,7 @@ def _repair(work: _Work, template: dict | None, hosts: list[str]) -> None:
     if not any(r.get("kind") == "nextup" and r.get("op") == "roster" for r in records):
         ops.append({"kind": "nextup", "op": "roster", "hosts": hosts, "from": common.now_iso()[:10]})
     else:  # the confirmed roster is the roster: anyone else the restored history names is out
-        named = [h for r in records if r.get("kind") == "nextup" for h in (*(r.get("hosts") or []), r.get("host"))]
+        named = [h for r in records if r.get("kind") == "nextup" for h in _named(r)]
         gone = dict.fromkeys(h for h in named if isinstance(h, str) and h not in hosts)
         ops += [{"kind": "nextup", "op": "remove", "host": h} for h in gone]
         ops += [{"kind": "nextup", "op": "add", "host": h} for h in hosts]
@@ -373,7 +430,6 @@ def _repair(work: _Work, template: dict | None, hosts: list[str]) -> None:
 
 def _revoke(work: _Work, host: str) -> None:
     s = work.state
-    _need(host in s["builders"], f"No Builder for {host!r}. Hosts: {', '.join(s['builders'])}.")
     old_builder, old_store = s["builders"].pop(host), s["store"]
     s["retired"] += [["builder", old_builder], ["store", old_store]]
     work.take_down(old_builder)
@@ -381,9 +437,48 @@ def _revoke(work: _Work, host: str) -> None:
     work.take_down(old_store)  # every copy of its address, the host's included, stops answering
 
 
+def _cut(list_id: int, ref: str, host: str, client, why: str) -> dict | None:
+    """What a revoke that can't go through still does, with nothing that can be refused: the
+    host's Builder and the Store go down and every Builder is unlinked, so nobody publishes
+    until repair moves the Store. Nothing at all (None) when there is no such host."""
+    with db.transaction() as conn:
+        row = conn.execute("SELECT * FROM meetings WHERE list_id = ? AND client_ref = ?", (list_id, ref)).fetchone()
+        work = _Work(conn, list_id, client, row)
+        s = work.state
+        if host not in s["builders"]:
+            return None
+        gone = s["builders"].pop(host)
+        s["retired"].append(["builder", gone])
+        s.setdefault("revoked", []).append(host)
+        s.pop("repaired", None)
+        for page_id in (gone, s["store"]):
+            work.take_down(page_id)
+        for page_id in (gone, *s["builders"].values()):
+            if work.exists(page_id):
+                sites.link_template_in(conn, list_id, page_id, None)
+        if work.exists(s["store"]):
+            sites.owner_key_in(conn, list_id, s["store"], "off")
+        work.save(ref)
+        return {
+            "meeting": work.answer(ref),
+            "cut_off": host,
+            "paused": f"{host} is cut off, but the revoke did not finish, so Finish is paused for EVERY host until "
+            f"'repair'. Tell the person. First put right what stopped it: {why} To free room under a limit, the person "
+            "deletes pages or records they don't need in Simple Sites; old unpublished Builders of this meeting are "
+            f"safe to delete, but never its Store (id {s['store']}), which holds the template.",
+        }
+
+
 def _add_host(work: _Work, host: str) -> None:
     builders = work.state["builders"]
-    if host not in builders:
+    if host in builders:
+        status = work.status(builders[host], builder=True)
+        _need(
+            status == "working",
+            f"{host}'s Builder is {status}. The owner may have meant that: ask. They can turn it back on in Simple "
+            "Sites, or ask you to revoke the host and then add them again.",
+        )
+    else:
         _need(host.lower() not in {h.lower() for h in builders}, "Each host needs a different name.")
         _need(len(builders) < MAX_HOSTS, f"A meeting has at most {MAX_HOSTS} hosts.")
         work.new_builder(host)
@@ -396,16 +491,18 @@ def get(list_id: int) -> dict:
     with db.transaction() as conn:
         for row in conn.execute("SELECT * FROM meetings WHERE list_id = ? ORDER BY id", (list_id,)).fetchall():
             work = _Work(conn, list_id, None, row)
-            try:
-                out.append(work.answer(row["client_ref"]))
-            except NotFoundError:
-                out.append({"client_ref": row["client_ref"], "title": work.state["title"], "needs": "repair"})
+            out.append(work.answer(row["client_ref"]))
     return {"meetings": out}
 
 
 def run(list_id: int, action, *, client_ref=None, template=None, hosts=None, host=None, boards=None, client=None):
     """One action (ACTIONS) on the meeting `client_ref` names. Everything is checked before
-    anything is made, and all of it is one transaction: a refusal leaves nothing half done."""
+    anything is made, and all of it is one transaction: a refusal leaves nothing half done
+    (but a revoke that fails still cuts the host off)."""
+    try:  # JSON can carry an unpaired surrogate, which no encoding accepts
+        json.dumps([action, client_ref, template, hosts, host, boards], ensure_ascii=False).encode()
+    except (UnicodeError, RecursionError):
+        _need(False, "A value has a character that is not valid text, or is nested too deep.")
     _need(action in ACTIONS, f"action must be one of {', '.join(ACTIONS)}.")
     if action == "get":
         return get(list_id)
@@ -419,15 +516,47 @@ def run(list_id: int, action, *, client_ref=None, template=None, hosts=None, hos
     _need(not extra, f"{action} does not take {', '.join(extra)}.")
     names = _hosts(hosts) if "hosts" in takes else []
     who = _host(host) if "host" in takes else ""
+    asked = hashlib.sha256(json.dumps([template, names, renamed], sort_keys=True).encode()).hexdigest()
+    try:
+        return _act(list_id, action, ref, template, names, who, renamed, asked, client)
+    except Exception as e:
+        if action != "revoke_host":
+            raise
+        refused = isinstance(e, ValidationError)
+        why = str(e) if refused else "an unexpected error."
+        cut = _cut(list_id, ref, who, client, why.replace(" Nothing was changed.", ""))
+        if cut is None:
+            raise
+        log.warning("meeting revoke cut short", exc_info=not refused)
+        return cut
+
+
+def _act(list_id, action, ref, template, names, who, renamed, asked, client) -> dict:
     with db.transaction() as conn:
         row = conn.execute("SELECT * FROM meetings WHERE list_id = ? AND client_ref = ?", (list_id, ref)).fetchone()
-        if action == "create" and row is not None:  # a retry: the meeting the first call made, unchanged
-            work = _Work(conn, list_id, client, row)
-            _live(work)
-            return {"meeting": work.answer(ref), "already_existed": True}
         _need(action == "create" or row is not None, f"No meeting {ref!r}: action 'get' lists them.")
         work = _Work(conn, list_id, client, row, title=template.get("title", "") if isinstance(template, dict) else "")
-        known = work.state["boards"]
+        s = work.state
+        if action == "create" and row is not None:  # a retry: the meeting the first call made, unchanged
+            _need(
+                s.get("asked") == asked,
+                f"client_ref {ref!r} is already another meeting, made with a different template, hosts or boards. Use "
+                "another client_ref for a new meeting; to change that one, use its own actions.",
+            )
+            _need(not work.problem(), work.problem())
+            return {"meeting": work.answer(ref), "already_existed": True}
+        if action == "revoke_host" and who not in s["builders"]:
+            _need(who in s.get("revoked", []), f"No Builder for {who!r}. Hosts: {', '.join(s['builders'])}.")
+            return {"meeting": work.answer(ref), "already_revoked": True}  # a retry
+        if action == "repair":
+            if not work.broken() and s.get("repaired") == asked:  # a retry
+                return {"meeting": work.answer(ref), "already_repaired": True}
+            _need(
+                work.broken(),
+                "Nothing to repair. "
+                + (work.down() or "The meeting is working: use add_host, revoke_host or refresh for a change."),
+            )
+        known = s["boards"]
         for key, name in {**({} if known else BOARDS), **renamed}.items():
             known[key] = {"name": name}
         record = _template(template, known) if template is not None or action == "create" else None
@@ -436,26 +565,36 @@ def run(list_id: int, action, *, client_ref=None, template=None, hosts=None, hos
             owned["sites_own_host"] and settings.sites_content_domain(),
             "Meeting pages need their own addresses: call meeting_enable_own_address first.",
         )
-        if action not in ("create", "repair"):
-            _live(work)
+        if action != "create":
+            checked = {
+                "repair": ("meeting", "events", "setup"),  # the Store is made afresh
+                "revoke_host": ("store",),  # goes through with the others down: they are filled, and stay down
+            }.get(action, ("meeting", "events", "setup", "store"))
+            problem = REPAIR if action != "repair" and work.broken() else work.down(checked)
+            _need(not problem, problem)
         if action == "create":
             _create(work, record, names)
+            s["asked"] = asked
         elif action == "repair":
             _repair(work, record, names)
+            s["repaired"] = asked
         elif action == "revoke_host":
             _revoke(work, who)
+            s.setdefault("revoked", []).append(who)
         elif action == "add_host":
             _add_host(work, who)
         elif record:
-            work.record(work.state["store"], record)
+            work.record(s["store"], record)
+        if action != "repair":  # from here on, a repair is a new one and not a retry
+            s.pop("repaired", None)
         if record:
-            work.state["title"] = record["title"]
-        slides = work.template()["slides"]
+            s["title"] = record["title"]
+        strict = action != "revoke_host"
+        slides = work.template(strict)["slides"]
         _need(
-            "projects" in lists.apps_on(list_id)
-            or not any(isinstance(s, dict) and s.get("type") == "board" for s in slides),
+            "projects" in lists.apps_on(list_id) or not any(x.get("type") == "board" for x in slides),
             "Board slides need Projects GTD: ask the person to turn it on.",
         )
-        work.populate()
+        work.populate(strict)
         work.save(ref)
         return {"meeting": work.answer(ref)}
