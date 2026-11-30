@@ -394,6 +394,7 @@ def test_a_host_added_back_keeps_their_new_builder(lid):
         ([{"op": "roster", "hosts": [ANA, "Cy"]}, {"op": "roster", "hosts": [ANA]}], False),
         ([{"op": "add", "host": "Cy"}, {"op": "roster", "hosts": "Cy"}, {"op": "out", "host": "Cy"}], True),
         ([{"op": "add", "host": "Di"}], False),
+        ([{"op": "roster", "hosts": "Cyan"}], False),
         ([{"op": "add", "host": "Cy"}, {"op": "remove", "host": "Di"}], True),
     ],
 )
