@@ -46,9 +46,9 @@ async def test_setup_runs_from_only_the_mcp_answer(connect, http, acct, monkeypa
         assert set(answer) == {"guide", "files"} and "SKILLS_COMMIT" not in guide
         for tool_file in ("pptx2slides.py", "fillable.py"):
             assert f"wwilson1017/skills/{commit}/skills/deck/tools/<file>" in guide and tool_file in guide
-        assert {"meeting.html", "builder.html", "setup.html", "render.js", "nextup.js"} <= set(files)
+        assert set(files) == {p.name for p in (KIT / "kit").iterdir()} >= {"rules.js", "lean.md", "meeting.html"}
 
-        # Step 1, then steps 3 to 8 of the guide, with the starter template's own shape.
+        # Step 1, then steps 3 to 9 of the guide, with the starter template's own shape.
         assert (await call(c, "meeting_enable_own_address"))["sites_own_host"] is True
         cfg = {
             "title": "Morning meeting",
@@ -81,7 +81,7 @@ async def test_setup_runs_from_only_the_mcp_answer(connect, http, acct, monkeypa
             "safety": (await call(c, "board_link", project=str(board), action="get"))["url"]
             or (await call(c, "board_link", project=str(board), action="rotate"))["url"]
         }
-        template = {"kind": "template", "title": cfg["title"], "schedule": cfg["schedule"], "slides": cfg["slides"]}
+        template = {k: cfg[k] for k in ("title", "schedule", "from", "slides")} | {"kind": "template"}
         await call(c, "site_data_add", id=store["id"], data=template)
         roster = {"kind": "nextup", "op": "roster", "hosts": cfg["hosts"], "from": cfg["from"]}
         await call(c, "site_data_add", id=store["id"], data=roster)
@@ -90,12 +90,15 @@ async def test_setup_runs_from_only_the_mcp_answer(connect, http, acct, monkeypa
         await call(c, "site_publish", content=fill(deck, EVENTS_URL=events["data_url"]), id=meeting["id"])
         for host, page in builders.items():
             html = fill(
-                files["builder.html"].replace("/*NEXTUP_JS*/", files["nextup.js"]),
+                files["builder.html"]
+                .replace("/*NEXTUP_JS*/", files["nextup.js"])
+                .replace("/*RULES_JS*/", files["rules.js"]),
                 DECK_JSON=fill(deck, EVENTS_URL=""),
                 STORE_DATA=store["data_url"],
                 EVENTS_DATA=events["data_url"],
                 FINISH_URL=page["finish_url"],
                 HOST=host,
+                CATALOG_JSON=None,  # step 7 skipped: the video step links out
             )
             await call(c, "site_publish", content=html, id=page["id"])
         html = fill(
@@ -113,6 +116,7 @@ async def test_setup_runs_from_only_the_mcp_answer(connect, http, acct, monkeypa
     for page in pages.values():
         content = page["site"]["content"]
         assert '"__' not in content and "/*RENDER_JS*/" not in content and "/*NEXTUP_JS*/" not in content
+        assert "/*RULES_JS*/" not in content
         assert '</script>"' not in content  # a host's name never closes a script
     assert key in pages[setup["id"]]["site"]["content"]
     assert key not in pages[meeting["id"]]["site"]["content"] + pages[builders["Ana"]["id"]]["site"]["content"]
@@ -136,7 +140,8 @@ async def test_the_command_serves_the_same_answer(http, acct):  # noqa: F811
 
 
 def test_the_kit_is_neutral():
-    for path in [KIT / "guide.md", *(KIT / "kit").iterdir()]:
+    # lean.md is reading material that cites its public sources by name; the pages and scripts name no one.
+    for path in [KIT / "guide.md", *(p for p in (KIT / "kit").iterdir() if p.name != "lean.md")]:
         text = path.read_text(encoding="utf-8").lower()
         for forbidden in ("tncheesecake", "tennessee", "/home/", "will wilson"):
             assert forbidden not in text, (path.name, forbidden)

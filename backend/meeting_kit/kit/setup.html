@@ -17,6 +17,8 @@
   legend { font-weight:600; padding:0 6px }
   input, textarea, select { font:inherit; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink) }
   textarea { width:100%; min-height:90px }
+  #order li { display:flex; gap:6px; align-items:center; flex-wrap:wrap } #order li span { flex:1; min-width:120px }
+  button.small { padding:3px 9px; font-size:14px } button:disabled { opacity:.4; cursor:not-allowed }
   button { font:inherit; padding:7px 14px; border-radius:8px; border:1px solid var(--accent); background:var(--accent); color:#fff; cursor:pointer }
   button.ghost { background:none; color:var(--accent) }
   .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px }
@@ -27,21 +29,26 @@
 <main>
   <h1>Meeting setup</h1>
   <p class="muted">Only you should have this page: it holds the key that edits the meeting. <span id="status"></span></p>
-  <fieldset><legend>Next up</legend><ol id="order"></ol></fieldset>
-  <fieldset><legend>Hosts</legend>
-    <p class="muted">One name per line, in turn order. Saving starts a new rotation from the date below.</p>
-    <textarea id="hosts" aria-label="Hosts"></textarea>
-    <div class="row"><label>From <input type="date" id="from"></label><button id="roster" type="button">Save hosts</button></div>
+  <fieldset><legend>Next up</legend>
+    <p class="muted">The rotation, in turn order. Each button saves one change.</p>
+    <ol id="order"></ol>
+    <div class="row"><input id="newHost" placeholder="New host" aria-label="New host"><button id="addHost" type="button">Add host</button></div>
   </fieldset>
-  <fieldset><legend>One change</legend>
-    <div class="row">
-      <select id="op" aria-label="Change">
-        <option value="out">Out (away)</option><option value="in">Back in</option><option value="add">Add</option>
-        <option value="remove">Remove</option><option value="cross">Mark presented</option><option value="uncross">Not presented</option>
-      </select>
-      <input id="who" placeholder="Host" aria-label="Host"><input type="date" id="when" aria-label="Date (presented changes)">
-      <button id="save" type="button">Save change</button>
-    </div>
+  <fieldset><legend>Who presented</legend>
+    <p class="muted">A deck crosses its host off when it reaches the closing slide. Correct a day here.</p>
+    <div class="row"><select id="who" aria-label="Host"></select><input type="date" id="when" aria-label="Date">
+      <button id="cross" type="button">Mark presented</button><button id="uncross" class="ghost" type="button">Not presented</button></div>
+  </fieldset>
+  <fieldset><legend>Start a new rotation</legend>
+    <p class="muted">One name per line, in turn order. Presentations before the date stop counting.</p>
+    <textarea id="hosts" aria-label="Hosts"></textarea>
+    <div class="row"><label>From <input type="date" id="from"></label><button id="roster" type="button">Start rotation</button></div>
+  </fieldset>
+  <fieldset><legend>Template</legend>
+    <p class="muted">The slides, as JSON. Each slide has a <code>when</code> ("daily", "first", or weekdays like [1,3]; 0 is Sunday)
+      and a <code>filled_by</code> ("host", "done", "rotating", "video", "board"). Already-published decks never change.</p>
+    <textarea id="template" aria-label="Template" style="min-height:260px;font:13px/1.4 ui-monospace,monospace"></textarea>
+    <div class="row"><button id="saveTemplate" type="button">Save template</button></div>
   </fieldset>
   <fieldset><legend>Builder links</legend><p class="muted">Send each host their own link.</p><ul id="builders"></ul></fieldset>
   <p id="msg" aria-live="polite"></p>
@@ -73,35 +80,55 @@
     }
     return out;
   }
+  const el = (tag, props, ...kids) => { const e = Object.assign(document.createElement(tag), props || {}); e.append(...kids); return e; };
+  let template = null, editing = false;   // editing: the template box has unsaved changes; refresh leaves it alone
   async function refresh() {
     try {
       const [store, events] = await Promise.all([readAll(STORE, 'owner'), readAll(EVENTS, 'visitor')]);
-      const s = NextUp.fold(store, events);
+      const s = NextUp.fold(store, events), t = store.filter(r => r.data && r.data.kind === 'template').pop();
+      if (t && !editing) { const { kind, ...rest } = t.data; template = rest; $('template').value = JSON.stringify(rest, null, 1); }
       $('hosts').value = s.hosts.join('\n');
-      $('order').replaceChildren(...s.hosts.map(h => Object.assign(document.createElement('li'), {
-        textContent: h + (s.out.includes(h) ? ' (out)' : s.crossed.includes(h) ? ' (presented this round)' : '') })));
+      const btn = (text, op, disabled, ghost) => el('button', { type: 'button', textContent: text, disabled, className: 'small' + (ghost ? ' ghost' : ''), onclick: () => send(op) });
+      $('order').replaceChildren(...s.hosts.map((h, k) => {
+        const out = s.out.includes(h), up = s.next[0] === h;
+        return el('li', {}, el('span', { textContent: h + (out ? ' (out)' : up ? ' (up next)' : s.crossed.includes(h) ? ' (presented this round)' : '') }),
+          btn('↑', { op: 'move', host: h, to: k - 1 }, k === 0, true), btn('↓', { op: 'move', host: h, to: k + 1 }, k === s.hosts.length - 1, true),
+          btn(out ? 'Back in' : 'Out', { op: out ? 'in' : 'out', host: h }, false, true),
+          btn('Remove', { op: 'remove', host: h }, false, true));
+      }));
+      const who = $('who').value;
+      $('who').replaceChildren(...s.hosts.map(h => el('option', { value: h, textContent: h })));
+      if (s.hosts.includes(who)) $('who').value = who;
       $('status').textContent = '';
     } catch (e) { $('status').textContent = 'Could not load: ' + e.message; }
   }
-  // An owner op, sent as its own record (two tabs can't lose each other's edits). Redirects are refused, so the key
+  // An owner record, sent on its own (two tabs can't lose each other's edits). Redirects are refused, so the key
   // only ever goes to the Store URL above.
-  async function send(op) {
+  async function write(record) {
     $('msg').className = ''; $('msg').textContent = 'Saving…';
     try {
       const r = await fetch(STORE, { method: 'POST', redirect: 'error', cache: 'no-store',
-        headers: { 'Content-Type': 'application/json', 'X-Owner-Key': KEY }, body: JSON.stringify({ kind: 'nextup', ...op }) });
+        headers: { 'Content-Type': 'application/json', 'X-Owner-Key': KEY }, body: JSON.stringify(record) });
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j.ok) throw new Error(j.error || `The server answered ${r.status}`);
-      $('msg').textContent = 'Saved.';
       await refresh();
+      $('msg').textContent = 'Saved.';
     } catch (e) { $('msg').className = 'bad'; $('msg').textContent = 'Not saved: ' + e.message; }
   }
+  const send = op => write({ kind: 'nextup', ...op });
+  $('addHost').onclick = () => { const h = $('newHost').value.trim(); if (h) { $('newHost').value = ''; send({ op: 'add', host: h }); } };
+  $('cross').onclick = () => send({ op: 'cross', host: $('who').value, date: $('when').value });
+  $('uncross').onclick = () => send({ op: 'uncross', host: $('who').value, date: $('when').value });
   $('roster').onclick = () => send({ op: 'roster', from: $('from').value,
     hosts: $('hosts').value.split('\n').map(s => s.trim()).filter(Boolean) });
-  $('save').onclick = () => {
-    const op = $('op').value, host = $('who').value.trim();
-    send(op === 'cross' || op === 'uncross' ? { op, host, date: $('when').value } : { op, host });
+  $('saveTemplate').onclick = () => {
+    let t;
+    try { t = JSON.parse($('template').value); if (!t || !Array.isArray(t.slides)) throw new Error('it needs a "slides" list'); }
+    catch (e) { $('msg').className = 'bad'; $('msg').textContent = 'Not saved: the template is not valid JSON (' + e.message + ').'; return; }
+    editing = false;   // the saved template is what refresh shows next
+    write({ ...t, kind: 'template' }).then(() => { if (/^Not saved/.test($('msg').textContent)) editing = true; });
   };
+  $('template').oninput = () => { editing = true; };
   refresh();
 })();
 </script>

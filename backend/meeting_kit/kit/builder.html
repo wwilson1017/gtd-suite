@@ -13,17 +13,22 @@
   body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif }
   main { max-width:860px; margin:0 auto; padding:20px 16px 80px }
   h1 { font-size:24px; margin:0 0 4px } h2 { font-size:17px; margin:0 0 8px }
-  .muted { color:var(--muted) } .bad { color:var(--bad) }
-  fieldset { border:1px solid var(--line); border-radius:10px; background:var(--card); margin:14px 0; padding:14px }
+  .muted { color:var(--muted) } .bad { color:var(--bad) } small { font-size:13px }
+  fieldset { border:1px solid var(--line); border-radius:10px; background:var(--card); margin:14px 0; padding:14px; min-width:0 }
   legend { font-weight:600; padding:0 6px }
   label { display:block; font-size:14px; color:var(--muted); margin-top:8px }
-  input, textarea { width:100%; font:inherit; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink) }
-  textarea { min-height:70px }
-  fieldset img { max-width:240px; max-height:140px; display:block; border-radius:6px; margin-top:6px }
+  input, textarea, select { width:100%; font:inherit; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink) }
+  input[type=checkbox] { width:auto } textarea { min-height:70px }
   button { font:inherit; padding:9px 16px; border-radius:8px; border:1px solid var(--accent); background:var(--accent); color:#fff; cursor:pointer }
-  button.ghost { background:none; color:var(--accent) } button:disabled { opacity:.45; cursor:not-allowed }
+  button.ghost { background:none; color:var(--accent) } button.small { padding:4px 10px; font-size:14px } button:disabled { opacity:.45; cursor:not-allowed }
+  a { color:var(--accent) }
   .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap }
-  #preview { width:100%; aspect-ratio:16/9; border:1px solid var(--line); border-radius:10px; background:#000; display:none; margin-top:12px }
+  #chips { display:flex; gap:6px; flex-wrap:wrap; margin:10px 0 } #chips button { padding:4px 10px; font-size:14px; background:none; color:var(--ink); border-color:var(--line) }
+  #chips button.on { border-color:var(--accent); color:var(--accent); font-weight:600 } #chips button.done::after { content:" ✓"; color:var(--muted) }
+  .thumbs { display:flex; gap:8px; flex-wrap:wrap; margin-top:8px } .thumbs img { height:80px; border-radius:6px } .thumbs figure { margin:0; text-align:center }
+  .pick { list-style:none; padding:0; margin:8px 0 0 } .pick li { display:flex; gap:10px; align-items:center; padding:6px 0; border-top:1px solid var(--line) }
+  .pick img { width:96px; height:54px; object-fit:cover; border-radius:4px; flex:none } .pick div { flex:1; min-width:0 }
+  #frame { position:relative; margin-top:12px } #preview { width:100%; aspect-ratio:16/9; border:1px solid var(--line); border-radius:10px; background:#000; display:block }
   #meter { height:8px; background:var(--line); border-radius:4px; overflow:hidden; flex:1; min-width:120px } #meter i { display:block; height:100%; background:var(--accent) }
   #result { margin-top:12px; word-break:break-all }
   ol { margin:4px 0 0; padding-left:22px }
@@ -35,25 +40,44 @@
   <p class="muted">Host: <b id="host"></b>. <span id="status">Loading…</span></p>
   <fieldset><legend>Next up</legend><ol id="nextup"></ol><p class="muted" id="today"></p></fieldset>
   <label for="date">Meeting date</label><input type="date" id="date">
-  <div id="steps"></div>
-  <div class="row"><button class="ghost" id="previewBtn" type="button">Preview</button>
+  <div id="chips"></div>
+  <fieldset id="step" hidden></fieldset>
+  <div class="row"><button class="ghost" id="back" type="button">‹ Back</button><button class="ghost" id="fwd" type="button">Next ›</button>
+    <button class="ghost" id="addWords" type="button">+ Your own slide: words, pictures</button>
+    <button class="ghost" id="addVideo" type="button">+ Your own slide: video</button></div>
+  <div id="frame"><iframe id="preview" title="Preview of this slide" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer"></iframe></div>
+  <div class="row" style="margin-top:8px"><button class="ghost" id="full" type="button">Preview full screen</button>
     <span class="muted" id="size"></span><div id="meter"><i></i></div></div>
-  <iframe id="preview" title="Preview" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer"></iframe>
+  <p class="bad" id="problems"></p><p class="muted" id="draft"></p>
   <div class="row" style="margin-top:16px"><button id="finish" type="button" disabled>Finish and publish</button></div>
   <p id="result" aria-live="polite"></p>
 </main>
 <!-- The deck exactly as published (meeting.html with render.js inlined, Events URL removed), for Preview. -->
 <script type="application/json" id="deck">"__DECK_JSON__"</script>
+<!-- Thomas Riner's Lean video library, trimmed at setup, or null (then the video step links out to his finder). -->
+<script type="application/json" id="catalog">"__CATALOG_JSON__"</script>
 <script>/*NEXTUP_JS*/</script>
+<script>/*RULES_JS*/</script>
 <script>
 (() => {
   // Fixed at setup. Store and Events are read only; Finish posts to this Builder's own absolute finish_url.
   const STORE = "__STORE_DATA__", EVENTS = "__EVENTS_DATA__", FINISH = "__FINISH_URL__", HOST = "__HOST__";
-  const LIMIT = 300000, $ = id => document.getElementById(id);
+  const FINDER = 'https://thomasriner.com/lean-farming-innovation/';
+  const R = MeetingRules, $ = id => document.getElementById(id);
+  const CATALOG = JSON.parse($('catalog').textContent);
+  const el = (tag, props, ...kids) => {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(props || {})) k.includes('-') ? e.setAttribute(k, v) : e[k] = v;
+    e.append(...kids); return e;
+  };
+  const ext = (href, text) => el('a', { href, textContent: text, target: '_blank', rel: 'noreferrer noopener' });
+  const lsGet = k => { try { return localStorage.getItem(k); } catch { return null; } };
+  const lsSet = (k, v) => { try { localStorage.setItem(k, v); return true; } catch { return false; } };
   const d = new Date();
   $('date').value = [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
   $('host').textContent = HOST;
-  let template = null, state = { hosts: [], out: [], next: [] };
+  let template = null, state = { hosts: [], out: [], next: [] }, today = null, ideas = null;
+  let draft = { values: {}, own: [] }, steps = [], at = 0;
 
   // Page forward with since-id in batches of 20, keeping only records whose server-set `by` is the one asked for.
   async function readAll(url, by) {
@@ -69,99 +93,243 @@
     return out;
   }
 
-  const fieldsFor = (s, k) => {
-    const f = document.createElement('fieldset'), leg = document.createElement('legend');
-    leg.textContent = `Slide ${k + 1}: ${({ text: 'Words', picture: 'Picture', video: 'YouTube video', board: 'Board' })[s.type] || s.type}`;
-    f.append(leg);
-    const input = (name, value, multi, labelText) => {
-      const l = document.createElement('label'), i = document.createElement(multi ? 'textarea' : 'input');
-      l.textContent = labelText; i.dataset.k = k; i.dataset.f = name; i.value = value || ''; i.oninput = changed;
-      l.append(i); f.append(l);
-    };
-    if (s.type === 'picture') {
-      const img = document.createElement('img'); img.src = s.src; img.alt = s.alt || '';
-      const p = document.createElement('p'); p.className = 'muted'; p.textContent = 'Done for you.';
-      f.append(img, p);
-    } else if (s.type === 'video') input('youtube', s.youtube, false, 'YouTube link');
-    else if (s.type === 'board') { const p = document.createElement('p'); p.className = 'muted'; p.textContent = `Done for you: the ${s.title || ''} board, live. Preview only shows it.`; f.append(p); }
-    else if (s.nextup) { const p = document.createElement('p'); p.className = 'muted'; p.textContent = 'Done for you: the title and who is next.'; f.append(p); }
-    else { input('title', s.title, false, 'Title'); input('text', s.text, true, 'Words (one line each)'); }
-    return f;
-  };
+  // ---- what each step is ----
+  // Slice-1 templates have no filled_by: pictures, boards and the closing slide were done for you, the rest the host's.
+  const filledBy = s => s.filled_by || (s.type === 'board' || s.type === 'picture' || s.nextup ? 'done' : 'host');
+  const KIND = { text: 'Words', picture: 'Picture', video: 'Video', quote: 'Quote', board: 'Board', today: "Today's GTD" };
+  const date = () => $('date').value;
+  const schedule = () => Array.isArray(template.schedule) ? template.schedule : [1, 2, 3, 4, 5];
 
-  // The frozen record: the resolved slide list, never a reference to the template.
-  function record() {
-    const slides = template.slides.map((s, k) => {
-      const out = { ...s };
-      document.querySelectorAll(`[data-k="${k}"]`).forEach(i => out[i.dataset.f] = i.value);
-      if (s.nextup) { const up = NextUp.after(state, HOST).slice(0, 3); out.text = up.length ? 'Next up: ' + up.join(', ') : ''; }
-      delete out.nextup;
-      return out;
-    });
-    return { date: $('date').value, title: `${template.title || 'Morning meeting'} · ${$('date').value}`, host: HOST, slides };
+  // The steps for the date: the template slides due that day, each followed by the host's own slides placed after it.
+  function plan() {
+    const due = template.slides.map((s, k) => ({ key: 't' + k, s })).filter(x => R.due(x.s, date(), schedule()));
+    const keys = new Set(due.map(x => x.key)), out = [];
+    const own = o => ({ key: o.id, s: o, own: true });
+    for (const x of due) { out.push(x); out.push(...draft.own.filter(o => o.after === x.key).map(own)); }
+    const orphans = draft.own.filter(o => !keys.has(o.after)).map(own);   // its slide isn't due today: before the last
+    out.splice(Math.max(0, out.length - 1), 0, ...orphans);
+    steps = out; at = Math.max(0, Math.min(at, steps.length - 1));
   }
-  const body = () => JSON.stringify(record());
+  const val = (x, f, dflt) => { const v = (draft.values[x.key] || {})[f]; return v === undefined ? dflt : v; };
+  const set = (x, f, v) => { (draft.values[x.key] = draft.values[x.key] || {})[f] = v; changed(); };
+  const video = link => R.youtubeId(link) ? { youtube: link } : R.tiktokId(link) ? { tiktok: link } : {};
 
+  // One step's frozen slide: the resolved content, never a reference to the template.
+  function resolve(x) {
+    const s = x.s, by = filledBy(s);
+    if (x.own) return s.kind === 'video' ? { type: 'video', title: s.title, ...video(s.link) }
+      : { type: 'text', title: s.title || '', text: s.text || '', pictures: s.pictures || [] };
+    if (s.nextup) { const up = NextUp.after(state, HOST).slice(0, 3); return { type: 'text', title: s.title || '', text: up.length ? 'Next up: ' + up.join(', ') : '' }; }
+    if (by === 'rotating') return { type: 'text', title: s.title || '', text: R.rotation(s, date(), schedule(), template.from) };
+    if (s.type === 'today') {
+      const t = todayFor(), items = t && t.data.sections && t.data.sections[s.section];
+      return { type: 'text', title: s.title || '', text: !t ? '' : Array.isArray(items) && items.length ? items.join('\n') : s.empty || 'Nothing today.' };
+    }
+    if (by !== 'host') { const { when, filled_by, items, ...out } = s; return out; }
+    if (s.type === 'video') return { type: 'video', title: s.title, advance: s.advance, ...video(val(x, 'link', s.youtube || s.tiktok || '')) };
+    if (s.type === 'picture') return { type: 'picture', src: val(x, 'src', s.src || ''), alt: s.alt || '' };
+    if (s.type === 'quote') return { type: 'quote', text: val(x, 'text', s.text || ''), cite: val(x, 'cite', s.cite || ''),
+      questions: String(val(x, 'questions', (s.questions || []).join('\n'))).split('\n').map(q => q.trim()).filter(Boolean) };
+    return { type: 'text', title: val(x, 'title', s.title || ''), text: val(x, 'text', s.text || ''), pictures: val(x, 'pictures', s.pictures || []) };
+  }
+  const record = () => ({ date: date(), title: `${template.title || 'Morning meeting'} · ${date()}`, host: HOST, slides: steps.map(resolve) });
+  const body = () => JSON.stringify(record());
+  const problems = () => steps.flatMap((x, k) => {
+    const r = resolve(x), link = x.own ? x.s.link : val(x, 'link', '');
+    return r.type === 'video' && !r.youtube && !r.tiktok && (link || x.own) ? [`Step ${k + 1}: paste a YouTube link, or a full TikTok link (tiktok.com/@name/video/…)`] : [];
+  });
+
+  // ---- photos: shrunk in the browser to WebP (JPEG where the browser can't make WebP) ----
+  function shrink(file, side = 1280) {
+    return new Promise((ok, fail) => {
+      const im = new Image(), url = URL.createObjectURL(file);
+      im.onload = () => {
+        const k = Math.min(1, side / Math.max(im.naturalWidth, im.naturalHeight)), c = document.createElement('canvas');
+        c.width = Math.round(im.naturalWidth * k); c.height = Math.round(im.naturalHeight * k);
+        c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+        const webp = c.toDataURL('image/webp', 0.72);
+        ok(webp.startsWith('data:image/webp') ? webp : c.toDataURL('image/jpeg', 0.75));
+      };
+      im.onerror = () => fail(new Error('That file is not a picture this browser can read'));
+      im.src = url;
+    });
+  }
+  function photos(get, put, max, label) {
+    const box = el('div'), list = el('div', { className: 'thumbs' });
+    const input = el('input', { type: 'file', accept: 'image/*', multiple: max > 1 });
+    const draw = () => list.replaceChildren(...get().map((src, n) => el('figure', {}, el('img', { src, alt: '' }), el('br'),
+      el('button', { className: 'ghost small', type: 'button', textContent: 'Remove', onclick: () => { put(get().filter((_, m) => m !== n)); draw(); } }))));
+    input.onchange = async () => {
+      try { const added = await Promise.all([...input.files].map(f => shrink(f))); put([...get(), ...added].slice(-max)); }
+      catch (e) { alert(e.message); }
+      input.value = ''; draw();
+    };
+    box.append(el('label', { textContent: label }, input), list); draw();
+    return box;
+  }
+
+  // ---- the video picker: Thomas Riner's library when embedded, else a link out to his finder ----
+  function picker(onPick) {
+    const credit = () => el('small', { className: 'muted' }, 'From ', ext(FINDER, "Thomas Riner's Lean video library"));
+    if (!CATALOG) return el('p', { className: 'muted' }, 'Need a learning video? ', ext(FINDER, "Find one in Thomas Riner's Lean video finder"), ', then paste its link above.');
+    const q = el('input', { placeholder: `Search ${CATALOG.videos.length.toLocaleString()} Lean videos`, 'aria-label': 'Search videos' });
+    const cat = el('select', { 'aria-label': 'Category' }, el('option', { value: '', textContent: 'Any subject' }),
+      ...CATALOG.categories.map((c, i) => el('option', { value: i, textContent: c[0] })));
+    const list = el('ul', { className: 'pick' });
+    const run = () => {
+      const words = q.value.toLowerCase().split(/\s+/).filter(Boolean), c = cat.value === '' ? -1 : +cat.value;
+      if (!words.length && c < 0) return list.replaceChildren();
+      const hits = CATALOG.videos.filter(v => (c < 0 || v[2].includes(c)) && words.every(w => v[1].toLowerCase().includes(w))).slice(0, 12);
+      list.replaceChildren(...(hits.length ? hits.map(v => el('li', {},
+        el('img', { src: `https://i.ytimg.com/vi/${v[0]}/mqdefault.jpg`, alt: '', loading: 'lazy' }),
+        el('div', {}, ext('https://www.youtube.com/watch?v=' + v[0], v[1]), el('br'), credit()),
+        el('button', { className: 'small', type: 'button', textContent: 'Use', onclick: () => onPick('https://www.youtube.com/watch?v=' + v[0], v[1]) })))
+        : [el('li', { className: 'muted', textContent: 'No videos match. Try fewer words.' })]));
+    };
+    q.oninput = cat.onchange = run;
+    return el('div', {}, el('label', { textContent: 'Or pick a learning video' }), el('div', { className: 'row' }, q, cat), list, credit());
+  }
+
+  // ---- one step on screen ----
+  function input(x, f, dflt, label, multi) {
+    const i = el(multi ? 'textarea' : 'input', { value: val(x, f, dflt) });
+    i.oninput = () => set(x, f, i.value);
+    return el('label', { textContent: label }, i);
+  }
+  function show() {
+    const none = !steps.length;
+    for (const b of ['back', 'fwd', 'addWords', 'addVideo']) $(b).disabled = none;
+    if (none) { $('step').hidden = true; $('status').textContent = 'No slides are due on this date.'; return; }
+    const x = steps[at], s = x.s, by = x.own ? 'host' : filledBy(s), f = $('step');
+    const done = (...why) => f.append(el('p', { className: 'muted' }, 'Done for you', ...why));
+    f.hidden = false;
+    f.replaceChildren(el('legend', { textContent: `Step ${at + 1} of ${steps.length}: ${x.own ? 'Your slide' : s.title || KIND[s.type] || s.type}` }));
+    if (x.own) {
+      const o = s, field = (k, label, multi) => { const i = el(multi ? 'textarea' : 'input', { value: o[k] || '' }); i.oninput = () => { o[k] = i.value; changed(); }; return el('label', { textContent: label }, i); };
+      f.append(field('title', 'Title'));
+      if (o.kind === 'video') f.append(field('link', 'YouTube or TikTok link'), picker((link, title) => { o.link = link; o.title = o.title || title; show(); changed(); }));
+      else f.append(field('text', 'Words (one line each; a long list lays itself out)', true),
+        photos(() => o.pictures || [], v => { o.pictures = v; changed(); }, 4, 'Pictures (up to 4)'));
+      f.append(el('p', {}, el('button', { className: 'ghost small', type: 'button', textContent: 'Remove this slide',
+        onclick: () => { draft.own = draft.own.filter(y => y !== o); plan(); render(); } })));
+    } else if (s.nextup) done(': the title and who is next.');
+    else if (by === 'rotating') done(`: from the rotating list, today "${R.rotation(s, date(), schedule(), template.from)}".`);
+    else if (s.type === 'today') done(todayFor() ? ": from today's GTD record." : `, once a GTD record for ${date()} is written. ${todayLabel()}`);
+    else if (by !== 'host') done(s.type === 'board' ? `: the ${s.title || ''} board, live. Preview only shows it.` : '.');
+    else if (s.type === 'video') {
+      const box = input(x, 'link', s.youtube || s.tiktok || '', 'YouTube or TikTok link');
+      f.append(box, el('p', { className: 'muted' }, el('small', { textContent: 'TikTok plays in its own player: press the clicker to move on when it ends.' })),
+        picker(link => { set(x, 'link', link); show(); }));
+    } else if (s.type === 'picture') f.append(photos(() => [val(x, 'src', s.src || '')].filter(Boolean), v => set(x, 'src', v[v.length - 1] || ''), 1, 'Picture'));
+    else if (s.type === 'quote') {
+      f.append(input(x, 'text', s.text || '', 'Quote', true), input(x, 'cite', s.cite || '', 'Who said it'),
+        input(x, 'questions', (s.questions || []).join('\n'), 'Discussion questions (one per line)', true));
+      const list = ideas && Array.isArray(ideas.data.quotes) ? ideas.data.quotes : [];
+      if (list.length) f.append(el('label', { textContent: 'Ideas (real people, with sources). Pick one, or write your own.' }),
+        el('ul', { className: 'pick' }, ...list.map(q => el('li', {}, el('div', {}, `“${q.text}” — ${q.by || ''} `,
+          /^https:\/\//.test(q.source || '') ? ext(q.source, 'source') : el('small', { className: 'muted', textContent: q.source || '' })),
+          el('button', { className: 'small', type: 'button', textContent: 'Use', onclick: () => {
+            draft.values[x.key] = { text: q.text || '', cite: q.by || '', questions: (q.questions || []).join('\n') }; show(); changed(); } })))));
+    } else f.append(input(x, 'title', s.title || '', 'Title'), input(x, 'text', s.text || '', 'Words (one line each)', true),
+      photos(() => val(x, 'pictures', s.pictures || []), v => set(x, 'pictures', v), 4, 'Pictures (optional, up to 4)'));
+    $('chips').querySelectorAll('button').forEach((b, k) => b.classList.toggle('on', k === at));
+    $('back').disabled = at === 0; $('fwd').disabled = at === steps.length - 1;
+    preview();
+  }
+  function render() {
+    $('chips').replaceChildren(...steps.map((x, k) => el('button', { type: 'button', textContent: String(k + 1),
+      title: x.own ? 'Your slide' : x.s.title || KIND[x.s.type] || '', className: !x.own && filledBy(x.s) !== 'host' ? 'done' : '',
+      onclick: () => { at = k; show(); } })));
+    $('status').textContent = `${steps.length} slides on ${date()}.`;
+    show(); changed();   // show() replaces the status when nothing is due
+  }
+  $('back').onclick = () => { at--; show(); };
+  $('fwd').onclick = () => { at++; show(); };
+  // The host's own slide goes right after the current step.
+  const addOwn = kind => {
+    if (!steps.length) return;
+    const anchor = steps[at].own ? steps[at].s.after : steps[at].key;
+    const o = { id: 'o' + Date.now(), after: anchor, kind, title: '' };
+    draft.own.splice(draft.own.indexOf(steps[at].s) + 1 || draft.own.length, 0, o);
+    plan(); at = steps.findIndex(x => x.s === o); render();
+  };
+  $('addWords').onclick = () => addOwn('words');
+  $('addVideo').onclick = () => addOwn('video');
+
+  // ---- the size meter, the draft, Preview ----
+  let saveTimer, previewTimer;
   function changed() {
     if (!template) return;
-    const bytes = new TextEncoder().encode(body()).length;    // the exact request body Finish sends
-    $('size').textContent = `${Math.ceil(bytes / 1000)} of ${LIMIT / 1000} KB`;
-    $('size').title = bytes + ' bytes';
-    $('meter').firstChild.style.width = Math.min(100, bytes / LIMIT * 100) + '%';
-    const over = bytes > LIMIT;
-    $('size').classList.toggle('bad', over);
-    $('finish').disabled = over || !$('date').value;
-    if (over) $('size').textContent += ' — too big: take something out before Finish';
+    const b = body(), bytes = R.bodyBytes(b), over = !R.fits(b), why = problems();
+    $('size').textContent = `${Math.ceil(bytes / 1000)} of ${R.LIMIT / 1000} KB` + (over ? ' — too big: take a picture out before Finish' : '');
+    $('size').title = bytes + ' bytes'; $('size').classList.toggle('bad', over);
+    $('meter').firstChild.style.width = Math.min(100, bytes / R.LIMIT * 100) + '%';
+    $('finish').disabled = over || !R.isDate(date()) || why.length > 0 || !steps.length;
+    $('problems').textContent = why.join(' · ');
+    clearTimeout(saveTimer); saveTimer = setTimeout(() => {
+      $('draft').textContent = lsSet('mm-draft:' + date(), JSON.stringify(draft)) ? 'Draft kept on this device.' : "This draft can't be kept on this device; finish before you close the page.";
+    }, 400);
+    clearTimeout(previewTimer); previewTimer = setTimeout(preview, 300);
   }
-  $('date').oninput = changed;
+  // The today record counts only for the date it was built for: a stale one (or one with no date, from before dates
+  // were required) is shown as stale and never put on a slide, so yesterday's GTD data is never published as today's.
+  const todayFor = () => today && today.data.date === date() ? today : null;
+  function todayLabel() {
+    if (!today) return 'No GTD record yet.';
+    const hours = Math.round((Date.now() - Date.parse(today.at)) / 36e5), age = hours < 1 ? 'under an hour' : hours < 48 ? hours + ' hours' : Math.round(hours / 24) + ' days';
+    return todayFor() ? `Today's GTD record: ${age} old.`
+      : today.data.date ? `Today's data is for ${today.data.date}, not this date (${age} old): its slides stay empty.`
+      : `Today's data has no date (${age} old): its slides stay empty.`;
+  }
+  function load() {
+    $('today').textContent = todayLabel();
+    try { const v = JSON.parse(lsGet('mm-draft:' + date()) || 'null'); draft = v && v.values && Array.isArray(v.own) ? v : { values: {}, own: [] }; }
+    catch { draft = { values: {}, own: [] }; }
+    at = 0; plan(); render();
+  }
+  $('date').oninput = () => { if (template) R.isDate(date()) ? load() : changed(); };
 
   // Preview: the published deck in a sandboxed frame, with no Events URL and DECK_PREVIEW set, so it makes no writes
-  // and shows videos as a thumbnail and a link. The frame loads once; each Preview re-renders it.
+  // and shows videos as a thumbnail and a link. The frame loads once; each change re-renders it at the current step.
   let frameReady = null;
-  $('previewBtn').onclick = async () => {
+  async function preview() {
+    if (!template || !steps.length) return;
     const f = $('preview');
     if (!frameReady) {
       const html = JSON.parse($('deck').textContent).replace('<head>', '<head><meta name="referrer" content="no-referrer"><script>window.DECK_PREVIEW = true<\/script>');
       // A blob: address, not srcdoc: an about:srcdoc page resolves the engine's location.replace('#N') against this
       // page's address and would navigate the frame away.
       frameReady = new Promise(ok => f.onload = ok);
-      f.src = URL.createObjectURL(new Blob([html], { type: 'text/html' })); f.style.display = 'block';
+      f.src = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
     }
     await frameReady;
-    f.contentWindow.postMessage(record(), '*');
-  };
+    f.contentWindow.postMessage({ record: record(), at }, '*');
+  }
+  $('full').onclick = () => { $('preview').requestFullscreen?.()?.catch(() => {}); };
 
   $('finish').onclick = async () => {
-    $('finish').disabled = true; $('result').textContent = 'Publishing…';
+    $('finish').disabled = true; $('result').className = ''; $('result').textContent = 'Publishing…';
     try {
       const r = await fetch(FINISH, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body() });
       const j = await r.json().catch(() => ({}));
       if (!r.ok || !j.ok) throw new Error(j.error || `The server answered ${r.status}`);
-      $('result').replaceChildren('Published: ');
-      const a = document.createElement('a'); a.href = j.url; a.textContent = j.url; a.target = '_blank'; a.rel = 'noreferrer noopener';
-      $('result').append(a);
+      $('result').replaceChildren('Published: ', ext(j.url, j.url));
     } catch (e) {
       $('result').textContent = 'Not published: ' + e.message; $('result').className = 'bad';
-      setTimeout(() => $('result').className = '', 0);
-    } finally { changed(); }
+    } finally { changed(); }   // the meter, not a blanket enable, decides whether Finish is on
   };
 
   (async () => {
     try {
       const [store, events] = await Promise.all([readAll(STORE, 'owner'), readAll(EVENTS, 'visitor')]);
       const latest = kind => store.filter(r => r.data && r.data.kind === kind).pop();
-      const t = latest('template'), today = latest('today');
+      const t = latest('template');
+      today = latest('today'); ideas = latest('ideas');
       if (!t || !Array.isArray(t.data.slides)) throw new Error('no template yet: ask the owner to finish setup');
       template = t.data;
       state = NextUp.fold(store, events);
-      $('nextup').replaceChildren(...state.next.map(h => Object.assign(document.createElement('li'), { textContent: h })));
-      if (today) {
-        const hours = Math.round((Date.now() - Date.parse(today.at)) / 36e5);
-        $('today').textContent = `Today's GTD record: ${hours < 1 ? 'under an hour' : hours + ' hours'} old.`;
-      } else $('today').textContent = 'No GTD record for today yet.';
-      $('steps').replaceChildren(...template.slides.map(fieldsFor));
-      $('status').textContent = `${template.slides.length} slides.`;
-      changed();
+      $('nextup').replaceChildren(...state.next.map(h => el('li', { textContent: h })));
+      load();
     } catch (e) { $('status').textContent = 'Could not load: ' + e.message; $('status').className = 'bad'; }
   })();
 })();

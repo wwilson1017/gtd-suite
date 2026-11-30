@@ -52,6 +52,14 @@
   .card { background:#fff; color:#111; border-radius:6px; padding:36px; align-self:center; max-width:100%; max-height:100% }     /* charts live on a white card */
   .callout { font-size:150px; line-height:1 }
 
+  /* slides that lay themselves out (render.js): long words become a list, words beside pictures, a quote, TikTok */
+  ul.lines { margin:28px 0 0; padding-left:1.1em; max-width:1300px } ul.lines li { font-size:44px; line-height:1.25; margin:10px 0 }
+  section.list { justify-content:flex-start }
+  section.dense p, section.dense li { font-size:32px } section.dense h2 { font-size:56px }
+  .split > div { min-width:0 } .split .collage.pics { position:relative; height:720px }
+  section.quote blockquote { font-size:60px } section.quote ul.lines li { font-size:34px; color:var(--muted) }
+  section.tiktok { background:#000; align-items:center } section.photo.tiktok > iframe { width:506px; height:900px }
+
   /* board slides (render.js): a live list of a board's open cards, with + Add and Done */
   section.board { justify-content:flex-start }
   .board ul { list-style:none; padding:0; margin:28px 0 0; width:100%; max-height:540px; overflow:auto }
@@ -187,7 +195,13 @@
 (() => {
   const EVENTS = "__EVENTS_URL__";
   if (window.DECK_PREVIEW) {                 // Builder's Preview: re-render on each record it sends; no writes, ever
-    addEventListener('message', e => { if (e.source === parent && e.data && Array.isArray(e.data.slides)) { deckRender(e.data); deckInit(); } });
+    // {record, at}: render the record, then step to slide `at` (the Builder's current step).
+    addEventListener('message', e => {
+      const m = e.source === parent && e.data;
+      if (!m || !m.record || !Array.isArray(m.record.slides)) return;
+      deckRender(m.record); deckInit();
+      for (let k = 0; k < (m.at | 0); k++) document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    });
     return;
   }
   let rec; try { rec = JSON.parse(document.getElementById('record').textContent); } catch { return; }

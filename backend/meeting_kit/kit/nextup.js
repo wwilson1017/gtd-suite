@@ -51,16 +51,6 @@
     return { hosts, out: [...out], crossed: [...crossed], next: active.filter(h => !crossed.has(h)), counted };
   }
 
-  // The first meeting date of date's month, from the template's schedule (weekdays 0=Sun..6=Sat); history plays no part.
-  function firstMeetingOfMonth(schedule, date) {
-    const [y, m] = date.split('-').map(Number);
-    for (let day = 1; day <= 7; day++) {
-      const t = new Date(Date.UTC(y, m - 1, day));
-      if (schedule.includes(t.getUTCDay())) return t.toISOString().slice(0, 10);
-    }
-    return null;
-  }
-
   // Who comes after `host` presents: the rest of this round (a new round when host is its last), starting from the
   // host after them in roster order. Today's host is never in it. A host not on the roster leaves the list as it is.
   function after(state, host) {
@@ -72,6 +62,6 @@
     return rest.sort((a, b) => pos(a) - pos(b));
   }
 
-  const api = { fold, after, firstMeetingOfMonth, isDate };
+  const api = { fold, after, isDate };
   if (typeof module === 'object' && module.exports) module.exports = api; else root.NextUp = api;
 })(this);
