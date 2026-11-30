@@ -70,7 +70,7 @@ def _owner(notes: str) -> str:
 
 
 def read(token: str) -> dict:
-    """The board's name, its active columns, and its active cards on them."""
+    """The board's name, its active columns, and its open cards on them (none in Done)."""
     conn = db.get_db()
     found = _resolve(conn, token)
     name = conn.execute("SELECT name FROM boards WHERE id = ?", (found["board_id"],)).fetchone()["name"]
@@ -78,8 +78,9 @@ def read(token: str) -> dict:
     order = {c["id"]: i for i, c in enumerate(columns)}
     cards = conn.execute(
         "SELECT id, column_id, title, notes, created_at FROM cards "
-        "WHERE board_id = ? AND list_id = ? AND status = 'active' ORDER BY position, id",
-        (found["board_id"], found["list_id"]),
+        "WHERE board_id = ? AND list_id = ? AND status = 'active' AND column_id NOT IN "
+        "(SELECT id FROM board_columns WHERE board_id = ? AND kind = 'done') ORDER BY position, id",
+        (found["board_id"], found["list_id"], found["board_id"]),
     ).fetchall()
     return {
         "name": name,

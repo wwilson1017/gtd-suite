@@ -65,12 +65,12 @@ def test_route_table_is_exactly_the_planned_surface(client):
         ("GET", "/api/zip/{token}"),  # a one-use Sites zip ticket (site_routes.zip_link)
         ("POST", "/api/c/{token}"),
         # A board link (board_links.py): one board's cards, add one, mark one done
-        ("GET", "/api/b/{token}"),
-        ("OPTIONS", "/api/b/{token}"),
-        ("POST", "/api/b/{token}/cards"),
-        ("OPTIONS", "/api/b/{token}/cards"),
-        ("POST", "/api/b/{token}/cards/{card_id}/done"),
-        ("OPTIONS", "/api/b/{token}/cards/{card_id}/done"),
+        # (every one takes GET, POST and OPTIONS, so a wrong method is a CORS 405 of its own)
+        *(
+            (method, path)
+            for path in ("/api/b/{token}", "/api/b/{token}/cards", "/api/b/{token}/cards/{card_id}/done")
+            for method in ("GET", "POST", "OPTIONS")
+        ),
         ("POST", "/api/lists"),
         ("POST", "/api/connect"),
         ("POST", "/api/connect/poll"),

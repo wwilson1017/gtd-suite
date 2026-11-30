@@ -117,7 +117,49 @@ async def test_add_and_done_answer_only_the_id_as_board_link(http, board):
     ):
         res = await http.post(board["path"] + "/cards", **bad)
         assert res.status_code == status and cors(res), bad
-    assert len((await http.get(board["path"])).json()["cards"]) == 1
+    assert (await http.get(board["path"])).json()["cards"] == []  # done, so no longer open
+
+
+async def test_a_card_in_done_never_appears(http, board):
+    lid, bid = board["lid"], board["id"]
+    boards.create_card(lid, bid, "Made in Done", column="done")
+    moved = boards.create_card(lid, bid, "Moved to Done", column="Doing")
+    boards.move_card(lid, moved["id"], "done")
+    boards.create_card(lid, bid, "Still open", column="Doing")
+    res = await http.get(board["path"])
+    assert [c["title"] for c in res.json()["cards"]] == ["Still open"]
+
+
+async def test_wrong_methods_and_server_errors_answer_with_cors(http, board, monkeypatch):
+    for res in (
+        await http.post(board["path"], json={"title": "x"}),
+        await http.get(board["path"] + "/cards"),
+        await http.get(board["path"] + "/cards/1/done"),
+    ):
+        assert res.status_code == 405 and cors(res) and res.json()["ok"] is False
+    assert len(boards.get_board(board["lid"], board["id"])["columns"][0]["cards"]) == 0
+
+    def broken(token):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(board_links, "read", broken)
+    res = await http.get(board["path"])
+    assert res.status_code == 500 and cors(res) and res.json() == {"ok": False, "error": "server error"}
+
+
+async def test_a_link_revoked_before_done_writes_nothing(http, board, monkeypatch):
+    lid, bid = board["lid"], board["id"]
+    card = boards.create_card(lid, bid, "Open hazard")
+    real = boards.move_card
+
+    def revoke_first(*args, **kwargs):
+        board_links.link(lid, bid, "off")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(boards, "move_card", revoke_first)
+    res = await http.post(f"{board['path']}/cards/{card['id']}/done")
+    assert res.status_code == 404 and cors(res)
+    assert not boards.get_card(lid, card["id"])["completed"]
 
 
 async def test_refusals(http, board, monkeypatch):

@@ -41,6 +41,7 @@ FastAPI runs the blocking SQLite work in its threadpool.
 
 import asyncio
 import json
+import logging
 import secrets
 from typing import cast
 from urllib.parse import urlsplit
@@ -109,6 +110,7 @@ from backend.ratelimit import IPRateLimiter, client_ip
 # the refusals too: an HTTPException's response does not inherit headers set on
 # the injected Response (see pages._not_found).
 _NO_STORE = {"Cache-Control": "no-store"}
+logger = logging.getLogger(__name__)
 
 
 def _caps(verified: bool, hosted: bool, plan: str | None = None) -> dict:
@@ -963,30 +965,37 @@ def _board_answer(body: dict | None, status: int = 200, headers: dict | None = N
     return JSONResponse(body, status_code=status, headers=headers)
 
 
-@router.api_route("/b/{token}", methods=["GET", "OPTIONS"])
+# Every route takes GET, POST and OPTIONS, so a wrong method is answered here (405) with
+# CORS and JSON, not by the router's plain 405.
+_BOARD_METHODS = ["GET", "POST", "OPTIONS"]
+
+
+@router.api_route("/b/{token}", methods=_BOARD_METHODS)
 async def board_link(token: str, request: Request):
-    return await _board_link(token, request)
+    return await _board_link(token, request, "GET")
 
 
-@router.api_route("/b/{token}/cards", methods=["POST", "OPTIONS"])
+@router.api_route("/b/{token}/cards", methods=_BOARD_METHODS)
 async def board_link_add(token: str, request: Request):
-    return await _board_link(token, request)
+    return await _board_link(token, request, "POST")
 
 
-@router.api_route("/b/{token}/cards/{card_id}/done", methods=["POST", "OPTIONS"])
+@router.api_route("/b/{token}/cards/{card_id}/done", methods=_BOARD_METHODS)
 async def board_link_done(token: str, card_id: str, request: Request):
-    return await _board_link(token, request, card_id)
+    return await _board_link(token, request, "POST", card_id)
 
 
-async def _board_link(token: str, request: Request, card_id: str | None = None):
+async def _board_link(token: str, request: Request, method: str, card_id: str | None = None):
     """A board link (board_links.py). The traffic limits run before the token is looked
     up, as capture's do; a miss is a wrong link (404, then 429), never 401."""
+    if request.method not in (method, "OPTIONS"):
+        return _board_answer({"ok": False, "error": "method not allowed"}, 405, {"Allow": f"{method}, OPTIONS"})
     if request.method == "OPTIONS":
         return _board_answer(
             None,
             204,
             {
-                "Access-Control-Allow-Methods": "GET, POST",
+                "Access-Control-Allow-Methods": method,
                 "Access-Control-Allow-Headers": "Content-Type",
                 "Access-Control-Max-Age": "600",
             },
@@ -1026,4 +1035,7 @@ async def _board_link(token: str, request: Request, card_id: str | None = None):
         return _board_answer({"ok": False, "error": str(e)}, 400)
     except ConflictError as e:
         return _board_answer({"ok": False, "error": str(e)}, 409)
+    except Exception:
+        logger.exception("Board link request failed")
+        return _board_answer({"ok": False, "error": "server error"}, 500)
     return _board_answer(answer)
