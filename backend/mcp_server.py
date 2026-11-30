@@ -325,6 +325,7 @@ MAIN_LINK_ONLY = {
     "site_template": "Only the main agent link can link a page to a template.",
     "site_owner_key": "Only the main agent link can see or change a page's owner key.",
     "board_link": "Only the main agent link can see or change a project's board link.",
+    "meeting_enable_own_address": "Only the main agent link can turn on own page addresses.",
 }
 
 

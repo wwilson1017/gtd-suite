@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Meeting setup</title>
+<style>
+  :root { --bg:#f6f7f8; --ink:#1d2329; --muted:#5b6672; --line:#d5dbe1; --accent:#185a91; --bad:#b3261e; --card:#fff }
+  @media (prefers-color-scheme: dark) { :root { --bg:#16191c; --ink:#eef1f4; --muted:#a3adb8; --line:#333b44; --accent:#85c7ff; --bad:#ff8a80; --card:#1f2327 } }
+  * { box-sizing:border-box }
+  body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif }
+  main { max-width:760px; margin:0 auto; padding:20px 16px 80px }
+  h1 { font-size:24px; margin:0 0 4px } .muted { color:var(--muted) } .bad { color:var(--bad) }
+  fieldset { border:1px solid var(--line); border-radius:10px; background:var(--card); margin:14px 0; padding:14px }
+  legend { font-weight:600; padding:0 6px }
+  input, textarea, select { font:inherit; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--ink) }
+  textarea { width:100%; min-height:90px }
+  #order li { display:flex; gap:6px; align-items:center; flex-wrap:wrap } #order li span { flex:1; min-width:120px }
+  button.small { padding:3px 9px; font-size:14px } button:disabled { opacity:.4; cursor:not-allowed }
+  button { font:inherit; padding:7px 14px; border-radius:8px; border:1px solid var(--accent); background:var(--accent); color:#fff; cursor:pointer }
+  button.ghost { background:none; color:var(--accent) }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px }
+  li { margin:4px 0 } a { color:var(--accent); word-break:break-all }
+</style>
+</head>
+<body>
+<main>
+  <h1>Meeting setup</h1>
+  <p class="muted">Only you should have this page: it holds the key that edits the meeting. <span id="status"></span></p>
+  <fieldset><legend>Next up</legend>
+    <p class="muted">The rotation, in turn order. Each button saves one change.</p>
+    <ol id="order"></ol>
+    <div class="row"><select id="newHost" aria-label="Host to add"></select><button id="addHost" type="button">Add host</button></div>
+    <p class="muted">Only hosts with a Builder link can be added back here. A new host needs their own Builder link: ask your AI to add them.</p>
+  </fieldset>
+  <fieldset><legend>Who presented</legend>
+    <p class="muted">A deck crosses its host off when it reaches the closing slide. Correct a day here.</p>
+    <div class="row"><select id="who" aria-label="Host"></select><input type="date" id="when" aria-label="Date">
+      <button id="cross" type="button">Mark presented</button><button id="uncross" class="ghost" type="button">Not presented</button></div>
+  </fieldset>
+  <fieldset><legend>Start a new rotation</legend>
+    <p class="muted">One name per line, in turn order. Presentations before the date stop counting.</p>
+    <textarea id="hosts" aria-label="Hosts"></textarea>
+    <div class="row"><label>From <input type="date" id="from"></label><button id="roster" type="button">Start rotation</button></div>
+  </fieldset>
+  <fieldset><legend>Template</legend>
+    <p class="muted">The slides, as JSON. Each slide has a <code>when</code> ("daily", "first", or weekdays like [1,3]; 0 is Sunday)
+      and a <code>filled_by</code> ("host", "done", "rotating", "video", "board"). Already-published decks never change.</p>
+    <textarea id="template" aria-label="Template" style="min-height:260px;font:13px/1.4 ui-monospace,monospace"></textarea>
+    <div class="row"><button id="saveTemplate" type="button">Save template</button></div>
+  </fieldset>
+  <fieldset><legend>Builder links</legend><p class="muted">Send each host their own link.</p><ul id="builders"></ul></fieldset>
+  <p id="msg" aria-live="polite"></p>
+</main>
+<script type="application/json" id="cfg">"__BUILDERS_JSON__"</script>
+<script>/*NEXTUP_JS*/</script>
+<script>
+(() => {
+  // Fixed at setup, never read from data: the Store's data URL and owner key, the Events data URL, and the Builder links.
+  const STORE = "__STORE_DATA__", KEY = "__OWNER_KEY__", EVENTS = "__EVENTS_DATA__";
+  const BUILDERS = JSON.parse(document.getElementById('cfg').textContent);
+  const $ = id => document.getElementById(id), d = new Date();
+  $('from').value = $('when').value = [d.getFullYear(), String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join('-');
+  $('builders').replaceChildren(...BUILDERS.map(b => {
+    const li = document.createElement('li'), a = document.createElement('a');
+    a.href = b.url; a.textContent = b.host + ': ' + b.url; a.target = '_blank'; a.rel = 'noreferrer noopener';
+    li.append(a); return li;
+  }));
+
+  async function readAll(url, by) {
+    let since = 0, out = [];
+    // Until `more` is false: a partial history would give a wrong Next Up, so a stuck or endless one is an error.
+    for (let n = 0; n < 100000; n++) {
+      const r = await fetch(`${url}?by=${by}&since-id=${since}&last=20`, { cache: 'no-store' });
+      const j = await r.json();
+      if (!r.ok || !Array.isArray(j.records)) throw new Error(j.error || 'could not read');
+      out.push(...j.records.filter(x => x.by === by));
+      if (!j.more) return out;
+      if (!(j.next > since)) throw new Error('the ' + by + ' history stopped moving forward; reload to try again');
+      since = j.next;
+    }
+    throw new Error('the ' + by + ' history is too long to read');
+  }
+  const el = (tag, props, ...kids) => { const e = Object.assign(document.createElement(tag), props || {}); e.append(...kids); return e; };
+  let template = null, editing = false;   // editing: the template box has unsaved changes; refresh leaves it alone
+  async function refresh() {
+    try {
+      const [store, events] = await Promise.all([readAll(STORE, 'owner'), readAll(EVENTS, 'visitor')]);
+      const s = NextUp.fold(store, events), t = store.filter(r => r.data && r.data.kind === 'template').pop();
+      if (t && !editing) { const { kind, ...rest } = t.data; template = rest; $('template').value = JSON.stringify(rest, null, 1); }
+      $('hosts').value = s.hosts.join('\n');
+      const btn = (text, op, disabled, ghost) => el('button', { type: 'button', textContent: text, disabled, className: 'small' + (ghost ? ' ghost' : ''), onclick: () => send(op) });
+      $('order').replaceChildren(...s.hosts.map((h, k) => {
+        const out = s.out.includes(h), up = s.next[0] === h;
+        return el('li', {}, el('span', { textContent: h + (out ? ' (out)' : up ? ' (up next)' : s.crossed.includes(h) ? ' (presented this round)' : '') }),
+          btn('↑', { op: 'move', host: h, to: k - 1 }, k === 0, true), btn('↓', { op: 'move', host: h, to: k + 1 }, k === s.hosts.length - 1, true),
+          btn(out ? 'Back in' : 'Out', { op: out ? 'in' : 'out', host: h }, false, true),
+          btn('Remove', { op: 'remove', host: h }, false, true));
+      }));
+      const addable = BUILDERS.map(b => b.host).filter(h => !s.hosts.includes(h));
+      $('newHost').replaceChildren(...addable.map(h => el('option', { value: h, textContent: h })));
+      $('addHost').disabled = !addable.length;
+      const who = $('who').value;
+      $('who').replaceChildren(...s.hosts.map(h => el('option', { value: h, textContent: h })));
+      if (s.hosts.includes(who)) $('who').value = who;
+      $('status').textContent = '';
+    } catch (e) { $('status').textContent = 'Could not load: ' + e.message; }
+  }
+  // An owner record, sent on its own (two tabs can't lose each other's edits). Redirects are refused, so the key
+  // only ever goes to the Store URL above.
+  async function write(record) {
+    $('msg').className = ''; $('msg').textContent = 'Saving…';
+    try {
+      const r = await fetch(STORE, { method: 'POST', redirect: 'error', cache: 'no-store',
+        headers: { 'Content-Type': 'application/json', 'X-Owner-Key': KEY }, body: JSON.stringify(record) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) throw new Error(j.error || `The server answered ${r.status}`);
+      await refresh();
+      $('msg').textContent = 'Saved.';
+    } catch (e) { $('msg').className = 'bad'; $('msg').textContent = 'Not saved: ' + e.message; }
+  }
+  const send = op => write({ kind: 'nextup', ...op });
+  // Only a host with a Builder link (one made at setup or by setup.py --add-host) can join the rotation from here.
+  $('addHost').onclick = () => {
+    const h = $('newHost').value;
+    if (!BUILDERS.some(b => b.host === h)) { $('msg').className = 'bad'; $('msg').textContent = 'A new host needs their own Builder link: ask your AI to add them.'; return; }
+    send({ op: 'add', host: h });
+  };
+  $('cross').onclick = () => send({ op: 'cross', host: $('who').value, date: $('when').value });
+  $('uncross').onclick = () => send({ op: 'uncross', host: $('who').value, date: $('when').value });
+  $('roster').onclick = () => send({ op: 'roster', from: $('from').value,
+    hosts: $('hosts').value.split('\n').map(s => s.trim()).filter(Boolean) });
+  $('saveTemplate').onclick = () => {
+    let t;
+    try { t = JSON.parse($('template').value); if (!t || !Array.isArray(t.slides)) throw new Error('it needs a "slides" list'); }
+    catch (e) { $('msg').className = 'bad'; $('msg').textContent = 'Not saved: the template is not valid JSON (' + e.message + ').'; return; }
+    editing = false;   // the saved template is what refresh shows next
+    write({ ...t, kind: 'template' }).then(() => { if (/^Not saved/.test($('msg').textContent)) editing = true; });
+  };
+  $('template').oninput = () => { editing = true; };
+  refresh();
+})();
+</script>
+</body>
+</html>

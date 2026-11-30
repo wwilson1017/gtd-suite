@@ -67,6 +67,8 @@ backend/
                  (visitor/owner records, indexed fields, quota counters, read cursors and browser Clear);
                  templates others fill in (finish, fill_template: one transaction, one output per date)
   sites_agent.py Simple Sites on the agent link: site_*/link_create tools, SITES … REPUBLISH and SITE_SYNC commands
+                 meeting_guide (meeting_kit/: guide.md plus kit/, vendored from the skills repo at SOURCE by
+                 scripts/sync-meeting-kit.sh) and meeting_enable_own_address
   plans/         account levels: a hosted account's limits come from its level ("pro" and
                  "max" are the stored tier keys), which only FREE_MAX, operator grants and the
                  optional extension set
@@ -304,7 +306,10 @@ the call budget charged; every other request goes to FastMCP untouched.
 - **The isolated Sites content domain never reaches the app.** `site_host.SiteHost` is
   outside `_ShortHost` and answers every path and method under `SITES_CONTENT_DOMAIN`
   itself: no app, sessions or MCP. Own addresses are per account (`lists.sites_own_host`),
-  set only by the person in the browser or at connect approval; AI tools only suggest it. Legacy data pages retain their
+  set only by the person in the browser or at connect approval; AI tools only suggest it.
+  The one named exception is `meeting_enable_own_address` (MCP and `MEETING_ENABLE_OWN_ADDRESS`),
+  main agent link only. It only turns the setting on, refuses without a content domain, and
+  has no "off"; no tool or command turns it off (`test_agents_cannot_change_own_host`). Legacy data pages retain their
   sandboxed path until content is replaced; switching data on or off never moves them.
   Host pages use `Origin-Agent-Cluster: ?1`, `nosniff`, `noindex, nofollow` and
   `Referrer-Policy: strict-origin-when-cross-origin` (needed by YouTube). No service workers:

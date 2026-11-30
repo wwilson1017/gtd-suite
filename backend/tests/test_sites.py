@@ -459,6 +459,8 @@ def test_page_addresses_never_reach_a_log():
 
 SITE_TOOLS = {
     "site_deck_guide",
+    "meeting_guide",
+    "meeting_enable_own_address",
     "site_sync",
     "site_publish",
     "link_create",
@@ -497,6 +499,8 @@ async def test_the_tools_and_commands_answer_only_while_sites_is_on(connect, htt
     guide = (await http.get(f"/link/{made['agent_token']}")).json()
     assert {
         "DECK_GUIDE",
+        "MEETING_GUIDE",
+        "MEETING_ENABLE_OWN_ADDRESS",
         "SITES",
         "SITE",
         "PUBLISH",

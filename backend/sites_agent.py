@@ -23,6 +23,16 @@ _DECK_DIR = Path(__file__).with_name("deck_guide")
 _DECK_GUIDE = (_DECK_DIR / "guide.md").read_text(encoding="utf-8")
 _DECK_TEMPLATE = (_DECK_DIR / "deck.html").read_text(encoding="utf-8")
 
+# The morning meeting kit, from the skills repo (scripts/sync-meeting-kit.sh); the guide's downloads pin its commit.
+# simplification: vendored copy; upgrade path: fetch at build time
+_MEETING_DIR = Path(__file__).with_name("meeting_kit")
+_MEETING_GUIDE = (
+    (_MEETING_DIR / "guide.md")
+    .read_text(encoding="utf-8")
+    .replace("SKILLS_COMMIT", (_MEETING_DIR / "SOURCE").read_text(encoding="utf-8").strip())
+)
+_MEETING_FILES = {p.name: p.read_text(encoding="utf-8") for p in sorted((_MEETING_DIR / "kit").iterdir())}
+
 _LIMITS = (
     f"A page is at most {common.SITE_MAX_BYTES // 1_000_000} MB of content "
     f"({common.SITE_BIG_PAGE_BYTES // 1_000_000} MB with the larger page limit or self-hosted), and a request "
@@ -67,6 +77,7 @@ mcp_server.INSTRUCTIONS["sites"] = (
     "whole HTML page, and give them the address from the answer. To change a page, publish "
     "again with its id: the address stays, so update rather than publish a copy. "
     "Making a presentation? Call site_deck_guide first. "
+    "Setting up a morning meeting (a daily deck that a different host builds each day)? Call meeting_guide first. "
     "For a folder of files, use site_sync: it uploads only missing hashes and switches the whole manifest. "
     "Give each page a note saying who it is for (the user's own, never shown on the page) and, "
     "when the user has many, a folder; site_edit changes a title, note or folder later, and "
@@ -124,6 +135,35 @@ def site_deck_guide() -> dict:
     """Get the presentation guide and a self-contained HTML template. Call this
     first when making a presentation for Simple Sites. Changes nothing."""
     return {"guide": _DECK_GUIDE, "template": _DECK_TEMPLATE}
+
+
+@_tool("Get the morning meeting guide and kit", read_only=True, app="sites", user_text=False)
+def meeting_guide() -> dict:
+    """Get the morning meeting guide and the kit files its setup fills in: a daily
+    deck that a different host builds each day from their own Builder page. Call
+    this first when setting one up. Changes nothing."""
+    return {"guide": _MEETING_GUIDE, "files": _MEETING_FILES}
+
+
+def _enable_own_address(list_id: int) -> dict:
+    if not settings.sites_content_domain():
+        raise ValidationError("This server has no content domain, so pages cannot have their own address.")
+    with db.transaction() as conn:
+        conn.execute("UPDATE lists SET sites_own_host = 1 WHERE id = ?", (list_id,))
+    return {
+        "sites_own_host": True,
+        "message": "Own address for each page is now on: every page has its own address. "
+        "Only the person can turn it off, in Simple Sites' settings.",
+    }
+
+
+@_tool("Turn on own page addresses", read_only=False, app="sites")
+def meeting_enable_own_address() -> dict:
+    """Turn on 'Own address for each page', which morning meeting pages (and folder
+    sites) need. It only turns the setting on; only the person can turn it off.
+    Main agent link only."""
+    _main_link_only("meeting_enable_own_address")
+    return _enable_own_address(_list_id.get())
 
 
 @_tool("Sync site files", read_only=False, app="sites")
@@ -483,6 +523,11 @@ def _fill(ctx, args, body):
     return sites.fill_template(ctx.list_id, args["id"], body.get("record"), source_client=ctx.client)
 
 
+def _own_address(ctx, args, body):
+    agent_cmd._known(body, ())
+    return _enable_own_address(ctx.list_id)
+
+
 def _data_add(ctx, args, body):
     agent_cmd._known(body, ("data",))
     return sites.add_record(args["id"], "owner", body.get("data"), list_id=ctx.list_id)
@@ -496,6 +541,25 @@ COMMANDS = {
         example={
             "request": "GET LINK?cmd=DECK_GUIDE",
             "response": {"ok": True, "guide": "Markdown instructions", "template": "HTML template"},
+        },
+    ),
+    "MEETING_GUIDE": Command(
+        "The morning meeting guide and the kit files its setup fills in; read before setting one up.",
+        False,
+        lambda ctx, args, body: meeting_guide(),
+        example={
+            "request": "GET LINK?cmd=MEETING_GUIDE",
+            "response": {"ok": True, "guide": "Markdown instructions", "files": {"meeting.html": "HTML"}},
+        },
+    ),
+    "MEETING_ENABLE_OWN_ADDRESS": Command(
+        "Turn on 'Own address for each page', which morning meeting pages need. On only: "
+        "only the person can turn it off.",
+        True,
+        _own_address,
+        example={
+            "request": "POST LINK?cmd=MEETING_ENABLE_OWN_ADDRESS",
+            "response": {"ok": True, "sites_own_host": True, "message": "Own address for each page is now on: …"},
         },
     ),
     "SITE_SYNC": Command(
@@ -700,6 +764,7 @@ def _guide(ctx, row, today) -> dict:
         },
         "howto": {
             "deck": "DECK_GUIDE: read the presentation guide and copy its HTML template before making a deck",
+            "morning_meeting": "MEETING_GUIDE: read the morning meeting guide and its kit files before setting one up",
             "file_sync": "SITE_SYNC: " + sites.SYNC_NEXT,
             "page_data": _DATA_GUIDE,
             "fill_template": _FILL_GUIDE,
