@@ -37,8 +37,10 @@ and how agenda segments map to slides.
      and run `python3 pptx2slides.py unzipped/ 1 <last slide> import/slides.html`, then
      `python3 fillable.py extract import/slides.html import/out`. Publish `import/out/assets` (it has its own
      `index.html`) as a folder site with `site_sync`: send the manifest of every file's path, size and sha256, PUT
-     each missing file to its url with its headers, then call again with the same manifest. A picture's absolute
-     URL is the site's address followed by its path inside `assets`.
+     each missing file to its url with its headers, then call again with the same manifest.
+     `import/out/index.html` is the imported deck: one `<section>` per old slide, its words as they were, and each
+     picture as a reference `assets/<name>` that names its file. A picture's absolute URL is the assets site's
+     address followed by that `<name>`; use it as a picture slide's `src`.
    - **Without one:** start from the starter template in step 3, built from what the person tells you. A PDF's
      pages can become picture slides once they are pictures at an absolute https address: ask the person for those
      addresses.
@@ -153,7 +155,29 @@ Write `{"kind": "ideas", "date": "…", "quotes": [{"text": "…", "by": "…", 
 
 ## Later changes
 
-A board link turned off or rotated: repeat steps 5 and 8, then re-Finish today's deck. Revoking a host, and repair
-after a restore (a restore turns every grant off), are scripted in `skills/morning-meeting/tools/setup.py` at the
-same commit, which runs with the agent link: `--revoke <host>` and `--repair`. Confirm the current hosts with the
-owner in chat, never from a restored Setup page.
+Keep a note in chat of every page id setup made; without one, find this meeting's pages with `site_list` (their
+addresses start `store-`, `builder-`, `events-`, `meeting-`, `setup-`) and ask the owner which are this meeting's.
+
+**A board link turned off or rotated:** repeat steps 5 and 8, then re-Finish today's deck.
+
+**Moving the Store** (both flows below): read the old Store's records with `site_data` (oldest first; page on with
+`since` = `next` while `more`), keeping only records whose `by` is `owner`. Publish a fresh `store` with
+`data: "owner"`, republish it with the "Nothing here" page, and `site_owner_key` it with `rotate`. Write to it with
+`site_data_add`, in this order: the latest `template` record, every `nextup` record in its original order (plus
+the `remove` op below, last), the latest `today` record, the latest `ideas` record. Leave out a kind that has none.
+
+**Revoking a host:** `site_unpublish` their Builder. Move the Store, adding
+`{"kind": "nextup", "op": "remove", "host": "<host>"}` after the copied ops. Republish Setup and every other
+Builder as in step 8 with the new Store's `data_url` and owner key (the deck and the other slots are unchanged).
+Then `site_unpublish` the old Store, so the host's saved copy of its address stops answering. The owner keeps the
+same Setup link and the other hosts their Builder links.
+
+**After a restore** (it turns every grant off: Builders stop publishing and the owner key is dead; it can also
+delete pages made after the snapshot and bring retired ones back published, so trust no page id):
+1. Confirm the current hosts with the owner in chat, never from the restored Setup page.
+2. Of every Store this meeting has had, take the newest one that still exists and move the Store from it (no
+   `remove` op). If none exists, write step 6's records afresh.
+3. `site_unpublish` every old Store and Builder still listed, retired ones included.
+4. Publish a fresh `builder` (`data: "collect"`) per confirmed host and `site_template` each to Meeting.
+5. Repeat steps 5 and 8: Meeting, every new Builder and Setup, with the new Store and owner key. Hand each host
+   their new Builder link; the owner keeps Setup's.
