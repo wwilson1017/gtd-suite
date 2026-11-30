@@ -2,7 +2,7 @@
 // A template slide has:
 //   when:      "daily" (or absent) | "first" (the first meeting of the month) | [weekdays, 0=Sun..6=Sat]
 //   filled_by: "host" | "done" (done for you) | "rotating" (items: [...], one per meeting it is due) | "video" | "board"
-// The schedule is the template's meeting weekdays. History plays no part, so a Builder preparing next week's deck
+// The schedule is the template's meeting weekdays; a date off the schedule has no slides at all. History plays no part, so a Builder preparing next week's deck
 // gets the same answer as on the day.
 (function (root) {
   const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -19,7 +19,9 @@
     return null;
   }
 
+  // Nothing is due on a day the meeting doesn't run (a weekday not in the schedule).
   function due(slide, date, schedule) {
+    if (!schedule.includes(weekday(date))) return false;
     const w = slide.when;
     if (w == null || w === 'daily') return true;
     if (w === 'first') return firstMeetingOfMonth(schedule, date) === date;

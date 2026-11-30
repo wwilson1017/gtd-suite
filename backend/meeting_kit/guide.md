@@ -103,7 +103,8 @@ and how agenda segments map to slides.
 
 ## Slide rules
 
-Each template slide has a `when` and a `filled_by`. The Builder shows only the slides due on the meeting date.
+Each template slide has a `when` and a `filled_by`. A date whose weekday isn't in the template's `schedule` has
+no meeting: the Builder says so and won't publish. On a meeting day it shows only the slides due.
 
 | `when` | Due |
 |---|---|
@@ -165,6 +166,14 @@ addresses start `store-`, `builder-`, `events-`, `meeting-`, `setup-`) and ask t
 `data: "owner"`, republish it with the "Nothing here" page, and `site_owner_key` it with `rotate`. Write to it with
 `site_data_add`, in this order: the latest `template` record, every `nextup` record in its original order (plus
 the `remove` op below, last), the latest `today` record, the latest `ideas` record. Leave out a kind that has none.
+
+**Adding a host:** publish a fresh `builder` for them (`data: "collect"`), `site_template` it to Meeting, and
+populate it as in step 8, with the same deck, Store, Events and library as the other Builders and its own
+`finish_url` and name. Write `{"kind": "nextup", "op": "add", "host": "<name>"}` to the Store with
+`site_data_add` (or the owner key). Republish Setup as in step 8 with every Builder's link, theirs included, and
+give the new host their Builder link. Setup's own Add host only offers people who already have a Builder (someone
+taken out of the rotation), so a brand-new name always comes through you, and nobody comes up next without a page
+to build from.
 
 **Revoking a host:** `site_unpublish` their Builder. Move the Store, adding
 `{"kind": "nextup", "op": "remove", "host": "<host>"}` after the copied ops. Republish Setup and every other

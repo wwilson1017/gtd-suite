@@ -82,15 +82,17 @@
   // Page forward with since-id in batches of 20, keeping only records whose server-set `by` is the one asked for.
   async function readAll(url, by) {
     let since = 0, out = [];
-    for (let n = 0; n < 500; n++) {
+    // Until `more` is false: a partial history would give a wrong Next Up, so a stuck or endless one is an error.
+    for (let n = 0; n < 100000; n++) {
       const r = await fetch(`${url}?by=${by}&since-id=${since}&last=20`, { cache: 'no-store' });
       const j = await r.json();
       if (!r.ok || !Array.isArray(j.records)) throw new Error(j.error || 'could not read ' + by + ' records');
       out.push(...j.records.filter(x => x.by === by));
       if (!j.more) return out;
+      if (!(j.next > since)) throw new Error('the ' + by + ' history stopped moving forward; reload to try again');
       since = j.next;
     }
-    return out;
+    throw new Error('the ' + by + ' history is too long to read');
   }
 
   // ---- what each step is ----
@@ -102,6 +104,7 @@
 
   // The steps for the date: the template slides due that day, each followed by the host's own slides placed after it.
   function plan() {
+    if (!schedule().includes(R.weekday(date()))) { steps = []; at = 0; return; }   // not a meeting day: no deck at all
     const due = template.slides.map((s, k) => ({ key: 't' + k, s })).filter(x => R.due(x.s, date(), schedule()));
     const keys = new Set(due.map(x => x.key)), out = [];
     const own = o => ({ key: o.id, s: o, own: true });
@@ -199,7 +202,11 @@
   function show() {
     const none = !steps.length;
     for (const b of ['back', 'fwd', 'addWords', 'addVideo']) $(b).disabled = none;
-    if (none) { $('step').hidden = true; $('status').textContent = 'No slides are due on this date.'; return; }
+    if (none) {
+      $('step').hidden = true;
+      $('status').textContent = schedule().includes(R.weekday(date())) ? 'No slides are due on this date.' : 'No meeting is scheduled on this date.';
+      return;
+    }
     const x = steps[at], s = x.s, by = x.own ? 'host' : filledBy(s), f = $('step');
     const done = (...why) => f.append(el('p', { className: 'muted' }, 'Done for you', ...why));
     f.hidden = false;

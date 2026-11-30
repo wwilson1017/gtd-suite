@@ -32,7 +32,8 @@
   <fieldset><legend>Next up</legend>
     <p class="muted">The rotation, in turn order. Each button saves one change.</p>
     <ol id="order"></ol>
-    <div class="row"><input id="newHost" placeholder="New host" aria-label="New host"><button id="addHost" type="button">Add host</button></div>
+    <div class="row"><select id="newHost" aria-label="Host to add"></select><button id="addHost" type="button">Add host</button></div>
+    <p class="muted">Only hosts with a Builder link can be added back here. A new host needs their own Builder link: ask your AI to add them.</p>
   </fieldset>
   <fieldset><legend>Who presented</legend>
     <p class="muted">A deck crosses its host off when it reaches the closing slide. Correct a day here.</p>
@@ -70,15 +71,17 @@
 
   async function readAll(url, by) {
     let since = 0, out = [];
-    for (let n = 0; n < 500; n++) {
+    // Until `more` is false: a partial history would give a wrong Next Up, so a stuck or endless one is an error.
+    for (let n = 0; n < 100000; n++) {
       const r = await fetch(`${url}?by=${by}&since-id=${since}&last=20`, { cache: 'no-store' });
       const j = await r.json();
       if (!r.ok || !Array.isArray(j.records)) throw new Error(j.error || 'could not read');
       out.push(...j.records.filter(x => x.by === by));
       if (!j.more) return out;
+      if (!(j.next > since)) throw new Error('the ' + by + ' history stopped moving forward; reload to try again');
       since = j.next;
     }
-    return out;
+    throw new Error('the ' + by + ' history is too long to read');
   }
   const el = (tag, props, ...kids) => { const e = Object.assign(document.createElement(tag), props || {}); e.append(...kids); return e; };
   let template = null, editing = false;   // editing: the template box has unsaved changes; refresh leaves it alone
@@ -96,6 +99,9 @@
           btn(out ? 'Back in' : 'Out', { op: out ? 'in' : 'out', host: h }, false, true),
           btn('Remove', { op: 'remove', host: h }, false, true));
       }));
+      const addable = BUILDERS.map(b => b.host).filter(h => !s.hosts.includes(h));
+      $('newHost').replaceChildren(...addable.map(h => el('option', { value: h, textContent: h })));
+      $('addHost').disabled = !addable.length;
       const who = $('who').value;
       $('who').replaceChildren(...s.hosts.map(h => el('option', { value: h, textContent: h })));
       if (s.hosts.includes(who)) $('who').value = who;
@@ -116,7 +122,12 @@
     } catch (e) { $('msg').className = 'bad'; $('msg').textContent = 'Not saved: ' + e.message; }
   }
   const send = op => write({ kind: 'nextup', ...op });
-  $('addHost').onclick = () => { const h = $('newHost').value.trim(); if (h) { $('newHost').value = ''; send({ op: 'add', host: h }); } };
+  // Only a host with a Builder link (one made at setup or by setup.py --add-host) can join the rotation from here.
+  $('addHost').onclick = () => {
+    const h = $('newHost').value;
+    if (!BUILDERS.some(b => b.host === h)) { $('msg').className = 'bad'; $('msg').textContent = 'A new host needs their own Builder link: ask your AI to add them.'; return; }
+    send({ op: 'add', host: h });
+  };
   $('cross').onclick = () => send({ op: 'cross', host: $('who').value, date: $('when').value });
   $('uncross').onclick = () => send({ op: 'uncross', host: $('who').value, date: $('when').value });
   $('roster').onclick = () => send({ op: 'roster', from: $('from').value,
