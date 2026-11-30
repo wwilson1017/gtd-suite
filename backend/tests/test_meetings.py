@@ -422,7 +422,7 @@ def test_a_revoke_never_writes_the_key(lid, how):
     if how == "cut off":
         sites.owner_key(lid, s["store"], "rotate")
     else:
-        sites.update(lid, s["setup"], content="<p>mine</p>", fmt="html")
+        sites.update(lid, s["setup"], content="<p>Cy and I</p>", fmt="html")
     key, setup, old = row(s["store"])["owner_key"], html(lid, s["setup"]), row(s["store"])["code"]
     assert key not in setup
     answer = meetings.run(lid, "revoke_host", client_ref="daily", host="Cy")
