@@ -227,7 +227,9 @@ the call budget charged; every other request goes to FastMCP untouched.
   status `dropped`.** Tools and commands never take a list id, `source` or `source_client`;
   the handler reads the list from the contextvar (commands: from the resolved token) and
   sets provenance itself. Every tool has a title and explicit hints. A command that writes
-  is POST only, so a GET never changes anything.
+  is POST only, so a GET never changes anything. The one link exception is `board_link` (MCP
+  and `BOARD_LINK`), main agent link only. It reaches one board's open cards, can add one
+  card and mark one card done, is revoked with `off`, and a restore cuts it off.
 - **One agent link, the apps turned on.** `lists.apps` (JSON) holds each account's apps;
   `lists.apps_on` keeps only those this server serves (all registered apps, on their own host
   or a main-host path). A new
