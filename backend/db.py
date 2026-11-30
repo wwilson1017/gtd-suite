@@ -853,6 +853,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     41. `template_outputs` (sites.fill_template): a new table, empty; one output page per
         template and date.
     42. `board_links` (board_links.py): a new table, empty; one revocable public link per board.
+    43. `meetings` (meetings.py): a new table, empty; a morning meeting's page ids, no key or token.
     """
     from backend import brain, lists, sites  # here, not at the top: lists imports this module
 
@@ -1123,6 +1124,14 @@ def _migrate(conn: sqlite3.Connection) -> None:
                 "board_id INTEGER PRIMARY KEY REFERENCES boards(id) ON DELETE CASCADE, "
                 "list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE, "
                 "token TEXT NOT NULL UNIQUE, created TEXT NOT NULL)"
+            )
+            # Step 43: a morning meeting's pages. Not content, so a restore (which turns its grants
+            # off) leaves it, and repair finds every page the meeting ever had. Cascade, as step 32.
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS meetings ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE, "
+                "client_ref TEXT NOT NULL, state TEXT NOT NULL, UNIQUE(list_id, client_ref))"
             )
             # After the rebuild: SQLite refuses to drop a table a trigger names.
             for trigger in _rev_triggers():

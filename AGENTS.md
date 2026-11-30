@@ -68,7 +68,10 @@ backend/
                  templates others fill in (finish, fill_template: one transaction, one output per date)
   sites_agent.py Simple Sites on the agent link: site_*/link_create tools, SITES … REPUBLISH and SITE_SYNC commands
                  meeting_guide (meeting_kit/: guide.md plus kit/, vendored from the skills repo at SOURCE by
-                 scripts/sync-meeting-kit.sh) and meeting_enable_own_address
+                 scripts/sync-meeting-kit.sh), meeting_setup and meeting_enable_own_address
+  meetings.py    morning meetings assembled from the kit (meeting_setup): create, refresh, add or revoke a
+                 host, repair; one transaction each. The `meetings` row holds page ids, never a key or
+                 token, and is not content: a restore leaves it and only repair turns grants back on
   plans/         account levels: a hosted account's limits come from its level ("pro" and
                  "max" are the stored tier keys), which only FREE_MAX, operator grants and the
                  optional extension set
@@ -343,7 +346,8 @@ the call budget charged; every other request goes to FastMCP untouched.
   `POST /<address>/finish` (a builder linked by `sites.fills`) shares those rules. A POST
   to `/data` with `X-Owner-Key` is an owner write only when the key is the addressed page's
   current `owner_key`, checked in the insert's transaction; otherwise 403, never a visitor
-  record. `owner_key` is never in `_COLUMNS`, and a restore clears `fills` and `owner_key`.
+  record. `/finish?new=1` (and `site_fill` with `new`) refuses a date that already has a page (409
+  `{exists}`), storing nothing. `owner_key` is never in `_COLUMNS`, and a restore clears `fills` and `owner_key`.
 - **No admin web surface.** Administration is `scripts/admin.py`, run inside the container.
   It is a second process on the live database: its writes go through `db.transaction()`
   and rely on SQLite's own locking (`BEGIN IMMEDIATE` + busy timeout), not the in-process

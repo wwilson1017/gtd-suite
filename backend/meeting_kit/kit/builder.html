@@ -314,17 +314,36 @@
   }
   $('full').onclick = () => { $('preview').requestFullscreen?.()?.catch(() => {}); };
 
-  $('finish').onclick = async () => {
+  // The host slides with nothing in them yet.
+  const blank = () => steps.filter(x => {
+    if (!x.own && (x.s.nextup || filledBy(x.s) !== 'host' || x.s.type === 'today')) return false;
+    const r = resolve(x);
+    return !(r.text || r.src || r.youtube || r.tiktok || (r.pictures || []).length);
+  }).length;
+  // This page can't read published decks, so the server says when the date already has one (?new=1 refuses to
+  // replace it) and the host chooses. A date published from this page is this host's own: no question.
+  const published = new Set();
+  const publish = async replace => {
+    const sent = body(), day = date();
     $('finish').disabled = true; $('result').className = ''; $('result').textContent = 'Publishing…';
     try {
-      const r = await fetch(FINISH, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body() });
+      const r = await fetch(FINISH + (replace || published.has(day) ? '' : '?new=1'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: sent });
       const j = await r.json().catch(() => ({}));
+      if (j.exists) {
+        const n = blank();
+        $('result').className = 'bad';
+        return $('result').replaceChildren(`There is already a deck for ${day}. Publishing replaces all of it` +
+          (n ? `, and ${n} of your slides here ${n === 1 ? 'is' : 'are'} empty` : '') + '. Not published yet. ',
+          el('button', { className: 'small', type: 'button', textContent: 'Replace it', onclick: () => date() === day ? publish(true) : $('result').replaceChildren() }));
+      }
       if (!r.ok || !j.ok) throw new Error(j.error || `The server answered ${r.status}`);
+      published.add(day);
       $('result').replaceChildren('Published: ', ext(j.url, j.url));
     } catch (e) {
       $('result').textContent = 'Not published: ' + e.message; $('result').className = 'bad';
     } finally { changed(); }   // the meter, not a blanket enable, decides whether Finish is on
   };
+  $('finish').onclick = () => publish(false);
 
   (async () => {
     try {
