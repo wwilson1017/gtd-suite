@@ -330,7 +330,8 @@ the call budget charged; every other request goes to FastMCP untouched.
   It claims rows before deleting bytes outside the transaction, then removes inventory rows.
   Daily ListObjectsV2 reconciliation deletes sites/ keys missing from inventory and older than
   24 hours, catching PUTs that finish after GC or admin delete. Restore keeps the live inventory
-  and restores missing-blob sites unpublished. Agents never delete files or blobs.
+  and restores missing-blob sites unpublished; a page that still exists keeps its live code
+  and host, so an address it gave up (`sites.new_address_in`) never comes back. Agents never delete files or blobs.
   A signed file URL handed out before a takedown, unpublish or password change can keep
   working until it expires, at most 12 hours. `sites._servable_sql` covers every public
   lookup and visitor data route; suspension and expiry cannot be bypassed through an old

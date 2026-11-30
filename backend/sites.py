@@ -4,8 +4,9 @@ A page is HTML or Markdown an agent (or the person) published; a short link
 redirects to any web address. Each lives at <SITES_BASE_URL>/<code>, or
 <SITES_BASE_URL>/<name>-<code> with an optional name of up to 20 characters. The
 code is 10 random letters and digits and the name is fixed when the page is
-made, so an address never changes: publishing again with the page's id replaces
-its content in place.
+made: publishing again with the page's id replaces its content at the same
+address. Only new_address_in gives a page another one (a meeting's Store, when a
+host is revoked), so a restore keeps a page's live code, as it does its host.
 
 Every lookup and write is scoped by the list and by kind, so another list's id,
 or a link's id given to a page operation, is the same "not found" as a missing
@@ -63,6 +64,10 @@ def _host_label(name: str) -> str:
 
 def _host_code() -> str:
     return "".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(12))
+
+
+def _new_code() -> str:
+    return "".join(secrets.choice(lists._TOKEN_ALPHABET) for _ in range(CODE_LENGTH))
 
 
 def _new_host(name: str) -> str:
@@ -303,7 +308,7 @@ def _insert(conn, list_id: int, **fields) -> int:
         if row and not row["email_verified_at"] and plans.of(row) is None:
             fields["expires_at"] = common.to_iso(common.utcnow() + timedelta(days=7))
     for attempt in range(5):
-        code = "".join(secrets.choice(lists._TOKEN_ALPHABET) for _ in range(CODE_LENGTH))
+        code = _new_code()
         fields["host"] = _new_host(fields["name"]) if fields["kind"] == "page" else None
         try:
             return conn.execute(
@@ -317,6 +322,13 @@ def _insert(conn, list_id: int, **fields) -> int:
             if not any(column in str(e) for column in ("sites.code", "sites.host")) or attempt == 4:
                 raise
     raise AssertionError("unreachable")
+
+
+def new_address_in(conn, list_id: int, site_id) -> None:
+    """Give a page a new code and host, inside the caller's transaction: the old address stops
+    answering everywhere, and its records and settings stay."""
+    row = _row(conn, list_id, site_id, "page")
+    conn.execute("UPDATE sites SET code = ?, host = ? WHERE id = ?", (_new_code(), _new_host(row["name"]), row["id"]))
 
 
 def _row(conn, list_id: int, site_id, kind: str | None = None):
