@@ -304,7 +304,7 @@ class _Work:
             if self.row_of(page_id)["status"] == "published":
                 sites._update_in(self.conn, self.list_id, page_id, status="unpublished")
 
-    def board_urls(self, slides: list, asked: set) -> dict:
+    def board_urls(self, slides: list, asked: set | frozenset) -> dict:
         """The live link of each board the slides use, by the project id the meeting saved; a link
         that is off stays off. Only for a key this call sent (`asked`: in its template or boards,
         never the Store's) is a project without a saved id looked up by its name, or made, and
@@ -343,7 +343,7 @@ class _Work:
             out[key] = board_links.link_in(self.conn, self.list_id, known["id"], "get")["url"]
         return out
 
-    def populate(self, asked: set = frozenset()) -> None:
+    def populate(self, asked: set | frozenset = frozenset()) -> None:
         """Every page from the current kit. Meeting knows only the Events address (Preview's copy not
         even that) and the board links; Builders and Setup get the Store's; only Setup gets the key."""
         conn, list_id, state = self.conn, self.list_id, self.state
