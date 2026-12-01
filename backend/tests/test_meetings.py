@@ -92,7 +92,7 @@ def broken(lid):
 def check_pages(lid):
     """Every page filled, safe, and holding only what it may."""
     s = state(lid)
-    key, (token, *_) = row(s["store"])["owner_key"], tokens()
+    key, token = row(s["store"])["owner_key"], (tokens() or [None])[0]
     store, events = sites.get_site(lid, s["store"])["data_url"], sites.get_site(lid, s["events"])["data_url"]
     pages = {p: html(lid, p) for p in (s["meeting"], s["setup"], *s["builders"].values())}
     for page in pages.values():
@@ -100,10 +100,11 @@ def check_pages(lid):
         assert not re.search(r'"__[A-Z_]+__"', page.replace(json.dumps(ODD), ""))
         assert "_JS*/" not in page and EVIL not in page and "Setting up" not in page
     assert key and key in pages[s["setup"]] and all(key not in h for p, h in pages.items() if p != s["setup"])
-    assert store not in pages[s["meeting"]] and events in pages[s["meeting"]] and token in pages[s["meeting"]]
+    assert store not in pages[s["meeting"]] and events in pages[s["meeting"]]
+    assert (token or '"safety": null') in pages[s["meeting"]]  # a link that is off: the slide says so
     assert pages[s["meeting"]].count(sites.RECORD_SLOT) == 1
     for host, p in s["builders"].items():
-        assert row(p)["fills"] == s["meeting"] and store in pages[p] and token in pages[p]
+        assert row(p)["fills"] == s["meeting"] and store in pages[p] and (token or "") in pages[p]
         assert f"HOST = {meetings._js(host)};" in pages[p]
         assert f"FINISH = {json.dumps(sites.get_site(lid, p)['finish_url'])}" in pages[p]
         deck = json.loads(re.search(r'id="deck">(.*?)</script>', pages[p], re.S)[1])
@@ -264,15 +265,19 @@ def test_the_account_must_be_ready(lid):
     assert everything()["sites"] == before["sites"] and not everything()["meetings"]
 
 
-def test_refresh_saves_a_template_and_mints_a_link_where_one_is_off(lid):
+def test_refresh_saves_a_template_and_never_turns_a_link_back_on(lid):
     create(lid)
     board = boards.list_boards(lid)[0]["id"]
     boards.update_board(lid, board, {"name": "Shop floor"})  # renamed: still the same board
-    old = tokens()
     board_links.link(lid, board, "off")
     key = row(state(lid)["store"])["owner_key"]
-    made = run(lid, "refresh", template={**TEMPLATE, "title": "New"})
-    assert tokens() != old and len(boards.list_boards(lid)) == 1 and made["title"] == "New"
+    for action, kw in (("refresh", {"template": {**TEMPLATE, "title": "New"}}), ("add_host", {"host": "Cy"}),
+                       ("refresh", {}), ("revoke_host", {"host": "Cy"})):  # fmt: skip
+        made = run(lid, action, **kw)
+        assert tokens() == [] and len(boards.list_boards(lid)) == 1 and made["title"] == "New"
+    assert '"safety": null' in html(lid, state(lid)["meeting"])  # the slide says its link is off
+    board_links.link(lid, board, "rotate")  # the owner turns it on: the next refresh uses it
+    run(lid, "refresh")
     s = check_pages(lid)
     assert row(s["store"])["owner_key"] == key
     assert [r["title"] for r in records(lid, s["store"]) if r["kind"] == "template"] == [TEMPLATE["title"], "New"]
@@ -384,6 +389,61 @@ def test_a_host_added_back_keeps_their_new_builder(lid):
     assert [row(p)["status"] for p in (first, second)] == ["unpublished"] * 2
 
 
+def test_a_new_project_gets_a_link_and_an_existing_one_without_a_link_is_refused(lid):
+    old = boards.create_board(lid, "Safety")["id"]
+    before = everything()
+    with pytest.raises(ValidationError, match="no board link turned on.*board_link") as refused:
+        create(lid)
+    assert "Nothing was changed" in str(refused.value) and everything() == before
+    board_links.link(lid, old, "rotate")  # turned on by the owner: reused, not minted again
+    held = tokens()
+    create(lid)
+    assert tokens() == held and state(lid)["boards"]["safety"]["id"] == old
+    made = run(
+        lid, "refresh", template={**TEMPLATE, "slides": [*TEMPLATE["slides"], {"type": "board", "board": "ofi"}]}
+    )
+    ofi = state(lid)["boards"]["ofi"]["id"]  # a project this call made, and its link
+    assert len(tokens()) == 2 and boards.get_board(lid, ofi)["name"] == "OFI" and made
+    check_pages(lid)
+
+
+@pytest.mark.parametrize("name", ["Payroll", "Safety plan"])
+def test_only_a_project_of_that_name_is_reused(lid, name):
+    other = boards.create_board(lid, name)["id"]
+    board_links.link(lid, other, "rotate")
+    held = tokens()
+    create(lid, boards={"safety": str(other)} if name == "Payroll" else None)  # a number is a name, never an id
+    made = state(lid)["boards"]["safety"]["id"]
+    assert made != other and len(tokens()) == len(held) + 1
+    assert boards.get_board(lid, made)["name"] == ("Safety" if name != "Payroll" else str(other))
+
+
+def test_a_project_named_in_another_case_is_that_project(lid):
+    other = boards.create_board(lid, "SAFETY")["id"]
+    board_links.link(lid, other, "rotate")
+    held = tokens()
+    create(lid)
+    assert state(lid)["boards"]["safety"]["id"] == other and tokens() == held
+
+
+def test_store_content_never_makes_a_project_or_a_link(lid):
+    create(lid)
+    ofi = boards.create_board(lid, "OFI")["id"]  # unlinked, as finding 2 had it
+    s, held, projects = state(lid), tokens(), len(boards.list_boards(lid))
+    bad = {"kind": "template", **TEMPLATE, "slides": [*TEMPLATE["slides"], {"type": "board", "board": "ofi"},
+                                                       {"type": "board", "board": "henkaten"}]}  # fmt: skip
+    sites.add_record(s["store"], "owner", bad, list_id=lid)  # as a write key or Setup's key could
+    for action, kw in (("refresh", {}), ("add_host", {"host": "Cy"})):
+        run(lid, action, **kw)
+    assert (
+        tokens() == held
+        and len(boards.list_boards(lid)) == projects
+        and board_links.link(lid, ofi, "get")["url"] is None
+    )
+    meeting = html(lid, s["meeting"])
+    assert '"ofi": null' not in meeting and held[0] in meeting  # no link for it at all; safety's as before
+
+
 @pytest.mark.parametrize(
     "ops, listed",
     [
@@ -471,6 +531,7 @@ def test_a_restore_turns_every_grant_off_until_repair(lid, capsys):
     (listed,) = meetings.run(lid, "get")["meetings"]
     assert listed["needs"] == "repair" and "http" not in json.dumps(listed)
     made = run(lid, "repair", hosts=[ANA, "Cy"])
+    assert tokens() == []  # the restore turned the board link off, and repair turns on none
     s = check_pages(lid)
     assert [b["host"] for b in made["builders"]] == [ANA, "Cy"] and s["builders"][ANA] not in after["builders"].values()
     live = [r["id"] for r in sites.list_sites(lid) if r["status"] == "published"]

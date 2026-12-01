@@ -21,7 +21,7 @@ from datetime import date
 from pathlib import Path
 
 from backend import board_links, boards as projects, common, db, lists, settings, sites
-from backend.common import NotFoundError, ValidationError
+from backend.common import ValidationError
 
 KIT_DIR = Path(__file__).with_name("meeting_kit")
 _KIT = {p.name: p.read_text(encoding="utf-8") for p in (KIT_DIR / "kit").iterdir()}
@@ -304,42 +304,51 @@ class _Work:
             if self.row_of(page_id)["status"] == "published":
                 sites._update_in(self.conn, self.list_id, page_id, status="unpublished")
 
-    def board_urls(self, slides: list) -> dict:
-        """The link of each board the slides use: the project by its id, else by name (a second
-        meeting reuses it), else a new one; and its link, or a new one where it has none."""
+    def board_urls(self, slides: list, asked: set) -> dict:
+        """The live link of each board the slides use, by the project id the meeting saved; a link
+        that is off stays off. Only for a key this call sent (`asked`: in its template or boards,
+        never the Store's) is a project without a saved id looked up by its name, or made, and
+        only a project made in this call gets a new link (AGENTS.md: meeting_setup's link exception)."""
         out = {}
         for key in dict.fromkeys(s.get("board") for s in slides if isinstance(s, dict) and s.get("type") == "board"):
             known = self.state["boards"].get(key) if isinstance(key, str) else None
             if not known:
                 continue  # a key the owner typed on Setup: the slide says its link is off
-            board = None
-            for ref in (known.get("id"), known["name"]):
-                try:
-                    board = board or (projects._board(self.conn, self.list_id, ref) if ref else None)
-                except NotFoundError:
-                    pass
-            if board and board["status"] != "active":
-                raise ValidationError(
-                    f'The project "{board["name"]}" is archived. Ask the person to restore it in Projects or name '
-                    "another in boards. Nothing was changed."
-                )
-            known["id"] = (
-                board["id"]
-                if board
-                else projects.create_board_in(
-                    self.conn, self.list_id, known["name"], source="agent", client=self.client
-                )
+            sql = "SELECT * FROM boards WHERE list_id = ? AND "
+            found = self.conn.execute(sql + "id = ?", (self.list_id, known.get("id"))).fetchall()
+            if not found and key in asked:
+                # By name only, as Projects keeps names unique (any case): a name that is a number is no id.
+                found = self.conn.execute(sql + "lower(name) = lower(?)", (self.list_id, known["name"])).fetchall()
+                if not found:
+                    known["id"] = projects.create_board_in(
+                        self.conn, self.list_id, known["name"], source="agent", client=self.client
+                    )
+                    out[key] = board_links.link_in(self.conn, self.list_id, known["id"], "rotate")["url"]
+                    continue
+            if not found:
+                continue  # never made or approved here: the slide says its link is off
+            _need(
+                found[0]["status"] == "active",
+                f'The project "{found[0]["name"]}" is archived. Ask the person to restore it in Projects or name '
+                "another in boards.",
             )
-            url = board_links.link_in(self.conn, self.list_id, known["id"], "get")["url"]
-            out[key] = url or board_links.link_in(self.conn, self.list_id, known["id"], "rotate")["url"]
+            _need(
+                found[0]["id"] == known.get("id")
+                or board_links.link_in(self.conn, self.list_id, found[0]["id"], "get")["url"],
+                f'The project "{found[0]["name"]}" has no board link turned on, and this tool turns on none for a '
+                "project it didn't make. Ask the person whether to turn one on (board_link, action rotate), then "
+                "send this again.",
+            )
+            known["id"] = found[0]["id"]
+            out[key] = board_links.link_in(self.conn, self.list_id, known["id"], "get")["url"]
         return out
 
-    def populate(self) -> None:
+    def populate(self, asked: set = frozenset()) -> None:
         """Every page from the current kit. Meeting knows only the Events address (Preview's copy not
         even that) and the board links; Builders and Setup get the Store's; only Setup gets the key."""
         conn, list_id, state = self.conn, self.list_id, self.state
         template = self.template()
-        urls = self.board_urls(template["slides"])
+        urls = self.board_urls(template["slides"], asked)
         view = lambda page_id: sites._view(self.row_of(page_id), False)  # noqa: E731
         put = lambda page_id, html: sites._update_in(conn, list_id, page_id, content=html)  # noqa: E731
         store, events = view(state["store"])["data_url"], view(state["events"])["data_url"]
@@ -626,6 +635,7 @@ def run(list_id: int, action, *, client_ref=None, template=None, hosts=None, hos
             "projects" in lists.apps_on(list_id) or not any(x.get("type") == "board" for x in slides),
             "Board slides need Projects GTD: ask the person to turn it on.",
         )
-        work.populate()
+        sent = {x.get("board") for x in record["slides"]} if record else set()
+        work.populate(sent | set(renamed))
         work.save(ref)
         return {"meeting": work.answer(ref)}

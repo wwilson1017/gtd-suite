@@ -51,7 +51,10 @@ template: it has the Lean background and how agenda segments map to slides.
 4. **Create it:** `meeting_setup` with `action: "create"`, a `client_ref` (a short stable name for this meeting, such
    as `morning-meeting`), `template` = `{title, schedule, from, slides}`, `hosts` (the names in turn order) and
    `boards` only if some are named differently. Show the person the template first. The server checks everything,
-   makes each board or reuses the one of that name, and makes all the pages or none. If a call fails or its answer is
+   makes each board's project and its link, or reuses a project of exactly that name that has a link turned on, and
+   makes all the pages or none. A project of that name with no link is refused: this tool turns on no link for a
+   project it didn't make, so ask the person whether to turn one on with `board_link` (action `rotate`), then send the
+   call again. If a call fails or its answer is
    lost, send the same call again with the same `client_ref`: it never makes a second meeting. If it says that
    `client_ref` is already another meeting, don't work round it: `get` lists the meetings, so ask whether the person
    means that one, and use another `client_ref` only for a new one.
@@ -180,8 +183,9 @@ All are `meeting_setup` with the same `client_ref`; `get` lists the meetings, so
 or nothing: after a refusal or a failure, nothing has changed, and the same call can be sent again. **Make only the change the person asked for.** If a meeting they ask you to set up is already there,
 tell them what it has and what differs, and ask before any change: don't `refresh`, `repair` or `revoke_host` to match.
 
-- **`refresh`:** republishes every page from the current kit and the current board links, with a new link where one was
-  turned off. With `template` it saves that as the new template first (the owner can also edit it on Setup); published
+- **`refresh`:** republishes every page from the current kit and the current board links. A link that is off stays
+  off, and its slides say so: to show it again, the person turns it on with `board_link` and then you `refresh`. With
+  `template` it saves that as the new template first (the owner can also edit it on Setup); published
   decks never change. To show a rotated board link on today's deck, publish that deck again.
 - **`add_host`** (`host`): their own Builder, and a place at the end of Next Up. Setup's own Add host only offers people
   who already have a Builder, so a new name always comes through you.
@@ -204,7 +208,8 @@ tell them what it has and what differs, and ask before any change: don't `refres
   refused. Confirm the current hosts with the owner in chat, never from the restored Setup page. Repair removes nobody
   whose Builder works: list every host, and use `revoke_host` for one the person asked to remove. (After a restore no
   Builder works, so the hosts the owner confirms are the hosts.) Every Builder gets a new address to hand out, and the
-  Store a new address and key; send `template` too if the answer asks for it. After a restore, repair soon: a Store that
+  Store a new address and key; a restore turns board links off and repair leaves them off (turn each on with
+  `board_link` if the person agrees, then `refresh`); send `template` too if the answer asks for it. After a restore, repair soon: a Store that
   was deleted (by the owner, or by an earlier restore) and then restored answers at the address it had then, to a
   revoked host too, until the repair. If the owner makes a new key in Simple Sites first, nothing asks for a repair: the
   restored pages stay up, so have them turn the key off, then `repair`.
