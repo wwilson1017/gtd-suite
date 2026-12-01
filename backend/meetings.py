@@ -336,8 +336,8 @@ class _Work:
                 found[0]["id"] == known.get("id")
                 or board_links.link_in(self.conn, self.list_id, found[0]["id"], "get")["url"],
                 f'The project "{found[0]["name"]}" has no board link turned on, and this tool turns on none for a '
-                "project it didn't make. Ask the person whether to turn one on (board_link, action rotate), then "
-                "send this again.",
+                "project it didn't make. Ask the person whether to turn one on (board_link, action rotate) and send this "
+                "again, or to take that board slide out of the template, or to name another project in boards.",
             )
             known["id"] = found[0]["id"]
             out[key] = board_links.link_in(self.conn, self.list_id, known["id"], "get")["url"]
@@ -607,7 +607,8 @@ def run(list_id: int, action, *, client_ref=None, template=None, hosts=None, hos
             )
         known = s["boards"]
         for key, name in {**({} if known else BOARDS), **renamed}.items():
-            known[key] = {"name": name}
+            same = key in known and known[key]["name"].lower() == name.lower()
+            known[key] = {**known[key], "name": name} if same else {"name": name}  # a rename drops the saved id
         record = _template(template, known) if template is not None or action == "create" else None
         owned = conn.execute("SELECT sites_own_host FROM lists WHERE id = ?", (list_id,)).fetchone()
         _need(

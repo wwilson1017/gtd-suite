@@ -392,7 +392,9 @@ def test_a_host_added_back_keeps_their_new_builder(lid):
 def test_a_new_project_gets_a_link_and_an_existing_one_without_a_link_is_refused(lid):
     old = boards.create_board(lid, "Safety")["id"]
     before = everything()
-    with pytest.raises(ValidationError, match="no board link turned on.*board_link") as refused:
+    with pytest.raises(
+        ValidationError, match="no board link turned on.*board_link.*board slide out.*another project"
+    ) as refused:
         create(lid)
     assert "Nothing was changed" in str(refused.value) and everything() == before
     board_links.link(lid, old, "rotate")  # turned on by the owner: reused, not minted again
@@ -404,6 +406,20 @@ def test_a_new_project_gets_a_link_and_an_existing_one_without_a_link_is_refused
     )
     ofi = state(lid)["boards"]["ofi"]["id"]  # a project this call made, and its link
     assert len(tokens()) == 2 and boards.get_board(lid, ofi)["name"] == "OFI" and made
+    check_pages(lid)
+
+
+def test_the_same_boards_sent_again_keep_the_meetings_own_project(lid, capsys):
+    create(lid)
+    board = state(lid)["boards"]["safety"]["id"]
+    board_links.link(lid, board, "off")
+    for kw in ({"boards": {"safety": "Safety"}}, {"boards": {"safety": "SAFETY"}, "template": TEMPLATE}):
+        run(lid, "refresh", **kw)
+        assert tokens() == [] and state(lid)["boards"]["safety"]["id"] == board
+        assert '"safety": null' in html(lid, state(lid)["meeting"])  # the slide says its link is off
+    restore_list.restore(backup.snapshot(), lid, db.db_path())
+    run(lid, "repair", hosts=[ANA, ODD], boards={"safety": "Safety"})
+    assert tokens() == [] and state(lid)["boards"]["safety"]["id"] == board and len(boards.list_boards(lid)) == 1
     check_pages(lid)
 
 
