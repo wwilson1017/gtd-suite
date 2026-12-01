@@ -407,6 +407,14 @@ def test_a_new_project_gets_a_link_and_an_existing_one_without_a_link_is_refused
     check_pages(lid)
 
 
+def test_a_board_renamed_in_the_call_is_made_with_its_link(lid):
+    create(lid)
+    run(lid, "refresh", boards={"safety": "Floor safety"})  # no template: the boards sent are this call's
+    made = state(lid)["boards"]["safety"]["id"]
+    assert boards.get_board(lid, made)["name"] == "Floor safety" and len(tokens()) == 2
+    check_pages(lid)
+
+
 @pytest.mark.parametrize("name", ["Payroll", "Safety plan"])
 def test_only_a_project_of_that_name_is_reused(lid, name):
     other = boards.create_board(lid, name)["id"]
