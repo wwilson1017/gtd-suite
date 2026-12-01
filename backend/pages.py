@@ -469,7 +469,7 @@ async def site_data(name: str, request: Request):
                     return _data_response({"ok": False, "error": "too large"}, 413)
             key = request.headers.get("x-owner-key")
             if finishing:
-                answer = await asyncio.to_thread(sites.finish, name, body)
+                answer = await asyncio.to_thread(sites.finish, name, body, request.query_params.get("new") == "1")
             elif key is not None:
                 answer = await asyncio.to_thread(sites.add_record_owner_keyed, name, key, body)
             else:
@@ -479,6 +479,8 @@ async def site_data(name: str, request: Request):
         return miss()
     except sites.OwnerKeyRefused as e:
         return _data_response({"ok": False, "error": str(e)}, 403)
+    except sites.FillExists as e:  # Finish with ?new=1: the Builder asks before it replaces a deck
+        return _data_response({"ok": False, "error": str(e), "exists": True}, 409)
     except (sites.DataFull, sites.FillConflict) as e:
         return _data_response({"ok": False, "error": "full" if isinstance(e, sites.DataFull) else str(e)}, 409)
     except sites.FillTooSoon as e:
