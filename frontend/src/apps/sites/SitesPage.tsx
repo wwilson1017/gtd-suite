@@ -180,6 +180,12 @@ function Row({ site, onChanged, onError }: { site: Site; onChanged: () => void; 
         </a>
         <CopyButton text={() => site.address} label="Copy the address" />
       </div>
+      {site.short_address && (
+        <div className="mt-1 flex items-center gap-2">
+          <span className="min-w-0 truncate text-xs text-muted">Short: {site.short_address}</span>
+          <CopyButton text={() => site.short_address ?? ''} label="Copy the short address" />
+        </div>
+      )}
       <div className="mt-2 flex flex-wrap gap-2">
         <button
           type="button"

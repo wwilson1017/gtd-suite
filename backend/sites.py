@@ -123,6 +123,8 @@ def _view(row, views: bool, content: bool = False) -> dict:
         del out["target"]
         out["data_url"] = _path_address(row) + "/data"
         out["finish_url"] = _path_address(row) + "/finish"
+        if out["address"] != _path_address(row):  # on its own host: the coded path redirects there
+            out["short_address"] = _path_address(row)
         if content:
             out["content"] = row["body"]
     else:
