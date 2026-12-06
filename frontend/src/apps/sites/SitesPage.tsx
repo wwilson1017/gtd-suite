@@ -120,7 +120,8 @@ function Row({ site, onChanged, onError }: { site: Site; onChanged: () => void; 
   };
   const superShort = () => {
     if (site.short_name) {
-      if (window.confirm(`Free ss.page/${site.short_name}? It stops working, and anyone may take it.`))
+      const short = site.kind === 'page' ? site.short_address : site.address;
+      if (window.confirm(`Free ${short}? It stops working, and anyone may take it.`))
         void run(() => updateSite(site.id, { short_name: '' }), 'Could not free it — try again.');
       return;
     }
