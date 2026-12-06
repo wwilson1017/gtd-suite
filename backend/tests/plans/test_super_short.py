@@ -40,12 +40,16 @@ def test_page_on_the_path_goes_to_its_coded_address(confirmed, client):
     response = client.get("https://ss.example/menu", follow_redirects=False)
     assert response.headers["location"] == page["address"]
     assert client.get(response.headers["location"]).status_code == 200
+    kept = client.get("https://ss.example/MENU?lang=fr", follow_redirects=False)  # the query goes along
+    assert kept.headers["location"] == page["address"] + "?lang=fr"
+    assert [s["id"] for s in sites.list_sites(confirmed, query="ss.example/menu")] == [page["id"]]
 
 
 def test_picked_names_rename_free_and_the_cap(confirmed, monkeypatch):
     page = sites.publish(confirmed, "Hello")
     other = sites.publish(confirmed, "Other")
     assert sites.update(confirmed, page["id"], short_name="menu")["short_name"] == "menu"
+    assert sites.update(confirmed, page["id"], short_name=sites.GENERATE)["short_name"] == "menu"  # a retry keeps it
     with pytest.raises(ValidationError, match="taken"):
         sites.update(confirmed, other["id"], short_name="menu")
     with pytest.raises(ValidationError, match="reserved"):
@@ -84,9 +88,9 @@ def test_the_browser_and_the_agent_link_pass_it_through(client):
     put = client.put(f"/api/app/sites/{page['id']}", json={"short_name": "menu"})
     assert put.status_code == 200 and put.json()["short_address"].endswith("/menu")
     link = f"/link/{lists.get_list(lid)['agent_token']}"
+    freed = client.post(f"{link}?cmd=EDIT_SITE&id={page['id']}", json={"short_name": ""}).json()["site"]
+    assert freed["short_name"] is None
     answer = client.post(f"{link}?cmd=EDIT_SITE&id={page['id']}", json={"short_name": "*"})
     assert answer.status_code == 200, answer.text
     made = answer.json()["site"]
     assert len(made["short_name"]) == 4 and made["short_name"] != "menu"
-    freed = client.post(f"{link}?cmd=EDIT_SITE&id={page['id']}", json={"short_name": ""}).json()["site"]
-    assert freed["short_name"] is None

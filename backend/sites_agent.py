@@ -98,7 +98,7 @@ mcp_server.INSTRUCTIONS["sites"] = (
 _ID = "The page's or link's id"
 _SHORT_NAME = (
     "A Super Short URL (ss.page/<name>): 4–30 lowercase letters, digits or hyphens; '*' for a "
-    "made-up 4-character one; '' frees it. Up to 100 per account. Anyone could guess one, so only "
+    "made-up 4-character one (a page that has one keeps it); '' frees it. Up to 100 per account. Anyone could guess one, so only "
     "for pages meant to be found easily"
 )
 

@@ -451,7 +451,7 @@ def update(
     """The one way a page or link changes, all or nothing: a field left as None
     stays as it is. A link has no content or format, and content is never empty.
     ``password`` locks a page ('' unlocks it): the level gate applies to locking, unlocking always.
-    ``short_name`` claims a Super Short URL: a name, ``GENERATE`` for a made-up one, '' frees it."""
+    ``short_name`` claims a Super Short URL: a name, ``GENERATE`` for a made-up one (kept if it has one), '' frees it."""
     hashed = None
     if password:
         # The cheap checks first, so nobody spends hashing work on a page they may not
@@ -499,9 +499,9 @@ def _update_in(
     fields: dict = {}
     if short_name == "":
         fields["short_name"] = fields["short_grace_until"] = None
-    elif short_name == GENERATE:
+    elif short_name == GENERATE and not row["short_name"]:  # a retry keeps the name it already got
         fields["short_name"] = _short_name_in(conn, list_id, _generate_short_in(conn), row["id"])
-    elif short_name is not None and short_name != row["short_name"]:
+    elif short_name not in (None, GENERATE) and short_name != row["short_name"]:
         fields["short_name"] = _short_name_in(conn, list_id, short_name, row["id"])
     if data is not None:
         # Judged against the lock as this call leaves it ('' unlocks; a new password is
@@ -573,7 +573,7 @@ def list_sites(
 ) -> list[dict]:
     """The list's pages and links, most recently changed first, without content: of
     one ``kind``, in one ``folder`` ('' for those in none), and matching ``query`` (words
-    found in the title, note, folder, full address or a link's target, any case)."""
+    found in the title, note, folder, full address, Super Short URL or a link's target, any case)."""
     sql, params = (
         f"SELECT {_COLUMNS}, list_id, host, legacy_path, suspended_at, "
         "(SELECT sites_own_host FROM lists WHERE id = sites.list_id) AS sites_own_host FROM sites WHERE list_id = ?",
@@ -591,7 +591,8 @@ def list_sites(
     if words:  # in Python, so any case of any letter matches (SQLite's LIKE folds only ASCII)
 
         def found(r):
-            text = " ".join((r["title"], r["note"], r["folder"], address(r), r["target"] or "")).casefold()
+            short = f"{_short_base()}/{r['short_name']}" if r["short_name"] else ""
+            text = " ".join((r["title"], r["note"], r["folder"], address(r), short, r["target"] or "")).casefold()
             return all(w in text for w in words)
 
         rows = [r for r in rows if found(r)]
@@ -799,10 +800,13 @@ def lookup_short(name: str):
     return None
 
 
-def short_target(row) -> str:
+def short_target(row, query: str = "") -> str:
     """Where a short name sends a visitor: a link's target, or a page's own address,
-    which serves it (sandboxed, behind its password); a short name never serves content."""
-    return row["target"] if row["kind"] == "link" else address(row) if hosted(row) else _path_address(row)
+    which serves it (sandboxed, behind its password), with the visitor's query; a short
+    name never serves content."""
+    if row["kind"] == "link":
+        return row["target"]
+    return (address(row) if hosted(row) else _path_address(row)) + (f"?{query}" if query else "")
 
 
 # ── Page data ─────────────────────────────────────────────────────────────────

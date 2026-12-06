@@ -595,7 +595,9 @@ export function SitesPage() {
   const shown = (s: Site) =>
     (folder === null || (s.folder ?? '') === folder) &&
     words.every((w) =>
-      [s.title, s.note, s.folder, s.name, s.code, s.target, s.address].some((f) => fold(f ?? '').includes(w)),
+      [s.title, s.note, s.folder, s.name, s.code, s.target, s.address, s.short_address].some((f) =>
+        fold(f ?? '').includes(w),
+      ),
     );
   const pages = sites?.filter((s) => s.kind === 'page') ?? [];
   const links = sites?.filter((s) => s.kind === 'link') ?? [];

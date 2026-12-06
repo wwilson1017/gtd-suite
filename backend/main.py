@@ -257,7 +257,11 @@ class _ShortHost:
                         if row is not None:
                             if method == "GET" and row["kind"] == "link":  # a page counts its own view
                                 sites.count_view(row["id"])
-                            res = RedirectResponse(sites.short_target(row), status_code=302, headers=pages.PAGE_HEADERS)
+                            res = RedirectResponse(
+                                sites.short_target(row, scope.get("query_string", b"").decode("latin-1")),
+                                status_code=302,
+                                headers=pages.PAGE_HEADERS,
+                            )
                             return await res(scope, receive, send)
                     raw = scope.get("raw_path") or scope["path"].encode()
                     target = settings.app_base_url("sites") + raw.decode("latin-1")
