@@ -3,8 +3,9 @@ redirects (never serves) to its own address; 100 per account, freed with ''."""
 
 import pytest
 
-from backend import db, sites
+from backend import db, lists, sites
 from backend.common import ValidationError
+from backend.tests.conftest import turn_on
 from backend.tests.plans.test_sites_lifecycle import grant
 from backend.tests.test_sites_lifecycle import account as account
 
@@ -71,3 +72,21 @@ def test_four_crowded_moves_to_five(confirmed, monkeypatch):
     picks = iter("aaaa" * 20 + "bbbbb")
     monkeypatch.setattr(sites.secrets, "choice", lambda alphabet: next(picks))
     assert sites.update(confirmed, page["id"], short_name=sites.GENERATE)["short_name"] == "bbbbb"
+
+
+def test_the_browser_and_the_agent_link_pass_it_through(client):
+    client.post("/api/lists", json={})
+    lid = client.get("/api/app/session").json()["list_id"]
+    client.headers["X-List"] = str(lid)
+    grant(lid, "max")
+    turn_on(lid, "sites")
+    page = sites.publish(lid, "Hello")
+    put = client.put(f"/api/app/sites/{page['id']}", json={"short_name": "menu"})
+    assert put.status_code == 200 and put.json()["short_address"].endswith("/menu")
+    link = f"/link/{lists.get_list(lid)['agent_token']}"
+    answer = client.post(f"{link}?cmd=EDIT_SITE&id={page['id']}", json={"short_name": "*"})
+    assert answer.status_code == 200, answer.text
+    made = answer.json()["site"]
+    assert len(made["short_name"]) == 4 and made["short_name"] != "menu"
+    freed = client.post(f"{link}?cmd=EDIT_SITE&id={page['id']}", json={"short_name": ""}).json()["site"]
+    assert freed["short_name"] is None
