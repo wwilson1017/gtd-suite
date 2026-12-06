@@ -26,7 +26,14 @@ export function createLink(link: { url: string; name?: string; short_name?: stri
 
 export function updateSite(
   id: number,
-  fields: { status?: Site['status']; title?: string; password?: string; data?: Site['data'] } & Filing,
+  fields: {
+    status?: Site['status'];
+    title?: string;
+    password?: string;
+    data?: Site['data'];
+    /** A Super Short URL: a name, '*' for a made-up one, '' frees it. */
+    short_name?: string;
+  } & Filing,
 ): Promise<Site> {
   return send('PUT', `/sites/${id}`, fields);
 }

@@ -559,9 +559,9 @@ def root_file(name: str, request: Request):
     if _site_host(request):
         short = sites.lookup_short(name)
         if short is not None:
-            if request.method == "GET":
+            if request.method == "GET" and short["kind"] == "link":  # a page counts its own view
                 sites.count_view(short["id"])
-            return RedirectResponse(short["target"], status_code=302, headers=PAGE_HEADERS)
+            return RedirectResponse(sites.short_target(short), status_code=302, headers=PAGE_HEADERS)
     page = extension.page(name) if settings.open_signup() else None  # the extension's own pages
     if page is not None:
         return HTMLResponse(page)

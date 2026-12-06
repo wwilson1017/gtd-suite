@@ -82,8 +82,9 @@ mcp_server.INSTRUCTIONS["sites"] = (
     "Give each page a note saying who it is for (the user's own, never shown on the page) and, "
     "when the user has many, a folder; site_edit changes a title, note or folder later, and "
     "site_list finds pages by folder or by words. "
-    "link_create makes a short address that redirects to any web address. A page on its own "
-    "address also has a short_address that redirects to it: give that when the user wants it shorter. site_unpublish takes "
+    "link_create makes a short address that redirects to any web address. A page's answer "
+    "has short_address when it has a shorter one; for one easy to type (a Super Short URL such as "
+    "ss.page/k7mx), site_edit with short_name '*' or a name the user picks. site_unpublish takes "
     "a page or link down and site_republish brings it back; only the user can delete one. "
     "Pages are unlisted, not secret: anyone with the address can open them, so never put "
     "passwords or keys in one. A page can also save JSON to its returned data_url (turn on "
@@ -95,6 +96,11 @@ mcp_server.INSTRUCTIONS["sites"] = (
 # ── MCP tools ─────────────────────────────────────────────────────────────────
 
 _ID = "The page's or link's id"
+_SHORT_NAME = (
+    "A Super Short URL (ss.page/<name>): 4–30 lowercase letters, digits or hyphens; '*' for a "
+    "made-up 4-character one; '' frees it. Up to 100 per account. Anyone could guess one, so only "
+    "for pages meant to be found easily"
+)
 
 
 def _page_result(content, result: dict) -> dict:
@@ -273,10 +279,15 @@ def site_edit(
     note: _arg(str | None, "A new private note ('' clears it)") = None,
     folder: _arg(str | None, "The folder to move it to ('' for none)") = None,
     data: _arg(str | None, _DATA_MODE) = None,
+    short_name: _arg(str | None, _SHORT_NAME) = None,
 ) -> dict:
-    """Change a title, private note, folder or page data mode; its content and
-    address stay. Only what is given changes."""
-    return {"site": sites.update(_list_id.get(), id, title=title, note=note, folder=folder, data=data)}
+    """Change a title, private note, folder, page data mode or Super Short URL; its
+    content and address stay. Only what is given changes."""
+    return {
+        "site": sites.update(
+            _list_id.get(), id, title=title, note=note, folder=folder, data=data, short_name=short_name
+        )
+    }
 
 
 @_tool("Take a page or link down", read_only=False, app="sites")
@@ -393,7 +404,7 @@ def site_fill(
 
 _PAGE_FIELDS = ("content", "format", "title", "name", "note", "folder", "data")
 _LINK_FIELDS = ("url", "name", "short_name", "title", "note", "folder")
-_EDIT_FIELDS = ("title", "note", "folder", "data")
+_EDIT_FIELDS = ("title", "note", "folder", "data", "short_name")
 _SITE_ID = {"id": Arg("integer", "the page's or link's id", required=True)}
 _PAGE = {
     "id": 3,
@@ -493,6 +504,7 @@ def _edit(ctx, args, body):
             note=body.get("note"),
             folder=body.get("folder"),
             data=body.get("data"),
+            short_name=body.get("short_name"),
         )
     }
 
@@ -715,7 +727,7 @@ COMMANDS = {
         True,
         _edit,
         args=_SITE_ID,
-        body="title, note ('' clears it), folder ('' for none), data: " + _DATA_MODE,
+        body="title, note ('' clears it), folder ('' for none), short_name: " + _SHORT_NAME + ", data: " + _DATA_MODE,
         example={
             "request": "POST LINK?cmd=EDIT_SITE&id=3",
             "body": {"folder": "Board", "note": "For the October board meeting"},

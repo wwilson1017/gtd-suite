@@ -118,6 +118,22 @@ function Row({ site, onChanged, onError }: { site: Site; onChanged: () => void; 
       return;
     void run(() => deleteSite(site.id), 'Could not delete it — try again.');
   };
+  const superShort = () => {
+    if (site.short_name) {
+      if (window.confirm(`Free ss.page/${site.short_name}? It stops working, and anyone may take it.`))
+        void run(() => updateSite(site.id, { short_name: '' }), 'Could not free it — try again.');
+      return;
+    }
+    const name = window.prompt(
+      'A Super Short URL anyone could guess, so only for pages meant to be found.\n\n' +
+        'Type a name (4–30 lowercase letters, digits or hyphens), or leave it empty for a made-up one.',
+    );
+    if (name === null) return;
+    void run(
+      () => updateSite(site.id, { short_name: name.trim().toLowerCase() || '*' }),
+      'Could not get a Super Short URL.',
+    );
+  };
   // A masked field, not window.prompt: the password never shows on screen.
   const [locking, setLocking] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -225,6 +241,9 @@ function Row({ site, onChanged, onError }: { site: Site; onChanged: () => void; 
             Remove password
           </button>
         )}
+        <button type="button" disabled={busy} className={smallBtn} onClick={superShort}>
+          {site.short_name ? 'Free the Super Short URL' : 'Super Short URL'}
+        </button>
         {!editing && (
           <button type="button" disabled={busy} className={smallBtn} onClick={startEditing}>
             Note &amp; folder

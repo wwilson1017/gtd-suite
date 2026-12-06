@@ -88,15 +88,19 @@ def host_url(row) -> str:
     return f"https://{row['host']}.{settings.sites_content_domain()}/"
 
 
+def _short_base() -> str:
+    return settings.sites_short_url() or settings.app_base_url("sites") or settings.app_url("todo")
+
+
 def _path_address(row) -> str:
     path = f"{row['name']}-{row['code']}" if row["name"] else row["code"]
-    return f"{settings.sites_short_url() or settings.app_base_url('sites') or settings.app_url('todo')}/{path}"
+    return f"{_short_base()}/{path}"
 
 
 def address(row) -> str:
     """The canonical address: a content host, short name, or the original coded path."""
     if row["kind"] == "link" and row["short_name"]:
-        return f"{settings.sites_short_url() or settings.app_base_url('sites') or settings.app_url('todo')}/{row['short_name']}"
+        return f"{_short_base()}/{row['short_name']}"
     return host_url(row) if hosted(row) else _path_address(row)
 
 
@@ -123,7 +127,9 @@ def _view(row, views: bool, content: bool = False) -> dict:
         del out["target"]
         out["data_url"] = _path_address(row) + "/data"
         out["finish_url"] = _path_address(row) + "/finish"
-        if out["address"] != _path_address(row):  # on its own host: the coded path redirects there
+        if row["short_name"]:  # its Super Short URL, which redirects to the address
+            out["short_address"] = f"{_short_base()}/{row['short_name']}"
+        elif out["address"] != _path_address(row):  # on its own host: the coded path redirects there
             out["short_address"] = _path_address(row)
         if content:
             out["content"] = row["body"]
@@ -279,7 +285,9 @@ def _target(url) -> str:
     if not served and host == _host(urlsplit(settings.app_url("todo")).hostname):
         # As the server will read it: decoded once, dot segments resolved.
         segment = posixpath.normpath(unquote(parts.path)).strip("/")
-        if ADDRESS_RE.fullmatch(segment) or (_SHORT_RE.fullmatch(segment) and segment not in _RESERVED_SHORT):
+        if ADDRESS_RE.fullmatch(segment) or (
+            _SHORT_RE.fullmatch(segment.lower()) and segment.lower() not in _RESERVED_SHORT
+        ):
             raise ValidationError("A short link cannot point at another short address")
     _utf8(url, "url")
     return url
@@ -438,10 +446,12 @@ def update(
     folder=None,
     data=None,
     kind: str | None = None,
+    short_name=None,
 ) -> dict:
     """The one way a page or link changes, all or nothing: a field left as None
     stays as it is. A link has no content or format, and content is never empty.
-    ``password`` locks a page ('' unlocks it): the level gate applies to locking, unlocking always."""
+    ``password`` locks a page ('' unlocks it): the level gate applies to locking, unlocking always.
+    ``short_name`` claims a Super Short URL: a name, ``GENERATE`` for a made-up one, '' frees it."""
     hashed = None
     if password:
         # The cheap checks first, so nobody spends hashing work on a page they may not
@@ -463,6 +473,7 @@ def update(
             folder=folder,
             data=data,
             kind=kind,
+            short_name=short_name,
         )
 
 
@@ -481,10 +492,17 @@ def _update_in(
     folder=None,
     data=None,
     kind: str | None = None,
+    short_name=None,
 ) -> dict:
     """update's change, inside the caller's transaction; ``hashed`` is the new password's hash."""
     row = _row(conn, list_id, site_id, kind)
     fields: dict = {}
+    if short_name == "":
+        fields["short_name"] = fields["short_grace_until"] = None
+    elif short_name == GENERATE:
+        fields["short_name"] = _short_name_in(conn, list_id, _generate_short_in(conn), row["id"])
+    elif short_name is not None and short_name != row["short_name"]:
+        fields["short_name"] = _short_name_in(conn, list_id, short_name, row["id"])
     if data is not None:
         # Judged against the lock as this call leaves it ('' unlocks; a new password is
         # caught by the composed check below), so unlock-and-turn-on is one update.
@@ -537,7 +555,12 @@ def _update_in(
             if not own[0]:
                 raise ValidationError(_needs_own_host())
     if fields:
-        if set(fields) - {"note", "folder"}:  # filing and noting are not a change of the page
+        if set(fields) - {
+            "note",
+            "folder",
+            "short_name",
+            "short_grace_until",
+        }:  # filing and noting are not a change of the page
             fields["updated_at"] = common.now_iso()
         conn.execute(
             f"UPDATE sites SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?", (*fields.values(), row["id"])
@@ -682,7 +705,26 @@ _RESERVED_SHORT = {
 }
 
 
-def _short_name_in(conn, list_id: int, name) -> str | None:
+GENERATE = "*"  # short_name's request for a made-up Super Short URL
+# Typed from a phone or read aloud: lowercase, and no 0/o or 1/l/i to mix up (31 characters).
+_EASY = "abcdefghjkmnpqrstuvwxyz23456789"
+
+
+def _generate_short_in(conn) -> str:
+    """A free name of 4 easy characters (923,521 of them); once 20 random tries in a row
+    are taken, 4 is getting crowded and it moves to 5, then 6."""
+    for length in (4, 5, 6):
+        for _ in range(20):
+            name = "".join(secrets.choice(_EASY) for _ in range(length))
+            if (
+                name not in _RESERVED_SHORT
+                and not conn.execute("SELECT 1 FROM sites WHERE short_name = ?", (name,)).fetchone()
+            ):
+                return name
+    raise ValidationError("No short name came free. Try again, or pick your own.")
+
+
+def _short_name_in(conn, list_id: int, name, site_id: int = 0) -> str | None:
     if name is None:
         return None
     if (
@@ -700,7 +742,7 @@ def _short_name_in(conn, list_id: int, name) -> str | None:
     if not plans.features(hosted, plan):
         raise ValidationError(plans.short_name_refusal())
     held = conn.execute(
-        "SELECT COUNT(*) FROM sites WHERE list_id = ? AND short_name IS NOT NULL", (list_id,)
+        "SELECT COUNT(*) FROM sites WHERE list_id = ? AND short_name IS NOT NULL AND id != ?", (list_id, site_id)
     ).fetchone()[0]
     if held >= cap:
         raise ValidationError(f"This account holds {cap} short names, the limit")
@@ -736,13 +778,15 @@ def short_name_grace() -> None:
 
 
 def lookup_short(name: str):
-    if not _SHORT_RE.fullmatch(name) or ADDRESS_RE.fullmatch(name):
+    """The page or link a Super Short URL names (typed in any case), or None."""
+    if ADDRESS_RE.fullmatch(name):
+        return None
+    name = name.lower()
+    if not _SHORT_RE.fullmatch(name):
         return None
     conn = db.get_db()
     servable, params = _servable_sql()
-    row = conn.execute(
-        f"SELECT * FROM sites WHERE short_name = ? AND kind = 'link' AND {servable}", (name, *params)
-    ).fetchone()
+    row = conn.execute(f"SELECT * FROM sites WHERE short_name = ? AND {servable}", (name, *params)).fetchone()
     if row is None:
         return None
     account = conn.execute(f"SELECT {plan_caps.PLAN_COLUMNS} FROM lists WHERE id = ?", (row["list_id"],)).fetchone()
@@ -753,6 +797,12 @@ def lookup_short(name: str):
     if plans.features(settings.open_signup(), plans.of(account)) or not grace or grace > common.now_iso():
         return row
     return None
+
+
+def short_target(row) -> str:
+    """Where a short name sends a visitor: a link's target, or a page's own address,
+    which serves it (sandboxed, behind its password); a short name never serves content."""
+    return row["target"] if row["kind"] == "link" else address(row) if hosted(row) else _path_address(row)
 
 
 # ── Page data ─────────────────────────────────────────────────────────────────

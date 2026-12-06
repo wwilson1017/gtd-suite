@@ -255,9 +255,9 @@ class _ShortHost:
                     if len(parts) == 2 and not sites.ADDRESS_RE.fullmatch(parts[1]):
                         row = await asyncio.to_thread(sites.lookup_short, parts[1])
                         if row is not None:
-                            if method == "GET":
+                            if method == "GET" and row["kind"] == "link":  # a page counts its own view
                                 sites.count_view(row["id"])
-                            res = RedirectResponse(row["target"], status_code=302, headers=pages.PAGE_HEADERS)
+                            res = RedirectResponse(sites.short_target(row), status_code=302, headers=pages.PAGE_HEADERS)
                             return await res(scope, receive, send)
                     raw = scope.get("raw_path") or scope["path"].encode()
                     target = settings.app_base_url("sites") + raw.decode("latin-1")
