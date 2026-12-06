@@ -438,6 +438,7 @@ class SiteUpdate(BaseModel):
     title: str | None = Field(default=None, max_length=MAX_SHORT_CHARS)
     status: str | None = None
     password: str | None = Field(default=None, max_length=200)  # '' unlocks (sites.update)
+    short_name: str | None = Field(default=None, max_length=30)  # '*' makes one, '' frees it
     note: str | None = Field(default=None, max_length=500)
     folder: str | None = Field(default=None, max_length=60)
 
