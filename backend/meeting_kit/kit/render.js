@@ -11,7 +11,7 @@
 window.deckRender = record => {
   const stage = document.getElementById('stage');
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-  const ytId = v => (String(v || '').match(/(?:youtu\.be\/|[?&]v=|\/embed\/|\/shorts\/|^)([\w-]{11})(?:[?&#/]|$)/) || [])[1];
+  const ytId = v => (String(v || '').match(/(?:youtu\.be\/|[?&]v=|\/embed\/|\/shorts\/|\/live\/|^)([\w-]{11})(?:[?&#/]|$)/) || [])[1];
   const ttId = v => (String(v || '').match(/tiktok\.com\/(?:@[\w.-]+\/video|embed(?:\/v2)?)\/(\d{6,25})/) || [])[1];
   const https = u => { try { return new URL(u).protocol === 'https:' ? u : ''; } catch { return ''; } };
   const pic = u => /^data:image\/(webp|png|jpeg);base64,[\w+/=]+$/.test(u || '') ? u : https(u);

@@ -4,8 +4,9 @@ A page is HTML or Markdown an agent (or the person) published; a short link
 redirects to any web address. Each lives at <SITES_BASE_URL>/<code>, or
 <SITES_BASE_URL>/<name>-<code> with an optional name of up to 20 characters. The
 code is 10 random letters and digits and the name is fixed when the page is
-made, so an address never changes: publishing again with the page's id replaces
-its content in place.
+made: publishing again with the page's id replaces its content at the same
+address. Only new_address_in gives a page another one (a meeting's Store, when a
+host is revoked), so a restore keeps a page's live code, as it does its host.
 
 Every lookup and write is scoped by the list and by kind, so another list's id,
 or a link's id given to a page operation, is the same "not found" as a missing
@@ -63,6 +64,10 @@ def _host_label(name: str) -> str:
 
 def _host_code() -> str:
     return "".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(12))
+
+
+def _new_code() -> str:
+    return "".join(secrets.choice(lists._TOKEN_ALPHABET) for _ in range(CODE_LENGTH))
 
 
 def _new_host(name: str) -> str:
@@ -305,7 +310,7 @@ def _insert(conn, list_id: int, **fields) -> int:
         if row and not row["email_verified_at"] and plans.of(row) is None:
             fields["expires_at"] = common.to_iso(common.utcnow() + timedelta(days=7))
     for attempt in range(5):
-        code = "".join(secrets.choice(lists._TOKEN_ALPHABET) for _ in range(CODE_LENGTH))
+        code = _new_code()
         fields["host"] = _new_host(fields["name"]) if fields["kind"] == "page" else None
         try:
             return conn.execute(
@@ -319,6 +324,13 @@ def _insert(conn, list_id: int, **fields) -> int:
             if not any(column in str(e) for column in ("sites.code", "sites.host")) or attempt == 4:
                 raise
     raise AssertionError("unreachable")
+
+
+def new_address_in(conn, list_id: int, site_id) -> None:
+    """Give a page a new code and host, inside the caller's transaction: the old address stops
+    answering everywhere, and its records and settings stay."""
+    row = _row(conn, list_id, site_id, "page")
+    conn.execute("UPDATE sites SET code = ?, host = ? WHERE id = ?", (_new_code(), _new_host(row["name"]), row["id"]))
 
 
 def _row(conn, list_id: int, site_id, kind: str | None = None):
@@ -932,15 +944,15 @@ def page_data(path: str, pairs) -> dict:
                 raise ValidationError("Use at most 5 field filters, valid keys and values up to 200 characters")
             filters.append((key, value))
     # The page's live state is re-checked in the same statement, so a page unpublished, locked,
-    # switched off or to collect, or a list put away, after the lookup above shows nothing more.
+    # switched off, moved or to collect, or a list put away, after the lookup above shows nothing more.
     servable, live_params = _servable_sql("s.")
     sql = (
         "SELECT * FROM site_data WHERE site_id = ? AND EXISTS (SELECT 1 FROM sites s WHERE "
-        "s.id = site_data.site_id AND s.data != '' AND s.password_hash = '' "
+        "s.id = site_data.site_id AND s.code = ? AND s.data != '' AND s.password_hash = '' "
         "AND (site_data.by = 'owner' OR s.data = 'shared') "
         f"AND {servable})"
     )
-    params = [row["id"], *live_params]
+    params = [row["id"], row["code"], *live_params]
     if row["data"] in ("collect", "owner"):
         by = "owner"
     if by is not None:
@@ -1018,6 +1030,10 @@ class FillConflict(ValidationError):
     """The pages' state refuses the fill: an unlinked builder, or an output taken down (409)."""
 
 
+class FillExists(FillConflict):
+    """The date already has a page, and the caller asked for a new one only (409)."""
+
+
 class FillTooSoon(ValidationError):
     """The template was filled less than a minute ago (429)."""
 
@@ -1027,11 +1043,16 @@ def link_template(list_id: int, builder_id, template_id) -> dict:
     if template_id is not None and type(template_id) is not int:
         raise ValidationError("template must be a page id, or null to unlink")
     with db.transaction() as conn:
-        _row(conn, list_id, builder_id, "page")
-        if template_id is not None:
-            _row(conn, list_id, template_id, "page")
-        conn.execute("UPDATE sites SET fills = ? WHERE id = ?", (template_id, builder_id))
+        link_template_in(conn, list_id, builder_id, template_id)
         return _view(_row(conn, list_id, builder_id), _shows_views(conn, list_id))
+
+
+def link_template_in(conn, list_id: int, builder_id, template_id) -> None:
+    """link_template's change, inside the caller's transaction."""
+    _row(conn, list_id, builder_id, "page")
+    if template_id is not None:
+        _row(conn, list_id, template_id, "page")
+    conn.execute("UPDATE sites SET fills = ? WHERE id = ?", (template_id, builder_id))
 
 
 def owner_key(list_id: int, site_id, action) -> dict:
@@ -1039,16 +1060,22 @@ def owner_key(list_id: int, site_id, action) -> dict:
     if action not in ("get", "rotate", "off"):
         raise ValidationError("action must be 'get', 'rotate' or 'off'")
     with db.transaction() as conn:
-        key = _row(conn, list_id, site_id, "page")["owner_key"]
-        if action != "get":
-            key = secrets.token_urlsafe(32) if action == "rotate" else None
-            conn.execute("UPDATE sites SET owner_key = ? WHERE id = ?", (key, site_id))
-    return {"owner_key": key}
+        return {"owner_key": owner_key_in(conn, list_id, site_id, action)}
 
 
-def _fill_in(conn, list_id: int, template_id, record: dict, source: str, source_client) -> dict:
+def owner_key_in(conn, list_id: int, site_id, action) -> str | None:
+    """owner_key's change, inside the caller's transaction."""
+    key = _row(conn, list_id, site_id, "page")["owner_key"]
+    if action != "get":
+        key = secrets.token_urlsafe(32) if action == "rotate" else None
+        conn.execute("UPDATE sites SET owner_key = ? WHERE id = ?", (key, site_id))
+    return key
+
+
+def _fill_in(conn, list_id: int, template_id, record: dict, source: str, source_client, new: bool = False) -> dict:
     """Publish ``record`` into the template as its date's output page (the same page again
-    for the same date), inside the caller's transaction: any refusal rolls all of it back."""
+    for the same date, unless `new`: then FillExists), inside the caller's transaction: any
+    refusal rolls all of it back."""
     template = _row(conn, list_id, template_id, "page")
     servable, params = _servable_sql()
     if (
@@ -1064,6 +1091,11 @@ def _fill_in(conn, list_id: int, template_id, record: dict, source: str, source_
         date.fromisoformat(out_date if isinstance(out_date, str) and len(out_date) == 10 else "")
     except ValueError:
         raise ValidationError("record.date must be a YYYY-MM-DD date. Nothing was stored.") from None
+    mapped = conn.execute(
+        "SELECT site_id FROM template_outputs WHERE template_id = ? AND out_date = ?", (template["id"], out_date)
+    ).fetchone()
+    if mapped and new:
+        raise FillExists(f"{out_date} already has a deck, and publishing again would replace it. Nothing was stored.")
     now = common.utcnow()
     if template["last_fill_at"] and template["last_fill_at"] > common.to_iso(now - timedelta(seconds=FILL_SECONDS)):
         raise FillTooSoon("This template was published less than a minute ago. Wait a minute and try again.")
@@ -1072,9 +1104,6 @@ def _fill_in(conn, list_id: int, template_id, record: dict, source: str, source_
     embedded = json.dumps(record).replace("<", "\\u003c")
     output = template["body"].replace(RECORD_SLOT, RECORD_SLOT.replace("><", f">{embedded}<"), 1)
     title = record.get("title") if isinstance(record.get("title"), str) else None
-    mapped = conn.execute(
-        "SELECT site_id FROM template_outputs WHERE template_id = ? AND out_date = ?", (template["id"], out_date)
-    ).fetchone()
     if mapped:
         if _row(conn, list_id, mapped[0], "page")["status"] != "published":
             raise FillConflict("The owner took this meeting down. Nothing was stored.")
@@ -1090,24 +1119,27 @@ def _fill_in(conn, list_id: int, template_id, record: dict, source: str, source_
     return page
 
 
-def fill_template(list_id: int, template_id, record, *, source_client: str | None = None) -> dict:
-    """The chat path: fill the template with ``record``, storing no record."""
+def fill_template(list_id: int, template_id, record, *, source_client: str | None = None, new=False) -> dict:
+    """The chat path: fill the template with ``record``, storing no record. ``new``
+    refuses a date that already has a page."""
+    if type(new) is not bool:
+        raise ValidationError("new must be true or false")
     record = _record_body(record)[0]
     with db.transaction() as conn:
-        page = _fill_in(conn, list_id, template_id, record, "agent", source_client)
+        page = _fill_in(conn, list_id, template_id, record, "agent", source_client, new)
     return {"url": page["address"], "site_id": page["id"]}
 
 
-def finish(path: str, data) -> dict:
+def finish(path: str, data, new: bool = False) -> dict:
     """A builder's Finish: its record stored (visitor) and published through its template,
-    in one transaction."""
+    in one transaction. ``new`` (?new=1) refuses a date that already has a page."""
     record, body, size, fields = _record(data)
     with db.transaction() as conn:
         builder = _data_page(path, conn=conn)
         if not builder["fills"]:
             raise FillConflict("This page isn't linked to a meeting template. Nothing was stored.")
         saved = _add_record_in(conn, builder, "visitor", body, size, fields)
-        page = _fill_in(conn, builder["list_id"], builder["fills"], record, "builder", None)
+        page = _fill_in(conn, builder["list_id"], builder["fills"], record, "builder", None, new)
     return {"ok": True, "record_id": saved["id"], "url": page["address"]}
 
 
