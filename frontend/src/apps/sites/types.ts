@@ -10,6 +10,8 @@ export interface Site {
   title: string;
   /** The full address: the page, or where the link starts. */
   address: string;
+  /** A page on its own address: the short address that redirects to it. */
+  short_address?: string;
   status: 'published' | 'unpublished';
   suspended_at?: string;
   expires_at?: string | null;
