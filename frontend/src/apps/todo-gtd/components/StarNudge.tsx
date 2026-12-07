@@ -41,6 +41,10 @@ export function StarNudge() {
         target="_blank"
         rel="noopener noreferrer"
         onClick={() => done(true)}
+        // A middle-click opens the repo in a new tab without a click event.
+        onAuxClick={(e) => {
+          if (e.button === 1) done(true);
+        }}
         className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-line bg-sand px-3 py-1.5 font-heading text-[13px] font-bold text-charcoal hover:border-brand hover:text-brand-ink"
       >
         <StarIcon />

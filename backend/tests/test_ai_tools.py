@@ -111,8 +111,10 @@ def test_the_browser_reads_the_tools_with_its_session_and_again_on_request(clien
     tools = mine["client"].get("/api/app/session").json()["ai_tools"]
     assert [t["name"] for t in tools] == ["Claude"] and tools[0]["days_ago"] == 0
     again = mine["client"].get("/api/app/ai-tools")
-    assert again.json() == {"ai_tools": tools} and again.headers["cache-control"] == "no-store"
-    assert theirs["client"].get("/api/app/ai-tools").json() == {"ai_tools": []}
+    assert again.json() == {"ai_tools": tools, "star_nudge": True} and again.headers["cache-control"] == "no-store"
+    assert theirs["client"].get("/api/app/ai-tools").json() == {"ai_tools": [], "star_nudge": True}
+    mine["client"].post("/api/app/star-nudge/done")  # closed in another tab: this one hears on its next ask
+    assert mine["client"].get("/api/app/ai-tools").json() == {"ai_tools": tools, "star_nudge": False}
     client.cookies.clear()
     assert client.get("/api/app/ai-tools", headers={"X-List": str(mine["list_id"])}).status_code == 401
 

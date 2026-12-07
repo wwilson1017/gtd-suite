@@ -157,7 +157,7 @@ describe('Connect your AI', () => {
   it('follows the first call without a reload, when the window comes back into focus', async () => {
     await show();
     expect(api.getAiTools).not.toHaveBeenCalled();
-    api.getAiTools.mockResolvedValue([tool('Claude', 0)]);
+    api.getAiTools.mockResolvedValue({ ai_tools: [tool('Claude', 0)], star_nudge: false });
     await act(async () => {
       window.dispatchEvent(new Event('focus'));
     });
@@ -194,6 +194,27 @@ describe('Connect your AI', () => {
       expect(star()).toBeNull();
       expect(host.textContent).toContain('Thank you');
       expect(api.starNudgeDone).toHaveBeenCalledTimes(2);
+    });
+
+    it('closes on a middle-click too, which opens the repo in a new tab', async () => {
+      await show({ ai_tools: [tool('Claude', 0)], star_nudge: true });
+      await act(async () =>
+        star()!
+          .querySelector('a')!
+          .dispatchEvent(new MouseEvent('auxclick', { bubbles: true, button: 1 })),
+      );
+      expect(star()).toBeNull();
+      expect(api.starNudgeDone).toHaveBeenCalledTimes(1);
+    });
+
+    it('goes when another tab closed it, on the next focus', async () => {
+      await show({ ai_tools: [tool('Claude', 0)], star_nudge: true });
+      expect(star()).not.toBeNull();
+      api.getAiTools.mockResolvedValue({ ai_tools: [tool('Claude', 0)], star_nudge: false });
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      expect(star()).toBeNull();
     });
   });
 });
