@@ -15,6 +15,7 @@ import { AccountNumber, EmailSection, SignInElsewhere, ThisDevice } from '../Con
 import { ConnectAI } from '../components/ConnectAI';
 import { InstallGuide } from '../components/InstallGuide';
 import { OtherApps } from '../components/OtherApps';
+import { OpenSourceNote } from '../components/StarNudge';
 import { useSession } from '../session';
 import { hasOtherApps, useConfig } from '../useConfig';
 import { SecuritySection } from './SecuritySection';
@@ -133,43 +134,44 @@ export function SettingsPage({ group }: { group?: Group }) {
       {menuOnly && <SetupBox welcome={welcome} />}
       <div className="md:grid md:grid-cols-[18rem_minmax(0,1fr)] md:items-start md:gap-8">
         {(!phone || menuOnly) && (
-          <nav
-            aria-label="Settings"
-            className={
-              phone
-                ? 'rounded-2xl border border-line-faint bg-cream p-2'
-                : 'sticky top-4 flex flex-col gap-0.5 rounded-2xl'
-            }
-          >
-            {groups.map((g) => (
-              <Fragment key={g.title}>
-                <p className="mx-2.5 mb-1 mt-4 text-[11px] font-bold uppercase tracking-wider text-muted first:mt-1">
-                  {g.title}
-                </p>
-                {g.sections.map((s) => {
-                  const current = !phone && s.key === open.key;
-                  return (
-                    <Link
-                      key={s.key}
-                      to={`${SETTINGS}/${s.key}`}
-                      aria-current={current ? 'page' : undefined}
-                      className={`flex w-full items-center gap-2.5 whitespace-nowrap rounded-lg px-2.5 text-sm text-charcoal ${
-                        phone ? 'py-3' : 'py-2'
-                      } ${current ? 'bg-cream font-bold shadow-sm ring-1 ring-line-faint' : 'hover:bg-charcoal/5'}`}
-                    >
-                      <span aria-hidden="true" className="w-5 flex-none text-center text-brand-ink">
-                        {s.icon}
-                      </span>
-                      <span className="min-w-0 truncate">{s.title}</span>
-                      <span className="ml-auto flex items-center text-muted">
-                        {badge(s.key) ?? (phone && <span aria-hidden="true">›</span>)}
-                      </span>
-                    </Link>
-                  );
-                })}
-              </Fragment>
-            ))}
-          </nav>
+          <div className={phone ? undefined : 'sticky top-4'}>
+            <nav
+              aria-label="Settings"
+              className={
+                phone ? 'rounded-2xl border border-line-faint bg-cream p-2' : 'flex flex-col gap-0.5 rounded-2xl'
+              }
+            >
+              {groups.map((g) => (
+                <Fragment key={g.title}>
+                  <p className="mx-2.5 mb-1 mt-4 text-[11px] font-bold uppercase tracking-wider text-muted first:mt-1">
+                    {g.title}
+                  </p>
+                  {g.sections.map((s) => {
+                    const current = !phone && s.key === open.key;
+                    return (
+                      <Link
+                        key={s.key}
+                        to={`${SETTINGS}/${s.key}`}
+                        aria-current={current ? 'page' : undefined}
+                        className={`flex w-full items-center gap-2.5 whitespace-nowrap rounded-lg px-2.5 text-sm text-charcoal ${
+                          phone ? 'py-3' : 'py-2'
+                        } ${current ? 'bg-cream font-bold shadow-sm ring-1 ring-line-faint' : 'hover:bg-charcoal/5'}`}
+                      >
+                        <span aria-hidden="true" className="w-5 flex-none text-center text-brand-ink">
+                          {s.icon}
+                        </span>
+                        <span className="min-w-0 truncate">{s.title}</span>
+                        <span className="ml-auto flex items-center text-muted">
+                          {badge(s.key) ?? (phone && <span aria-hidden="true">›</span>)}
+                        </span>
+                      </Link>
+                    );
+                  })}
+                </Fragment>
+              ))}
+            </nav>
+            <OpenSourceNote />
+          </div>
         )}
         {!menuOnly && (
           <section aria-labelledby="settings-section" className="min-w-0">

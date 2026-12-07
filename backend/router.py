@@ -451,11 +451,25 @@ def get_reads(before: int | None = None, owner: int = Depends(active_owner)):
     return {"reads": readlog.recent(owner, before)}
 
 
+@links_router.post("/star-nudge/done")
+def star_nudge_done(owner: int = Depends(active_owner)):
+    """The person starred the repo or closed the GitHub star line (lists.star_nudge_done)."""
+    lists.star_nudge_done(owner)
+    return {"star_nudge": False}
+
+
 @links_router.get("/ai-tools")
 def get_ai_tools(owner: int = Depends(active_owner)):
     """Which AI tools have called the account, read again by a page that is waiting for
-    one to (the session answer carries the same list at page load)."""
-    return {"ai_tools": lists.ai_tools(owner)}
+    one to (the session answer carries the same list at page load), with the star line's
+    state, so a tab left open drops the line once another closed it."""
+    return {"ai_tools": lists.ai_tools(owner), "star_nudge": _star_nudge(cast(dict, lists.get_list(owner)))}
+
+
+def _star_nudge(row: dict) -> bool:
+    """The GitHub star line under Connect your AI's first green status: hosted only (a
+    self-hoster already found the repo), until the person stars or closes it."""
+    return settings.open_signup() and row["star_nudge_at"] is None
 
 
 @links_router.get("/capture-link")
@@ -706,6 +720,7 @@ def get_session(request: Request, response: Response):
         "brains": [{k: b[k] for k in ("id", "name", "folder", "status")} for b in brain.brains(owner)],
         "apps": row["apps"],  # the apps turned on (lists.apps_on)
         "ai_tools": lists.ai_tools(owner),  # which AI tools have called: Settings › Connect your AI, the setup steps
+        "star_nudge": _star_nudge(row),
         "plan": plan_routes.session_plan(row),
     }
 

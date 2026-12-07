@@ -71,6 +71,9 @@ _LISTS_DDL = (
     enhanced_security INTEGER NOT NULL DEFAULT 0,
     agent_used_at     TEXT,
     ai_alert_at       TEXT,
+    -- The GitHub star line under Connect your AI's first green status: stamped when the
+    -- person stars or closes it (lists.star_nudge_done), and never shown again.
+    star_nudge_at     TEXT,
 """
     + caps.LISTS_DDL
 )
@@ -853,6 +856,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     41. `template_outputs` (sites.fill_template): a new table, empty; one output page per
         template and date.
     42. `board_links` (board_links.py): a new table, empty; one revocable public link per board.
+    43. `lists.star_nudge_at`: a plain added column, empty on every existing account.
     """
     from backend import brain, lists, sites  # here, not at the top: lists imports this module
 
@@ -1124,6 +1128,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
                 "list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE, "
                 "token TEXT NOT NULL UNIQUE, created TEXT NOT NULL)"
             )
+            # Step 43: the GitHub star line's stamp (lists.star_nudge_done).
+            if "star_nudge_at" not in {r["name"] for r in conn.execute("PRAGMA table_info(lists)")}:
+                conn.execute("ALTER TABLE lists ADD COLUMN star_nudge_at TEXT")
             # After the rebuild: SQLite refuses to drop a table a trigger names.
             for trigger in _rev_triggers():
                 conn.execute(trigger)

@@ -239,12 +239,18 @@ export function regenerateAgentLink(): Promise<AgentLink> {
   return todoFetch<AgentLink>('/agent-link/rotate', { method: 'POST' });
 }
 
-/** Which AI tools have called the agent link: the session's `ai_tools`, read again. */
-export function getAiTools(): Promise<AiTool[]> {
-  return todoFetch<{ ai_tools: AiTool[] }>('/ai-tools').then((r) => r.ai_tools);
+/** Which AI tools have called the agent link, and whether the star line still shows: the
+ *  session's `ai_tools` and `star_nudge`, read again. */
+export function getAiTools(): Promise<{ ai_tools: AiTool[]; star_nudge: boolean }> {
+  return todoFetch<{ ai_tools: AiTool[]; star_nudge: boolean }>('/ai-tools');
 }
 
 /** '' clears the name. It is read back with the filters payload. */
+/** The person starred the repo or closed the GitHub star line: it never shows again. */
+export function starNudgeDone(): Promise<{ star_nudge: boolean }> {
+  return todoFetch<{ star_nudge: boolean }>('/star-nudge/done', { method: 'POST' });
+}
+
 export function setName(name: string): Promise<string> {
   return todoFetch<{ name: string }>('/name', { method: 'PUT', body: JSON.stringify({ name }) }).then((r) => r.name);
 }

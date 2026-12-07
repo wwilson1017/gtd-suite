@@ -151,7 +151,9 @@ def test_reset_with_the_code_takes_the_list_back_and_signs_this_browser_in(singl
     assert lists.resolve_capture(old["capture_token"]) is None
     assert lists.get_list(old["list_id"])["email"] is None
     # This browser is in, and shows the new links; the todos are untouched.
-    in_list = {"X-List": str(single.get("/api/app/session").json()["list_id"])}
+    session = single.get("/api/app/session").json()
+    in_list = {"X-List": str(session["list_id"])}
+    assert session["star_nudge"] is False  # a self-hoster already found the repo
     agent = single.get("/api/app/agent-link", headers=in_list).json()["token"]
     capture = single.get("/api/app/capture-link", headers=in_list).json()["token"]
     assert agent != old["agent_token"] and lists.resolve_agent(agent) == old["list_id"]
