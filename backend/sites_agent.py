@@ -14,7 +14,7 @@ the person can, in the browser.
 from pathlib import Path
 
 from backend.plans import extension, plans
-from backend import agent_cmd, apps, common, db, mcp_server, settings, sites
+from backend import agent_cmd, apps, common, db, mcp_server, meetings, settings, sites
 from backend.agent_cmd import Arg, Command
 from backend.common import ValidationError
 from backend.mcp_server import _arg, _client_name, _key, _list_id, _tool
@@ -31,7 +31,8 @@ _MEETING_GUIDE = (
     .read_text(encoding="utf-8")
     .replace("SKILLS_COMMIT", (_MEETING_DIR / "SOURCE").read_text(encoding="utf-8").strip())
 )
-_MEETING_FILES = {p.name: p.read_text(encoding="utf-8") for p in sorted((_MEETING_DIR / "kit").iterdir())}
+# The pages and scripts never travel: meeting_setup assembles them here (meetings.py).
+_MEETING_FILES = {"lean.md": (_MEETING_DIR / "kit" / "lean.md").read_text(encoding="utf-8")}
 
 _LIMITS = (
     f"A page is at most {common.SITE_MAX_BYTES // 1_000_000} MB of content "
@@ -77,7 +78,8 @@ mcp_server.INSTRUCTIONS["sites"] = (
     "whole HTML page, and give them the address from the answer. To change a page, publish "
     "again with its id: the address stays, so update rather than publish a copy. "
     "Making a presentation? Call site_deck_guide first. "
-    "Setting up a morning meeting (a daily deck that a different host builds each day)? Call meeting_guide first. "
+    "Setting up a morning meeting (a daily deck that a different host builds each day), or building "
+    "a day's meeting for one? Call meeting_guide first. "
     "For a folder of files, use site_sync: it uploads only missing hashes and switches the whole manifest. "
     "Give each page a note saying who it is for (the user's own, never shown on the page) and, "
     "when the user has many, a folder; site_edit changes a title, note or folder later, and "
@@ -146,10 +148,46 @@ def site_deck_guide() -> dict:
 
 @_tool("Get the morning meeting guide and kit", read_only=True, app="sites", user_text=False)
 def meeting_guide() -> dict:
-    """Get the morning meeting guide and the kit files its setup fills in: a daily
-    deck that a different host builds each day from their own Builder page. Call
-    this first when setting one up. Changes nothing."""
+    """Get the morning meeting guide and its Lean background: a daily deck that a
+    different host builds each day, from their own Builder page or by chat. Call this
+    first when setting one up or building a day's meeting. Changes nothing."""
     return {"guide": _MEETING_GUIDE, "files": _MEETING_FILES}
+
+
+@_tool("Set up or change a morning meeting", read_only=False, app="sites")
+def meeting_setup(
+    action: _arg(
+        str,
+        "'get' (list meetings: page ids, addresses, dates already published), 'create' (client_ref, template, hosts, "
+        "boards), 'refresh' (current kit and board links, and a new template if given), 'add_host' or 'revoke_host' "
+        "(host), 'repair' (only when an answer says so: hosts, the roster the owner confirmed in chat)",
+    ),
+    client_ref: _arg(
+        str | None, "A stable name for this meeting, required except for get; reuse it on every retry and change"
+    ) = None,
+    template: _arg(dict | None, "{title, schedule, from, slides}, as meeting_guide says") = None,
+    hosts: _arg(list[str] | None, "Every host's name, in turn order") = None,
+    host: _arg(str | None, "One host's name") = None,
+    boards: _arg(
+        dict | None, "Board key to project name, only to rename or add to safety: Safety, ofi: OFI, henkaten: Henkaten"
+    ) = None,
+) -> dict:
+    """Set up a morning meeting, or change one: the server makes and fills every page
+    itself, all or nothing. Call meeting_guide first. Give the owner the Setup address
+    and each host their own Builder address. Only revoke a host the person asked to
+    remove, never to match a list; pass the answer's `setup` and `next_up` on to the
+    owner, and refresh only if they agree. Main agent link only."""
+    _main_link_only("meeting_setup")
+    return meetings.run(
+        _list_id.get(),
+        action,
+        client_ref=client_ref,
+        template=template,
+        hosts=hosts,
+        host=host,
+        boards=boards,
+        client=_client_name(),
+    )
 
 
 def _enable_own_address(list_id: int) -> dict:
@@ -394,10 +432,11 @@ def site_owner_key(
 def site_fill(
     template: _arg(int, "The template page's id"),
     record: _arg(dict, "A JSON object with date (YYYY-MM-DD) and an optional title, at most 300,000 bytes"),
+    new: _arg(bool, "true refuses a date that already has a page, instead of replacing it") = False,
 ) -> dict:
     """Publish the record into the template as that date's page (the same date updates
     the same page) and get {url, site_id}. Stores no record."""
-    return sites.fill_template(_list_id.get(), template, record, source_client=_client_name())
+    return sites.fill_template(_list_id.get(), template, record, source_client=_client_name(), new=new)
 
 
 # ── Agent Commands ────────────────────────────────────────────────────────────
@@ -532,8 +571,18 @@ def _owner_key(ctx, args, body):
 
 
 def _fill(ctx, args, body):
-    agent_cmd._known(body, ("record",))
-    return sites.fill_template(ctx.list_id, args["id"], body.get("record"), source_client=ctx.client)
+    agent_cmd._known(body, ("record", "new"))
+    return sites.fill_template(
+        ctx.list_id, args["id"], body.get("record"), source_client=ctx.client, new=body.get("new", False)
+    )
+
+
+_MEETING_FIELDS = ("action", "client_ref", "template", "hosts", "host", "boards")
+
+
+def _meeting(ctx, args, body):
+    agent_cmd._known(body, _MEETING_FIELDS)
+    return meetings.run(ctx.list_id, **{"action": None, **body}, client=ctx.client)
 
 
 def _own_address(ctx, args, body):
@@ -557,12 +606,28 @@ COMMANDS = {
         },
     ),
     "MEETING_GUIDE": Command(
-        "The morning meeting guide and the kit files its setup fills in; read before setting one up.",
+        "The morning meeting guide and its Lean background; read before setting one up or building a day's meeting.",
         False,
         lambda ctx, args, body: meeting_guide(),
         example={
             "request": "GET LINK?cmd=MEETING_GUIDE",
-            "response": {"ok": True, "guide": "Markdown instructions", "files": {"meeting.html": "HTML"}},
+            "response": {"ok": True, "guide": "Markdown instructions", "files": {"lean.md": "Markdown"}},
+        },
+    ),
+    "MEETING_SETUP": Command(
+        "Set up a morning meeting, or change one: the server makes and fills every page, all or nothing. "
+        "Read MEETING_GUIDE first.",
+        True,
+        _meeting,
+        body="action: 'get', 'create', 'refresh', 'add_host', 'revoke_host' or 'repair'; client_ref (a stable name, "
+        "reused on every retry); template {title, schedule, from, slides}; hosts; host; boards",
+        example={
+            "request": "POST LINK?cmd=MEETING_SETUP",
+            "body": {"action": "add_host", "client_ref": "daily", "host": "Ana"},
+            "response": {
+                "ok": True,
+                "meeting": {"client_ref": "daily", "setup": {"address": "…"}, "builders": [{"host": "Ana"}]},
+            },
         },
     ),
     "MEETING_ENABLE_OWN_ADDRESS": Command(
@@ -651,7 +716,8 @@ COMMANDS = {
         True,
         _fill,
         args={"id": Arg("integer", "the template page's id", required=True)},
-        body="record (required JSON object: date YYYY-MM-DD, optional title, the slides' data)",
+        body="record (required JSON object: date YYYY-MM-DD, optional title, the slides' data), "
+        "new (true refuses a date that already has a page)",
         example={
             "request": "POST LINK?cmd=SITE_FILL&id=4",
             "body": {"record": {"date": "2026-11-30", "title": "Morning meeting"}},
@@ -777,7 +843,7 @@ def _guide(ctx, row, today) -> dict:
         },
         "howto": {
             "deck": "DECK_GUIDE: read the presentation guide and copy its HTML template before making a deck",
-            "morning_meeting": "MEETING_GUIDE: read the morning meeting guide and its kit files before setting one up",
+            "morning_meeting": "MEETING_GUIDE: read it before setting up a morning meeting (MEETING_SETUP) or building a day's deck",
             "file_sync": "SITE_SYNC: " + sites.SYNC_NEXT,
             "page_data": _DATA_GUIDE,
             "fill_template": _FILL_GUIDE,

@@ -97,7 +97,9 @@ def restore(snapshot: Path, list_id: int, live: Path) -> dict[str, int]:
                 f"UPDATE lists SET rev = rev + 1, sync_floor = rev + 1, changed_at = {db.NOW_SQL} WHERE id = ?",
                 (list_id,),
             )
-            # Sites' host, short name/grace and operator takedown are live state, never rolled back.
+            # Sites' code, host, short name/grace and operator takedown are live state, never rolled back.
+            codes = dict(conn.execute("SELECT id, code FROM main.sites WHERE list_id = ?", (list_id,)).fetchall())
+            conn.create_function("live_code", 2, lambda site_id, code: codes.get(site_id, code))
             live_sites = {
                 r[0]: (r[1], r[2], r[3], r[4])
                 for r in conn.execute(
@@ -120,7 +122,7 @@ def restore(snapshot: Path, list_id: int, live: Path) -> dict[str, int]:
                     and not (table == "sites" and n in ("host", "short_name", "short_grace_until"))
                 ]
                 cols = ", ".join(shared)
-                selected = cols
+                selected = ", ".join("live_code(id, code)" if (table, n) == ("sites", "code") else n for n in shared)
                 params = []
                 if "brain_id" in have:
                     cols += ", brain_id"

@@ -80,19 +80,40 @@
   let draft = { values: {}, own: [] }, steps = [], at = 0;
 
   // Page forward with since-id in batches of 20, keeping only records whose server-set `by` is the one asked for.
+  // Finish reads on from the last record this tab has at that address, and reads that one again:
+  // if it isn't the first one back, the same, the records were cleared or restored, and all of them are read.
+  const seen = new Map();
+  const tooMany = (r, j) => r.status === 429 && (!j.error || j.error === 'rate limit');
+  const wait = () => 'too many reads from this network in the last minute. Wait a minute, then ' + (template ? 'press Finish again' : 'reload this page');
   async function readAll(url, by) {
-    let since = 0, out = [];
+    const had = seen.get(url) || [], last = had[had.length - 1];
+    let since = last ? last.id - 1 : 0, out = had.slice(0, -1);
     // Until `more` is false: a partial history would give a wrong Next Up, so a stuck or endless one is an error.
     for (let n = 0; n < 100000; n++) {
       const r = await fetch(`${url}?by=${by}&since-id=${since}&last=20`, { cache: 'no-store' });
-      const j = await r.json();
+      const j = await r.json().catch(() => ({}));
+      if (tooMany(r, j)) throw new Error(wait());
       if (!r.ok || !Array.isArray(j.records)) throw new Error(j.error || 'could not read ' + by + ' records');
+      if (!n && last && JSON.stringify(j.records[0]) !== JSON.stringify(last)) { seen.delete(url); return readAll(url, by); }
       out.push(...j.records.filter(x => x.by === by));
-      if (!j.more) return out;
+      if (!j.more) { seen.set(url, out); return out; }
       if (!(j.next > since)) throw new Error('the ' + by + ' history stopped moving forward; reload to try again');
       since = j.next;
     }
     throw new Error('the ' + by + ' history is too long to read');
+  }
+
+  // Every record, with Next Up as it is now. Finish passes the Store's address from this page as it is now, since a
+  // host removed while this tab is open moves the Store; a page that can't be read leaves the address it opened with.
+  async function read(at) {
+    const [store, events] = await Promise.all([readAll(at, 'owner'), readAll(EVENTS, 'visitor')]);
+    state = NextUp.fold(store, events);
+    $('nextup').replaceChildren(...state.next.map(h => el('li', { textContent: h })));
+    return store;
+  }
+  async function storeNow() {
+    const html = await fetch(location.href, { cache: 'no-store' }).then(r => r.text()).catch(() => '');
+    return (/const STORE = "([^"]+)"/.exec(html) || [])[1] || STORE;
   }
 
   // ---- what each step is ----
@@ -264,19 +285,21 @@
   $('addVideo').onclick = () => addOwn('video');
 
   // ---- the size meter, the draft, Preview ----
-  let saveTimer, previewTimer;
+  let saveTimer, previewTimer, busy = false;   // busy: a Finish is under way, so nothing turns the button on
   function changed() {
     if (!template) return;
     const b = body(), bytes = R.bodyBytes(b), over = !R.fits(b), why = problems();
     $('size').textContent = `${Math.ceil(bytes / 1000)} of ${R.LIMIT / 1000} KB` + (over ? ' — too big: take a picture out before Finish' : '');
     $('size').title = bytes + ' bytes'; $('size').classList.toggle('bad', over);
     $('meter').firstChild.style.width = Math.min(100, bytes / R.LIMIT * 100) + '%';
-    $('finish').disabled = over || !R.isDate(date()) || why.length > 0 || !steps.length;
+    const ready = !over && R.isDate(date()) && !why.length && steps.length > 0;
+    $('finish').disabled = busy || !ready;
     $('problems').textContent = why.join(' · ');
     clearTimeout(saveTimer); saveTimer = setTimeout(() => {
       $('draft').textContent = lsSet('mm-draft:' + date(), JSON.stringify(draft)) ? 'Draft kept on this device.' : "This draft can't be kept on this device; finish before you close the page.";
     }, 400);
     clearTimeout(previewTimer); previewTimer = setTimeout(preview, 300);
+    return ready;
   }
   // The today record counts only for the date it was built for: a stale one (or one with no date, from before dates
   // were required) is shown as stale and never put on a slide, so yesterday's GTD data is never published as today's.
@@ -314,28 +337,53 @@
   }
   $('full').onclick = () => { $('preview').requestFullscreen?.()?.catch(() => {}); };
 
-  $('finish').onclick = async () => {
-    $('finish').disabled = true; $('result').className = ''; $('result').textContent = 'Publishing…';
+  // The host slides with nothing in them yet.
+  const blank = () => steps.filter(x => {
+    if (!x.own && (x.s.nextup || filledBy(x.s) !== 'host' || x.s.type === 'today')) return false;
+    const r = resolve(x);
+    return !(r.text || r.src || r.youtube || r.tiktok || (r.pictures || []).length);
+  }).length;
+  // This page can't read published decks, so the server says when the date already has one (?new=1 refuses to
+  // replace it) and the host chooses, every time: someone else may have replaced this page's own deck since.
+  const MOVED = 'the date changed. Press Finish again.';
+  const publish = async agreed => {
+    if (busy) return;
+    const day = date();
+    busy = $('finish').disabled = true; $('result').className = ''; $('result').textContent = 'Publishing…';
     try {
-      const r = await fetch(FINISH, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: body() });
+      await read(await storeNow());   // a failure is shown below, and nothing is sent
+      const ready = changed();   // Finish's own checks, for the draft as it is now
+      if (date() !== day) throw new Error(MOVED);
+      if (!ready) throw new Error('the deck changed and can\'t be published as it is. Fix it, then press Finish again.');
+      const sent = body();
+      const r = await fetch(FINISH + (sent === agreed ? '' : '?new=1'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: sent });
       const j = await r.json().catch(() => ({}));
+      if (j.exists) {
+        const n = blank();
+        $('result').className = 'bad';
+        // The answer is for the deck that was sent: a deck edited since is asked about again.
+        const answer = () => date() !== day ? $('result').replaceChildren('Not published: ' + MOVED) : publish(sent);
+        return $('result').replaceChildren(`There is already a deck for ${day}. Publishing replaces all of it` +
+          (n ? `, and ${n} of your slides here ${n === 1 ? 'is' : 'are'} empty` : '') + '. Not published yet. ',
+          el('button', { className: 'small', type: 'button', textContent: 'Replace it', onclick: answer }));
+      }
+      if (tooMany(r, j)) throw new Error(wait());
       if (!r.ok || !j.ok) throw new Error(j.error || `The server answered ${r.status}`);
       $('result').replaceChildren('Published: ', ext(j.url, j.url));
     } catch (e) {
       $('result').textContent = 'Not published: ' + e.message; $('result').className = 'bad';
-    } finally { changed(); }   // the meter, not a blanket enable, decides whether Finish is on
+    } finally { busy = false; changed(); }   // the meter, not a blanket enable, decides whether Finish is on
   };
+  $('finish').onclick = () => publish();
 
   (async () => {
     try {
-      const [store, events] = await Promise.all([readAll(STORE, 'owner'), readAll(EVENTS, 'visitor')]);
+      const store = await read(STORE);
       const latest = kind => store.filter(r => r.data && r.data.kind === kind).pop();
       const t = latest('template');
       today = latest('today'); ideas = latest('ideas');
       if (!t || !Array.isArray(t.data.slides)) throw new Error('no template yet: ask the owner to finish setup');
       template = t.data;
-      state = NextUp.fold(store, events);
-      $('nextup').replaceChildren(...state.next.map(h => el('li', { textContent: h })));
       load();
     } catch (e) { $('status').textContent = 'Could not load: ' + e.message; $('status').className = 'bad'; }
   })();
