@@ -245,6 +245,11 @@ export function getAiTools(): Promise<AiTool[]> {
 }
 
 /** '' clears the name. It is read back with the filters payload. */
+/** The person starred the repo or closed the GitHub star line: it never shows again. */
+export function starNudgeDone(): Promise<{ star_nudge: boolean }> {
+  return todoFetch<{ star_nudge: boolean }>('/star-nudge/done', { method: 'POST' });
+}
+
 export function setName(name: string): Promise<string> {
   return todoFetch<{ name: string }>('/name', { method: 'PUT', body: JSON.stringify({ name }) }).then((r) => r.name);
 }

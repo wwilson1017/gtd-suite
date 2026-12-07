@@ -2,9 +2,11 @@ import { BASE } from '../core/app';
 import type { AppConfig } from '../apps/todo-gtd/api';
 import { answered, useConfig } from '../apps/todo-gtd/useConfig';
 import { EXTRA_POLICIES } from '@extension';
+import { GITHUB_URL } from '../apps/todo-gtd/components/StarNudge';
 
 /** The suite's policy pages (static files in public/, served on every app's address).
- *  They describe the hosted service, so a self-hosted (one-list) server shows no links. */
+ *  They describe the hosted service, so a self-hosted (one-list) server shows no links. The
+ *  last link is the suite's GitHub repo. */
 const LINKS: [string, string][] = [
   ['/terms.html', 'Terms'],
   ['/privacy.html', 'Privacy'],
@@ -30,6 +32,10 @@ export function PolicyNav({ config, className = '' }: { config: AppConfig | null
           </a>
         </span>
       ))}
+      {' · '}
+      <a href={GITHUB_URL} target="_blank" rel="noopener noreferrer" className="underline-offset-2 hover:underline">
+        Open source on GitHub
+      </a>
     </nav>
   );
 }

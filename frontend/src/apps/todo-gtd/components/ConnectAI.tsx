@@ -8,6 +8,7 @@ import type { AiTool } from '../types';
 import { ClientTabs } from './ClientTabs';
 import { ConnectAnimation } from './ConnectAnimation';
 import { LinkCard } from './LinkCard';
+import { StarNudge } from './StarNudge';
 
 /** "today", "yesterday" or a date: the server records a call to the hour at best, so the
  *  page says a day and never a time. */
@@ -50,17 +51,20 @@ export function ConnectAI() {
           Waiting for your AI. This turns green the first time it uses your link.
         </p>
       ) : (
-        <ul role="status" className="space-y-1.5">
-          {lines.map((line) => (
-            <li
-              key={line}
-              className="flex items-start gap-2.5 break-words rounded-xl bg-green-50 px-4 py-3 font-heading text-sm font-semibold text-green-800 dark:bg-green-950/50 dark:text-green-300"
-            >
-              <span aria-hidden="true" className="mt-1.5 h-2.5 w-2.5 flex-none rounded-full bg-current" />
-              <span className="min-w-0">{line}</span>
-            </li>
-          ))}
-        </ul>
+        <div className="space-y-1.5">
+          <ul role="status" className="space-y-1.5">
+            {lines.map((line) => (
+              <li
+                key={line}
+                className="flex items-start gap-2.5 break-words rounded-xl bg-green-50 px-4 py-3 font-heading text-sm font-semibold text-green-800 dark:bg-green-950/50 dark:text-green-300"
+              >
+                <span aria-hidden="true" className="mt-1.5 h-2.5 w-2.5 flex-none rounded-full bg-current" />
+                <span className="min-w-0">{line}</span>
+              </li>
+            ))}
+          </ul>
+          <StarNudge />
+        </div>
       )}
       <section className="rounded-xl border border-line-faint bg-cream p-4 sm:p-5">
         <h2 className="mb-3 font-heading text-base font-bold text-charcoal">

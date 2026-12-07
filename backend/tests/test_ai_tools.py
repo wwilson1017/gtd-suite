@@ -117,6 +117,21 @@ def test_the_browser_reads_the_tools_with_its_session_and_again_on_request(clien
     assert client.get("/api/app/ai-tools", headers={"X-List": str(mine["list_id"])}).status_code == 401
 
 
+def test_the_star_line_shows_until_the_person_stars_or_closes_it(client, new_list):
+    mine, theirs = new_list(), new_list()
+    assert mine["client"].get("/api/app/session").json()["star_nudge"] is True
+    done = mine["client"].post("/api/app/star-nudge/done")
+    assert done.json() == {"star_nudge": False} and done.headers["cache-control"] == "no-store"
+    stamped = db.get_db().execute("SELECT star_nudge_at FROM lists WHERE id = ?", (mine["list_id"],)).fetchone()[0]
+    mine["client"].post("/api/app/star-nudge/done")  # a second press keeps the first stamp
+    again = db.get_db().execute("SELECT star_nudge_at FROM lists WHERE id = ?", (mine["list_id"],)).fetchone()[0]
+    assert stamped and again == stamped
+    assert mine["client"].get("/api/app/session").json()["star_nudge"] is False
+    assert theirs["client"].get("/api/app/session").json()["star_nudge"] is True
+    client.cookies.clear()
+    assert client.post("/api/app/star-nudge/done", headers={"X-List": str(mine["list_id"])}).status_code == 401
+
+
 # ── What counts as a call ─────────────────────────────────────────────────────
 
 

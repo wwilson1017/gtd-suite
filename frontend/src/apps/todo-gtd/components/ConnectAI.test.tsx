@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
   getAiTools: vi.fn(),
   getAgentLink: vi.fn(),
   regenerateAgentLink: vi.fn(),
+  starNudgeDone: vi.fn(),
 }));
 // A full mock: the real api.ts imports session.ts, which would bind to the real getSession.
 vi.mock('../api', () => api);
@@ -163,5 +164,36 @@ describe('Connect your AI', () => {
     expect(status()).toBe('Claude connected · last used today');
     expect(host.textContent).toContain('Add another AI');
     expect(api.getSession).toHaveBeenCalledTimes(1);
+  });
+
+  describe('the GitHub star line', () => {
+    const star = () => host.querySelector('[role="note"]');
+    beforeEach(() => api.starNudgeDone.mockResolvedValue({ star_nudge: false }));
+
+    it('waits for an AI to connect, and for a server that still asks', async () => {
+      await show({ star_nudge: true });
+      expect(star()).toBeNull();
+      await show({ ai_tools: [tool('Claude', 0)], star_nudge: false });
+      expect(star()).toBeNull();
+      await show({ ai_tools: [tool('Claude', 0)], star_nudge: true });
+      expect(star()!.textContent).toContain('GTD Suite is open source.');
+      expect(star()!.querySelector('a')!.getAttribute('href')).toBe('https://github.com/wwilson1017/gtd-suite');
+    });
+
+    it('closes for good with ×, and thanks a star', async () => {
+      await show({ ai_tools: [tool('Claude', 0)], star_nudge: true });
+      await act(async () => star()!.querySelector('button')!.click());
+      expect(star()).toBeNull();
+      expect(host.textContent).not.toContain('Thank you');
+      expect(api.starNudgeDone).toHaveBeenCalledTimes(1);
+
+      await show({ ai_tools: [tool('Claude', 0)], star_nudge: true });
+      const link = star()!.querySelector('a')!;
+      link.addEventListener('click', (e) => e.preventDefault());
+      await act(async () => link.click());
+      expect(star()).toBeNull();
+      expect(host.textContent).toContain('Thank you');
+      expect(api.starNudgeDone).toHaveBeenCalledTimes(2);
+    });
   });
 });
