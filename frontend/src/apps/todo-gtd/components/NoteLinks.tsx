@@ -11,6 +11,7 @@ export function NoteLinks({ notes }: { notes: string }) {
         <li key={url} className="truncate">
           <a
             href={url}
+            title={url}
             target="_blank"
             rel="noopener noreferrer"
             className="text-brand-ink underline underline-offset-2 hover:text-charcoal"

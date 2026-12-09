@@ -23,6 +23,15 @@ describe('noteLinks', () => {
     ]);
   });
 
+  it('leaves curly quotes and an ellipsis out of the address', () => {
+    expect(noteLinks('“https://a.com/x” and ‘https://b.com/y’ or «https://c.com/z» https://d.com/w…')).toEqual([
+      'https://a.com/x',
+      'https://b.com/y',
+      'https://c.com/z',
+      'https://d.com/w',
+    ]);
+  });
+
   it('keeps a bracket the address opened and drops one it did not', () => {
     expect(noteLinks('(https://a.com/x) and https://en.wikipedia.org/wiki/Foo_(bar)')).toEqual([
       'https://a.com/x',

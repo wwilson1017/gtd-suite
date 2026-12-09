@@ -3,10 +3,11 @@
  *  Notes stay plain text in a textarea (typing in them must not fight with links), so the
  *  addresses are pulled out and shown under the box as links. Only http and https count:
  *  a `javascript:` or `data:` address in notes an AI wrote must never become a link. A
- *  sentence's closing punctuation is not part of the address ("see https://a.com/x.").
+ *  sentence's closing punctuation is not part of the address ("see https://a.com/x."), and
+ *  neither are quotes, straight or curly (notes pasted from a phone or written by an AI).
  */
-const ADDRESS = /\bhttps?:\/\/[^\s<>"'`]+/gi;
-const TRAILING = /[.,;:!?'"*_~]+$/;
+const ADDRESS = /\bhttps?:\/\/[^\s<>"'`“”‘’«»]+/gi;
+const TRAILING = /[.,;:!?*_~…]+$/;
 
 export function noteLinks(notes: string): string[] {
   const found: string[] = [];
