@@ -10,6 +10,17 @@ describe('noteLinks', () => {
     ).toEqual(['https://daily-cards.simplesites.page/', 'http://example.com/a?b=1#c']);
   });
 
+  it('finds an address typed with www. but no scheme, and opens it over https', () => {
+    expect(noteLinks('Look at www.google.com, then WWW.Example.org/a?b=1.')).toEqual([
+      'https://www.google.com',
+      'https://WWW.Example.org/a?b=1',
+    ]);
+  });
+
+  it('skips a www. that is not an address yet', () => {
+    expect(noteLinks('www. and www.google and awww.cute.com')).toEqual([]);
+  });
+
   it('finds none in notes without an address', () => {
     expect(noteLinks('')).toEqual([]);
     expect(noteLinks('Call Sam at 555-0100, see example.com')).toEqual([]);

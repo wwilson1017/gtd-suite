@@ -5,17 +5,23 @@
  *  a `javascript:` or `data:` address in notes an AI wrote must never become a link. A
  *  sentence's closing punctuation is not part of the address ("see https://a.com/x."), and
  *  neither are quotes, straight or curly (notes pasted from a phone or written by an AI).
+ *  An address typed without its scheme counts when it starts with www. ("www.google.com"),
+ *  and opens over https. A bare name ("google.com") does not: "e.g." and "notes.txt" would.
  */
-const ADDRESS = /\bhttps?:\/\/[^\s<>"'`“”‘’«»]+/gi;
+const ADDRESS = /\b(?:https?:\/\/|www\.)[^\s<>"'`“”‘’«»]+/gi;
 const TRAILING = /[.,;:!?*_~…]+$/;
 
 export function noteLinks(notes: string): string[] {
   const found: string[] = [];
   for (const match of notes.matchAll(ADDRESS)) {
-    const url = trimEnd(match[0]);
+    const typed = trimEnd(match[0]);
+    const bare = /^www\./i.test(typed);
+    const url = bare ? `https://${typed}` : typed;
     try {
       const parsed = new URL(url);
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
+      // "www.google" or a lone "www." is not an address yet: it needs a name and an ending.
+      if (bare && !/^www\.[^.]+\.[^.]+/i.test(parsed.hostname)) continue;
     } catch {
       continue;
     }
