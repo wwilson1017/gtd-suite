@@ -1357,6 +1357,15 @@ describe('step 2 — notes without leaving triage', () => {
     expect(onProcessed).not.toHaveBeenCalled();
   });
 
+  it('lists the links in the notes as they are typed', () => {
+    render({ notes: 'no address yet' });
+    const links = () =>
+      [...container.querySelectorAll<HTMLAnchorElement>('[aria-label="Links in the notes"] a')].map((a) => a.href);
+    expect(links()).toEqual([]);
+    setValue(notesBox(), 'Quote at https://plumber.example/quote.');
+    expect(links()).toEqual(['https://plumber.example/quote']);
+  });
+
   it('writes nothing when the notes were never touched', async () => {
     render({ notes: 'unchanged' });
     unfocus(notesBox());

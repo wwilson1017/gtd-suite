@@ -9,6 +9,7 @@ import { parseTags, withOwnArea } from '../util';
 import { PeopleInput } from './PeopleInput';
 import { nextActionCopyText, todoCopyText } from '../copyText';
 import { CopyButton } from './CopyButton';
+import { NoteLinks } from './NoteLinks';
 
 const NEW_PROJECT = '__new__';
 // The context picker's option values are INDICES into `contextOptions`, never the
@@ -230,6 +231,7 @@ export function TodoEditSheet({ todo, defaults, projects, contexts, onClose, onS
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
             />
+            <NoteLinks notes={notes} />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
