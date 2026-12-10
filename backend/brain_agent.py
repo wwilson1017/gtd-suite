@@ -199,9 +199,12 @@ def brain_start() -> dict:
     """Call this first in every conversation, before answering. Returns the rules
     every AI follows here, every memory (locked ones are the person's own words),
     the pages, what changed since you were last here, where things go across the
-    person's apps, and whether to set up or tidy the brain."""
+    person's apps, whether to set up or tidy the brain, and some days a `tickle`: one
+    question the brain cannot answer, to ask the person."""
     carried = _scope()
     results, mems = [], []
+    # One question a day across the brains this link carries; a single brain checks itself.
+    asked = len(carried) > 1 and store.tickled_today([b["id"] for b in carried])
     for b in carried:
         part = _place(b, store.start(b["id"], _by(), _apps_on.get(), restricted=bool(_folders())))
         if _read_key():
@@ -217,6 +220,18 @@ def brain_start() -> dict:
             part["set_up"] = (
                 "This brain is unnamed. Offer the naming interview in brain_onboard, then brain_setup with the person's agreement."
             )
+        tickle = part.pop("tickle", None)
+        # One question per chat, and none for a key that cannot record the ask.
+        if (
+            tickle
+            and not asked
+            and not any("tickle" in r for r in results)
+            and (_key.get() or {}).get("access") != "read"
+        ):
+            tickle["do"] = _prose(b, tickle["do"])  # the question itself is data
+            if len(carried) > 1:
+                tickle["do"] += f" Pass brain={b['folder']}; its pages' paths start with {b['folder']}/."
+            part["tickle"] = tickle
         results.append(part)
     shown, left = store._core(mems)
     out = (
@@ -562,11 +577,45 @@ def brain_changes(
 
 
 @_tool("Set up the brain", read_only=True, app="brain")
-def brain_onboard(brain: _arg(str | None, "Brain folder; defaults to the first brain") = None) -> dict:
+def brain_onboard(
+    guide: _arg(
+        str,
+        "'chats' for the steps to load an export of past conversations (Slack, Cliq, WhatsApp, email, support threads); empty for the set-up",
+    ) = "",
+    brain: _arg(str | None, "Brain folder; defaults to the first brain") = None,
+) -> dict:
     """The set-up script, once per AI: bring over what you know about the person,
     check it against the brain, ask about the gaps, and report. Call it when the
-    person says "set up my brain", or when brain_start says to offer it."""
+    person says "set up my brain", or when brain_start says to offer it.
+    With guide='chats' it returns the steps for turning an export of old chats into
+    sourced memories and pages, any time, and changes nothing."""
     b = _select(brain)
+    guide = guide.strip().lower()
+    if guide == "chats":
+        out = store.chat_import_script(b["id"], _by())
+        out["script"] = [_prose(b, step, "imports") for step in out["script"]]
+        if not b["settled_at"]:
+            # brain_start says nothing of this to a key or staff link, and brain_setup refuses them
+            out["script"].insert(
+                0,
+                "This brain has no name or rules yet, so nothing says what must stay out of it. Import nothing until it has them. "
+                + (
+                    "You cannot set them: ask the person to name this brain and set its rules in Common Brain, then call this guide again."
+                    if _key.get()
+                    else "Offer the naming interview in brain_onboard, call brain_setup with the person's agreement, then call this guide again."
+                ),
+            )
+        if len(_scope()) > 1:
+            out["script"][0] = (
+                f"This import is for {b['folder']}: pass brain={b['folder']} to brain_remember, and to "
+                "brain_onboard and brain_setup if this brain still needs its name and rules. brain_search takes "
+                f"no brain and searches them all: count only results marked brain {b['folder']}. " + out["script"][0]
+            )
+        answer = _place(b, out)
+        _read(b, "start")  # the guide carries the memories, as the set-up script does
+        return answer
+    if guide:
+        raise ValidationError("guide is 'chats', or empty for the set-up")
     out = store.onboard_script(b["id"], _by())
     out["script"] = [_prose(b, step) for step in out["script"]]
     if _key.get() and not b["settled_at"]:
@@ -586,7 +635,22 @@ def brain_onboard_done(brain: _arg(str | None, "Brain folder; defaults to the fi
     """Mark this AI's set-up done. Returns the one line the person pastes into
     this AI's custom instructions, so every chat starts with the brain."""
     b = _select(brain)
-    return store.onboarded(b["id"], _by())
+    out = store.onboarded(b["id"], _by())
+    if "top_questions" in out:
+        out["top_questions"] = _prose(b, out["top_questions"])
+    return out
+
+
+@_tool("Record a tickle", read_only=False, app="brain")
+def brain_tickle_record(
+    question: _arg(str, "The tickle's question, exactly as brain_start gave it"),
+    brain: _arg(str | None, "Brain folder; defaults to the first brain") = None,
+) -> dict:
+    """Record that you asked the person the `tickle` question from brain_start, whether
+    they answered or skipped it: it rests for five days, and no other question is
+    offered today. Save their answer first, with the usual write tools."""
+    b = _select(brain)
+    return store.tickle_record(b["id"], question, _by())
 
 
 @_tool("Tidy the brain", read_only=True, app="brain")

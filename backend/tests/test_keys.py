@@ -624,6 +624,7 @@ def gate_arguments(multi):
         "brain_curate": {},
         "brain_forget_link": {"kind": "page", "id": multi["public"]["id"]},
         "brain_eval": {},
+        "brain_tickle_record": {"question": "public"},
         "brain_export_link": {},
         "brain_setup": {"name": "Work", "description": "Work only", "rules": ["Work only"]},
         "brain_contradiction_flag": {
@@ -710,6 +711,7 @@ async def test_every_brain_tool_obeys_the_grant(connect, http, multi, multi_stor
             "brain_onboard_done": {"brain": "personal"},
             "brain_curate": {"brain": "personal"},
             "brain_eval": {"brain": "personal"},
+            "brain_tickle_record": {"brain": "personal", "question": "public"},
             "brain_export_link": {"brain": "personal"},
         }.items():
             await invoke(name, arguments, refused=True)
@@ -832,6 +834,11 @@ async def test_blended_round_trip_search_defaults_and_moves(connect, multi, mult
     async with connect(f"http://testserver/link/{multi['agent_token']}") as c:
         onboard = await call(c, "brain_onboard", brain="personal")
         assert "brain=personal" in onboard["script"][0]
+        chats = await call(c, "brain_onboard", guide="chats", brain="personal")
+        assert chats["script"][0].startswith(
+            "This import is for personal: pass brain=personal to brain_remember, and to brain_onboard and "
+            "brain_setup if this brain still needs its name and rules. brain_search takes no brain and searches them all: count only results marked brain personal. "
+        ) and "personal/imports/" in " ".join(chats["script"])
         root = await call(c, "brain_page_list")
         assert [f["folder"] for f in root["folders"]] == ["work", "personal"]
         found = await call(c, "brain_search", query="needle")
@@ -1015,13 +1022,21 @@ async def test_setup_only_once_and_only_main_link(connect, http, acct):
     arguments = {"name": "Company", "description": "Work records", "rules": ["Work only", "Keep personal details out"]}
     assert (await rest(http, key, "brain_setup", **arguments)).status_code == 403
     staff = keys.create(acct["list_id"], "Staff", kind="link", access="write")
+    # The chat guide says an unnamed brain takes no import: brain_start is silent on it to a key.
+    keyed = (await rest(http, key, "brain_onboard", guide="chats")).json()["script"]
+    assert "Import nothing until" in keyed[0] and "in Common Brain" in keyed[0] and "brain_setup" not in keyed[0]
+    assert keyed[1:] == brain.CHAT_IMPORT_SCRIPT
     async with connect(f"http://testserver/link/{staff['key']}") as c:
         with pytest.raises(ToolError, match="main agent link"):
             await call(c, "brain_setup", **arguments)
+        assert (await call(c, "brain_onboard", guide="chats"))["script"] == keyed
     async with connect(f"http://testserver/link/{acct['agent_token']}") as c:
         script = (await call(c, "brain_onboard"))["script"]
         assert "what must stay out" in script[0] and "brain_setup" in script[0]
+        chats = (await call(c, "brain_onboard", guide="chats"))["script"]
+        assert "Import nothing until" in chats[0] and "brain_setup" in chats[0] and "in Common Brain" not in chats[0]
         settled = await call(c, "brain_setup", **arguments)
+        assert (await call(c, "brain_onboard", guide="chats"))["script"] == brain.CHAT_IMPORT_SCRIPT
         assert settled["folder"] == "company" and settled["settled_at"] and settled["rules"] == arguments["rules"]
         with pytest.raises(ToolError, match="Only the person changes"):
             await call(c, "brain_setup", **arguments)

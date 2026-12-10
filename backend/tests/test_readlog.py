@@ -39,6 +39,7 @@ LEAVES = {
     "brain_changes": ("changes", None),
     "brain_onboard": ("start", None),
     "brain_onboard_done": None,
+    "brain_tickle_record": None,  # refused here (not a question brain_start gave); recorded, it returns the caller's question
     "brain_curate": ("curate", None),
     "brain_forget_link": ("get", "page"),
     "brain_eval": ("get", "page"),
@@ -114,7 +115,7 @@ async def test_initialize_discovery_and_every_brain_tool_leave_their_row(connect
             try:
                 answer = json.dumps(await call(c, name, **arguments))
             except ToolError:
-                assert name == "brain_setup"
+                assert name in ("brain_setup", "brain_tickle_record")
                 answer = ""
             new = rows(account)[before:]
             assert [(r["kind"], r["item_kind"]) for r in new] == ([LEAVES[name]] if LEAVES[name] else []), name
@@ -129,6 +130,15 @@ async def test_initialize_discovery_and_every_brain_tool_leave_their_row(connect
     # Never a token, and the other brain was not touched.
     assert multi["agent_token"] not in json.dumps(rows(account))
     assert {r["brain_id"] for r in rows(account)} == {first}
+
+
+async def test_the_chat_import_guide_carries_the_memories_so_it_leaves_a_row(connect, multi):
+    account = multi["list_id"]
+    switch_on(account)
+    async with connect(main_link(multi), mode="2026-07-28") as c:
+        guide = await call(c, "brain_onboard", guide="chats")
+    assert guide["memories"]
+    assert [(r["kind"], r["brain_id"], r["item_kind"]) for r in rows(account)] == [("start", multi["first"], None)]
 
 
 async def test_a_write_tool_that_hands_back_what_is_there_leaves_a_row(connect, multi):

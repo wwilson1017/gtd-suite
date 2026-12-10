@@ -608,6 +608,15 @@ CREATE TABLE IF NOT EXISTS brain_contradictions (
 );
 CREATE INDEX IF NOT EXISTS idx_brain_contradictions_brain ON brain_contradictions(brain_id, settled_at);
 CREATE INDEX IF NOT EXISTS idx_brain_contradictions_list ON brain_contradictions(list_id);
+-- Questions an AI asked the person on the brain's behalf (brain.tickle_record): when and how
+-- often, so a question rests. Bookkeeping, not content: its rows go with their brain.
+CREATE TABLE IF NOT EXISTS brain_tickles (
+    brain_id    INTEGER NOT NULL REFERENCES brains(id) ON DELETE CASCADE,
+    question    TEXT NOT NULL,
+    last_at     TEXT NOT NULL,
+    count       INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (brain_id, question)
+);
 -- Brain search's full-text index over pages and memories: _migrate step 22 (_BRAIN_FTS).
 
 -- Common Brain's files (files.py), one row per version; the bytes are in the object store
@@ -857,6 +866,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
         template and date.
     42. `board_links` (board_links.py): a new table, empty; one revocable public link per board.
     43. `lists.star_nudge_at`: a plain added column, empty on every existing account.
+    44. `brain_tickles` (brain.tickle_record): a new table (in _SCHEMA); nothing here, and no
+        question has been asked yet.
     """
     from backend import brain, lists, sites  # here, not at the top: lists imports this module
 
