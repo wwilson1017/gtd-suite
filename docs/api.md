@@ -188,6 +188,8 @@ strings name, or with `brain_remember`), call `brain_tickle_record(question)`: t
 days and no other is offered that day. The set-up (`brain_onboard`) asks for the person's
 top questions and writes `curator/golden`.
 
+`brain_onboard(guide="chats")` returns the guide for loading an export of past conversations.
+
 Handed a meeting transcript, the curator follows the transcript step `brain_curate` returns:
 a quote that backs an entry is added to it as a further source (speaker, timestamp, exact
 quote), a clear change updates the entry, and anything unclear becomes a question in
