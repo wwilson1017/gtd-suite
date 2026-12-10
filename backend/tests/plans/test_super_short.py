@@ -3,7 +3,7 @@ redirects (never serves) to its own address; 100 per account, freed with ''."""
 
 import pytest
 
-from backend import db, lists, sites
+from backend import db, lists, logscrub, sites
 from backend.common import ValidationError
 from backend.tests.conftest import turn_on
 from backend.tests.plans.test_sites_lifecycle import grant
@@ -94,3 +94,36 @@ def test_the_browser_and_the_agent_link_pass_it_through(client):
     assert answer.status_code == 200, answer.text
     made = answer.json()["site"]
     assert len(made["short_name"]) == 4 and made["short_name"] != "menu"
+
+
+def test_the_panel_checks_a_name_or_suggests_one(client):
+    client.post("/api/lists", json={})
+    lid = client.get("/api/app/session").json()["list_id"]
+    client.headers["X-List"] = str(lid)
+    grant(lid, "max")
+    page = sites.publish(lid, "Hello")
+    other = sites.publish(lid, "Other")
+    sites.update(lid, other["id"], short_name="menu")
+    check = f"/api/app/sites/{page['id']}/short-name"
+    made = client.get(check)
+    assert made.status_code == 200 and made.headers["cache-control"] == "no-store"
+    assert made.json()["free"] and len(made.json()["name"]) == 4
+    assert client.get(check, params={"name": "lunch"}).json() == {"name": "lunch", "free": True}
+    assert client.get(check, params={"name": "menu"}).json()["why"] == "That short name is already taken"
+    assert client.get(check, params={"name": "admin"}).json()["why"] == "That short name is reserved"
+    assert client.get(check, params={"name": "app"}).json()["why"] == "That short name is reserved"
+    assert not client.get(check, params={"name": "ab"}).json()["free"]
+    assert sites.get_site(lid, page["id"])["short_name"] is None  # nothing claimed
+    assert client.get("/api/app/sites/999999/short-name").status_code == 404
+
+
+def test_a_refused_suggestion_still_names_a_string_and_says_why(account):
+    page = sites.publish(account, "Hello")  # unconfirmed: no short names
+    answer = sites.short_name_check(account, None, page["id"])
+    assert isinstance(answer["name"], str) and not answer["free"] and "not part of" in answer["why"]
+
+
+def test_a_checked_name_never_reaches_a_log():
+    # The owner may try one of their own coded addresses as a short name.
+    line = "GET /api/app/sites/4/short-name?name=menu-abcdefghij HTTP/1.1"
+    assert logscrub.scrub(line) == "GET /api/app/sites/4/short-name?name=*** HTTP/1.1"

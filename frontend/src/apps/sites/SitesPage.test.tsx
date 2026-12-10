@@ -24,6 +24,7 @@ const api = vi.hoisted(() => ({
   createPage: vi.fn(),
   createLink: vi.fn(),
   updateSite: vi.fn(),
+  checkShortName: vi.fn(),
   deleteSite: vi.fn(),
 }));
 vi.mock('./api', () => api);
@@ -144,21 +145,81 @@ describe('Sites', () => {
     expect(host.querySelector('[role=status]')?.textContent).toContain('https://ss.example/vancouver');
   });
 
-  it('gets a made-up Super Short URL, or the name typed', async () => {
+  it('opens the Super Short panel under its button with a made-up name, checks a typed one, and claims it', async () => {
+    await show({}, [PAGE, { ...PAGE, id: 4, short_name: 'jobs' }], { pages: 5, links: 0, short_names: 100 });
+    api.checkShortName.mockImplementation(async (_id: number, name?: string) =>
+      name === undefined
+        ? { name: 'k7mx', free: true }
+        : name === 'menu'
+          ? { name, free: false, why: 'That short name is already taken' }
+          : name === 'app'
+            ? { name, free: false, why: 'That short name is reserved' }
+            : { name, free: true },
+    );
+    api.updateSite.mockResolvedValue({ ...PAGE, short_name: 'menu2' });
+    const open = () => button('Super Short URL▾');
+    await act(async () => {
+      open().click();
+    });
+    // The button stays, marked open; the panel holds a made-up name and the account's count.
+    expect(open().getAttribute('aria-expanded')).toBe('true');
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="Short name"]')!;
+    expect(input.value).toBe('k7mx');
+    expect(host.textContent).toContain('✓ Available');
+    expect(host.textContent).toContain('1 of 100 used');
+    // Three letters are too short, but the panel still asks, so a reserved word says so.
+    await act(async () => {
+      type(input, 'app');
+    });
+    expect(host.textContent).toContain('That short name is reserved');
+    await act(async () => {
+      type(input, 'Me nu!');
+    });
+    expect(input.value).toBe('menu');
+    expect(api.checkShortName).toHaveBeenLastCalledWith(PAGE.id, 'menu');
+    expect(host.textContent).toContain('That short name is already taken');
+    expect(button('Claim it').disabled).toBe(true);
+    await act(async () => {
+      type(input, 'menu2');
+    });
+    await act(async () => {
+      button('Claim it').click();
+    });
+    expect(api.updateSite).toHaveBeenCalledWith(PAGE.id, { short_name: 'menu2' });
+    expect(host.querySelector('input[aria-label="Short name"]')).toBeNull();
+  });
+
+  it('asks again when a claim is refused, so the hint says why', async () => {
     await show({}, [PAGE]);
-    api.updateSite.mockResolvedValue({ ...PAGE, short_name: 'k7mx' });
-    const prompt = vi.spyOn(window, 'prompt').mockReturnValueOnce('').mockReturnValueOnce(' Menu ');
+    api.checkShortName
+      .mockResolvedValueOnce({ name: 'k7mx', free: true })
+      .mockResolvedValueOnce({ name: 'k7mx', free: false, why: 'That short name is already taken' });
+    api.updateSite.mockRejectedValue(new Error('taken'));
     await act(async () => {
-      button('Super Short URL').click();
+      button('Super Short URL▾').click();
     });
     await act(async () => {
-      button('Super Short URL').click();
+      button('Claim it').click();
     });
-    expect(api.updateSite.mock.calls).toEqual([
-      [PAGE.id, { short_name: '*' }],
-      [PAGE.id, { short_name: 'menu' }],
-    ]);
-    prompt.mockRestore();
+    expect(api.checkShortName).toHaveBeenLastCalledWith(PAGE.id, 'k7mx');
+    expect(host.textContent).toContain('That short name is already taken');
+    expect(button('Claim it').disabled).toBe(true);
+  });
+
+  it('frees a Super Short URL after an inline yes', async () => {
+    const short = { ...PAGE, short_name: 'k7mx', short_address: 'https://ss.example/k7mx' };
+    await show({}, [short]);
+    api.updateSite.mockResolvedValue(PAGE);
+    expect(host.textContent).toContain('ss.example/k7mx');
+    button('Change Super Short URL▾');
+    await act(async () => {
+      button('Free').click();
+    });
+    expect(api.updateSite).not.toHaveBeenCalled();
+    await act(async () => {
+      button('Free it').click();
+    });
+    expect(api.updateSite).toHaveBeenCalledWith(PAGE.id, { short_name: '' });
   });
 
   it('sets the data mode with the shared exposure warning, reads and clears records', async () => {

@@ -728,15 +728,10 @@ def _generate_short_in(conn) -> str:
 def _short_name_in(conn, list_id: int, name, site_id: int = 0) -> str | None:
     if name is None:
         return None
-    if (
-        not isinstance(name, str)
-        or not _SHORT_RE.fullmatch(name)
-        or ADDRESS_RE.fullmatch(name)
-        or name in _RESERVED_SHORT
-    ):
-        raise ValidationError(
-            "short_name must be 4 to 30 lowercase letters, digits or hyphens, not a reserved name or an address"
-        )
+    if isinstance(name, str) and (ADDRESS_RE.fullmatch(name) or name in _RESERVED_SHORT):
+        raise ValidationError("That short name is reserved")
+    if not isinstance(name, str) or not _SHORT_RE.fullmatch(name):
+        raise ValidationError("short_name must be 4 to 30 lowercase letters, digits or hyphens")
     row = conn.execute(f"SELECT {plan_caps.PLAN_COLUMNS} FROM lists WHERE id = ?", (list_id,)).fetchone()
     hosted, plan = settings.open_signup(), plans.of(row)
     cap = common.short_name_cap_for(hosted, plan)
@@ -750,6 +745,21 @@ def _short_name_in(conn, list_id: int, name, site_id: int = 0) -> str | None:
     if conn.execute("SELECT 1 FROM sites WHERE short_name = ?", (name,)).fetchone():
         raise ValidationError("That short name is already taken")
     return name
+
+
+def short_name_check(list_id: int, name: str | None, site_id: int) -> dict:
+    """Whether the page or link could claim ``name`` now, and why not; no name: a free made-up one.
+    Read only: the claim itself checks again inside its transaction."""
+    conn = db.get_db()
+    if not conn.execute("SELECT 1 FROM sites WHERE id = ? AND list_id = ?", (site_id, list_id)).fetchone():
+        raise NotFoundError("Page or link not found")
+    try:
+        if name is None:
+            name = _generate_short_in(conn)
+        _short_name_in(conn, list_id, name, site_id)
+    except ValidationError as e:
+        return {"name": name or "", "free": False, "why": str(e)}
+    return {"name": name, "free": True}
 
 
 def short_name_grace() -> None:
