@@ -182,6 +182,23 @@ describe('Sites', () => {
     expect(host.querySelector('input[aria-label="Short name"]')).toBeNull();
   });
 
+  it('asks again when a claim is refused, so the hint says why', async () => {
+    await show({}, [PAGE]);
+    api.checkShortName
+      .mockResolvedValueOnce({ name: 'k7mx', free: true })
+      .mockResolvedValueOnce({ name: 'k7mx', free: false, why: 'That short name is already taken' });
+    api.updateSite.mockRejectedValue(new Error('taken'));
+    await act(async () => {
+      button('Super Short URL▾').click();
+    });
+    await act(async () => {
+      button('Claim it').click();
+    });
+    expect(api.checkShortName).toHaveBeenLastCalledWith(PAGE.id, 'k7mx');
+    expect(host.textContent).toContain('That short name is already taken');
+    expect(button('Claim it').disabled).toBe(true);
+  });
+
   it('frees a Super Short URL after an inline yes', async () => {
     const short = { ...PAGE, short_name: 'k7mx', short_address: 'https://ss.example/k7mx' };
     await show({}, [short]);

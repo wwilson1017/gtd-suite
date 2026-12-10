@@ -111,6 +111,13 @@ def test_the_panel_checks_a_name_or_suggests_one(client):
     assert client.get(check, params={"name": "lunch"}).json() == {"name": "lunch", "free": True}
     assert client.get(check, params={"name": "menu"}).json()["why"] == "That short name is already taken"
     assert client.get(check, params={"name": "admin"}).json()["why"] == "That short name is reserved"
+    assert client.get(check, params={"name": "app"}).json()["why"] == "That short name is reserved"
     assert not client.get(check, params={"name": "ab"}).json()["free"]
     assert sites.get_site(lid, page["id"])["short_name"] is None  # nothing claimed
     assert client.get("/api/app/sites/999999/short-name").status_code == 404
+
+
+def test_a_refused_suggestion_still_names_a_string_and_says_why(account):
+    page = sites.publish(account, "Hello")  # unconfirmed: no short names
+    answer = sites.short_name_check(account, None, page["id"])
+    assert isinstance(answer["name"], str) and not answer["free"] and "not part of" in answer["why"]

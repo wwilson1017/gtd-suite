@@ -100,7 +100,7 @@ function SuperShortPanel({
   used: number;
   cap?: number;
   busy: boolean;
-  onClaim: (name: string) => void;
+  onClaim: (name: string) => Promise<boolean>;
   onClose: () => void;
 }) {
   const [name, setName] = useState('');
@@ -118,8 +118,9 @@ function SuperShortPanel({
           setHint(r);
         },
         (e) => {
-          if (n === asked.current)
-            setHint({ name: wanted ?? '', free: false, why: apiErrorMessage(e, 'Could not check it.') });
+          if (n !== asked.current) return;
+          if (wanted === undefined) setName(''); // a failed suggestion: the box empties and says why
+          setHint({ name: wanted ?? '', free: false, why: apiErrorMessage(e, 'Could not check it.') });
         },
       );
     },
@@ -142,15 +143,24 @@ function SuperShortPanel({
     if (next.length >= 4 && next !== site.short_name) ask(next);
   };
   const local = name.length < 4 ? 'At least 4 characters' : name === site.short_name ? 'This is its name now' : null;
-  const free = !local && hint?.name === name && hint.free;
-  const message = local ?? (hint?.name === name ? (hint.free ? '✓ Available' : hint.why) : 'Checking…');
+  const answer = hint?.name === name ? hint : null;
+  const free = !local && !!answer?.free;
+  // A refusal (the account's limit, a failed request) shows even over an empty box.
+  const message = answer && !answer.free ? answer.why : (local ?? (answer ? '✓ Available' : 'Checking…'));
 
   return (
     <form
       className="mt-2 rounded-xl border border-brand bg-sand/40 p-3"
       onSubmit={(e) => {
         e.preventDefault();
-        if (free && !busy) onClaim(name);
+        if (free && !busy)
+          void onClaim(name).then((ok) => {
+            if (!ok) {
+              // Taken meanwhile, or refused: ask again, so the hint says why.
+              setHint(null);
+              ask(name);
+            }
+          });
       }}
       onKeyDown={(e) => {
         if (e.key === 'Escape') onClose();
@@ -259,8 +269,9 @@ function Row({
   const shortUrl = site.kind === 'page' ? site.short_address : site.address;
   const shortHost = `${new URL(shortUrl ?? site.address).host}/`;
   const claim = async (name: string) => {
-    if (await run(() => updateSite(site.id, { short_name: name }), 'Could not get that Super Short URL.'))
-      setShortening(false);
+    const ok = await run(() => updateSite(site.id, { short_name: name }), 'Could not get that Super Short URL.');
+    if (ok) setShortening(false);
+    return ok;
   };
   const free = async () => {
     if (await run(() => updateSite(site.id, { short_name: '' }), 'Could not free it — try again.')) setFreeing(false);
@@ -413,7 +424,10 @@ function Row({
           disabled={busy}
           aria-expanded={shortening}
           className={shortening ? smallBtn.replace('border-line bg-cream', 'border-brand bg-sand') : smallBtn}
-          onClick={() => setShortening(!shortening)}
+          onClick={() => {
+            setShortening(!shortening);
+            setFreeing(false);
+          }}
         >
           {site.short_name ? 'Change Super Short URL' : 'Super Short URL'}
           <span aria-hidden className={`ml-1.5 inline-block transition-transform ${shortening ? 'rotate-180' : ''}`}>
@@ -436,7 +450,7 @@ function Row({
           used={shortUsed}
           cap={shortCap}
           busy={busy}
-          onClaim={(name) => void claim(name)}
+          onClaim={claim}
           onClose={() => setShortening(false)}
         />
       )}
@@ -788,6 +802,7 @@ export function SitesPage() {
   const pages = sites?.filter((s) => s.kind === 'page') ?? [];
   const links = sites?.filter((s) => s.kind === 'link') ?? [];
   const filtering = folder !== null || words.length > 0;
+  const shortUsed = sites?.filter((s) => s.short_name).length ?? 0;
   const section = (title: string, all: Site[], cap: number | undefined, empty: string) => {
     const rows = all.filter(shown);
     return (
@@ -808,7 +823,7 @@ export function SitesPage() {
             <Row
               key={site.id}
               site={site}
-              shortUsed={sites?.filter((s) => s.short_name).length ?? 0}
+              shortUsed={shortUsed}
               shortCap={caps?.short_names}
               onChanged={onChanged}
               onError={setError}
