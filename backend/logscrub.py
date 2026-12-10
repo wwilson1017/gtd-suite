@@ -37,8 +37,9 @@ _SITE_PATH = re.compile(
 _SITE_DATA_QUERY = re.compile(_SITE_PATH.pattern + r"/data\?[^\s\"'<>]*")
 
 _KEY = re.compile(r"\bcb_[A-Za-z0-9]{20,}")
-# A file's path in the REST download's query (api_v1.py), or a connect page's code.
-_FILE_QUERY = re.compile(r"([?&](?:path|code)=)[^&\s\"']*")
+# A file's path in the REST download's query (api_v1.py), a connect page's code, or a name the
+# Super Short panel checks (it may be one of the account's coded addresses).
+_FILE_QUERY = re.compile(r"([?&](?:path|code|name)=)[^&\s\"']*")
 # httpx logs the whole URL; a transport can log only its path and query.
 _SIGNED_URL = re.compile(r"(?:https?://|/)[^\s\"'<>]*[?&]X-Amz-[^\s\"'<>]*", re.I)
 

@@ -140,7 +140,8 @@ function SuperShortPanel({
     setName(next);
     setHint(null);
     ++asked.current;
-    if (next.length >= 4 && next !== site.short_name) ask(next);
+    // From three: the server says which short words are reserved (app, api, mcp).
+    if (next.length >= 3 && next !== site.short_name) ask(next);
   };
   const local = name.length < 4 ? 'At least 4 characters' : name === site.short_name ? 'This is its name now' : null;
   const answer = hint?.name === name ? hint : null;
@@ -153,14 +154,16 @@ function SuperShortPanel({
       className="mt-2 rounded-xl border border-brand bg-sand/40 p-3"
       onSubmit={(e) => {
         e.preventDefault();
-        if (free && !busy)
+        if (free && !busy) {
+          const n = asked.current;
           void onClaim(name).then((ok) => {
-            if (!ok) {
-              // Taken meanwhile, or refused: ask again, so the hint says why.
+            // Taken meanwhile, or refused: ask again, so the hint says why, unless a newer name was typed.
+            if (!ok && n === asked.current) {
               setHint(null);
               ask(name);
             }
           });
+        }
       }}
       onKeyDown={(e) => {
         if (e.key === 'Escape') onClose();
@@ -264,7 +267,8 @@ function Row({
     void run(() => deleteSite(site.id), 'Could not delete it — try again.');
   };
   const [shortening, setShortening] = useState(false);
-  const [freeing, setFreeing] = useState(false);
+  // The name the owner is freeing: a confirmation never carries over to a newly claimed one.
+  const [freeing, setFreeing] = useState<string | null>(null);
   // A link's own address is its short one; a page's is beside it.
   const shortUrl = site.kind === 'page' ? site.short_address : site.address;
   const shortHost = `${new URL(shortUrl ?? site.address).host}/`;
@@ -274,7 +278,7 @@ function Row({
     return ok;
   };
   const free = async () => {
-    if (await run(() => updateSite(site.id, { short_name: '' }), 'Could not free it — try again.')) setFreeing(false);
+    if (await run(() => updateSite(site.id, { short_name: '' }), 'Could not free it — try again.')) setFreeing(null);
   };
   // A masked field, not window.prompt: the password never shows on screen.
   const [locking, setLocking] = useState(false);
@@ -339,13 +343,13 @@ function Row({
             {shortUrl.replace(/^https?:\/\//, '')}
           </a>
           <CopyButton text={() => shortUrl} label="Copy the Super Short URL" />
-          {freeing ? (
+          {freeing === site.short_name ? (
             <span className="flex flex-wrap items-center gap-2 text-xs text-charcoal">
               It stops working, and anyone may take it.
               <button type="button" disabled={busy} className={smallBtn} onClick={() => void free()}>
                 Free it
               </button>
-              <button type="button" className={smallBtn} onClick={() => setFreeing(false)}>
+              <button type="button" className={smallBtn} onClick={() => setFreeing(null)}>
                 Keep it
               </button>
             </span>
@@ -354,7 +358,7 @@ function Row({
               type="button"
               disabled={busy}
               className="text-xs text-muted underline"
-              onClick={() => setFreeing(true)}
+              onClick={() => setFreeing(site.short_name ?? null)}
             >
               Free
             </button>
@@ -426,7 +430,7 @@ function Row({
           className={shortening ? smallBtn.replace('border-line bg-cream', 'border-brand bg-sand') : smallBtn}
           onClick={() => {
             setShortening(!shortening);
-            setFreeing(false);
+            setFreeing(null);
           }}
         >
           {site.short_name ? 'Change Super Short URL' : 'Super Short URL'}

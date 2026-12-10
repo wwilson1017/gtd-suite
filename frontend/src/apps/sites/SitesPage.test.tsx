@@ -152,7 +152,9 @@ describe('Sites', () => {
         ? { name: 'k7mx', free: true }
         : name === 'menu'
           ? { name, free: false, why: 'That short name is already taken' }
-          : { name, free: true },
+          : name === 'app'
+            ? { name, free: false, why: 'That short name is reserved' }
+            : { name, free: true },
     );
     api.updateSite.mockResolvedValue({ ...PAGE, short_name: 'menu2' });
     const open = () => button('Super Short URL▾');
@@ -165,6 +167,11 @@ describe('Sites', () => {
     expect(input.value).toBe('k7mx');
     expect(host.textContent).toContain('✓ Available');
     expect(host.textContent).toContain('1 of 100 used');
+    // Three letters are too short, but the panel still asks, so a reserved word says so.
+    await act(async () => {
+      type(input, 'app');
+    });
+    expect(host.textContent).toContain('That short name is reserved');
     await act(async () => {
       type(input, 'Me nu!');
     });

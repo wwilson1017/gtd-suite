@@ -24,39 +24,18 @@ def lapse(lid):
         conn.execute("UPDATE lists SET pro_comp_until = NULL WHERE id = ?", (lid,))
 
 
+_MALFORMED = ["abc", "a" * 31, "UPPER", "a_b_c"]
+_RESERVED = ["abcdefghij", "x-abcdefghij", "app", "api", "link", "mcp", "connect", "signin", "admin", "token"]
+_RESERVED += ["register", "abuse", "support", "todo", "sites", "projects", "notes", "brain", "commonbrain"]
+_RESERVED += ["simple-sites"]
+
+
 @pytest.mark.parametrize(
-    "name",
-    [
-        "abc",
-        "a" * 31,
-        "UPPER",
-        "a_b_c",
-        "abcdefghij",
-        "x-abcdefghij",
-        "app",
-        "api",
-        "link",
-        "mcp",
-        "connect",
-        "signin",
-        "admin",
-        "token",
-        "register",
-        "abuse",
-        "support",
-        "todo",
-        "sites",
-        "projects",
-        "notes",
-        "brain",
-        "commonbrain",
-        "simple-sites",
-    ],
+    "name, error", [(n, "short_name must be") for n in _MALFORMED] + [(n, "reserved") for n in _RESERVED]
 )
-def test_short_name_policy(account, name):
+def test_short_name_policy(account, name, error):
     grant(account)
-    reserved = name in sites._RESERVED_SHORT or sites.ADDRESS_RE.fullmatch(name)
-    with pytest.raises(ValidationError, match="reserved" if reserved else "short_name must be"):
+    with pytest.raises(ValidationError, match=error):
         sites.shorten(account, "https://example.com", short_name=name)
 
 

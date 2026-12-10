@@ -3,7 +3,7 @@ redirects (never serves) to its own address; 100 per account, freed with ''."""
 
 import pytest
 
-from backend import db, lists, sites
+from backend import db, lists, logscrub, sites
 from backend.common import ValidationError
 from backend.tests.conftest import turn_on
 from backend.tests.plans.test_sites_lifecycle import grant
@@ -121,3 +121,9 @@ def test_a_refused_suggestion_still_names_a_string_and_says_why(account):
     page = sites.publish(account, "Hello")  # unconfirmed: no short names
     answer = sites.short_name_check(account, None, page["id"])
     assert isinstance(answer["name"], str) and not answer["free"] and "not part of" in answer["why"]
+
+
+def test_a_checked_name_never_reaches_a_log():
+    # The owner may try one of their own coded addresses as a short name.
+    line = "GET /api/app/sites/4/short-name?name=menu-abcdefghij HTTP/1.1"
+    assert logscrub.scrub(line) == "GET /api/app/sites/4/short-name?name=*** HTTP/1.1"
