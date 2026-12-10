@@ -101,21 +101,24 @@
 
 </main>
 <nav aria-label="Slide controls"><span id="num" aria-live="polite"></span><button id="prev" aria-label="Previous slide">&#8249;</button><button id="next" aria-label="Next slide">&#8250;</button></nav>
+<!-- A deck others fill in: keep this slot exactly as it is, empty. The server puts the record in it. -->
+<script type="application/json" id="record"></script>
 <script>
 (() => {
-  const $ = id => document.getElementById(id), stage = $('stage'), slides = [...stage.querySelectorAll('section')];
-  let i = 0;
+  const $ = id => document.getElementById(id), stage = $('stage');
+  let slides = [], i = 0;
   const fit = () => stage.style.setProperty('--s', Math.min(innerWidth / 1600, innerHeight / 900));
 
   function show(n, revealed) {
+    if (!slides.length) return;
     i = Math.max(0, Math.min(slides.length - 1, n));
     slides.forEach((s, k) => {
       s.classList.toggle('on', k === i);
       if (k !== i) s.querySelectorAll('video,audio').forEach(v => v.pause());
     });
     slides[i].querySelectorAll('.step').forEach(e => e.classList.toggle('shown', !!revealed));
-    // Location works in both the isolated host and an opaque sandbox origin.
-    location.replace('#' + (i + 1));
+    // Only a real address or file keeps #N: in a srcdoc, blob or about: frame, replace() would navigate away.
+    if (/^(https?|file):$/.test(location.protocol)) location.replace('#' + (i + 1));
     $('num').textContent = (i + 1) + ' / ' + slides.length;
   }
   function next() { const s = slides[i].querySelector('.step:not(.shown)'); if (s) s.classList.add('shown'); else if (i < slides.length - 1) show(i + 1); }
@@ -155,7 +158,12 @@
   const fromHash = () => (parseInt(location.hash.slice(1)) || 1) - 1;
   addEventListener('resize', fit);
   addEventListener('hashchange', () => { if (fromHash() !== i) show(fromHash()); });
-  fit(); show(fromHash()); document.fonts.ready.then(window.deckCheck);
+  // Safe to call again after changing the slides: it collects them anew and opens #N, or slide 1.
+  window.deckInit = () => { slides = [...stage.querySelectorAll('section')]; fit(); show(fromHash()); };
+  // A filled-in deck: window.deckRender (defined in an earlier script) builds the slides from the record.
+  const record = $('record').textContent.trim();
+  if (record && window.deckRender) window.deckRender(JSON.parse(record));
+  window.deckInit(); document.fonts.ready.then(window.deckCheck);
 })();
 </script>
 </body>

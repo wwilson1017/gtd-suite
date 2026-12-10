@@ -153,6 +153,8 @@ def _restore_site_state(conn, list_id: int, live_sites: dict) -> None:
             "short_grace_until = ? WHERE id = ? AND list_id = ?",
             (host, suspended_at, short_name, grace, site_id, list_id),
         )
+    # Grants are never restored: a revoked builder stays revoked and an old owner key stays dead.
+    conn.execute("UPDATE main.sites SET fills = NULL, owner_key = NULL WHERE list_id = ?", (list_id,))
     snapshot_columns = {r[1] for r in conn.execute("PRAGMA snap.table_info(sites)")}
     if "short_name" in snapshot_columns:
         for row in conn.execute("SELECT id FROM snap.sites WHERE list_id = ? AND short_name IS NOT NULL", (list_id,)):

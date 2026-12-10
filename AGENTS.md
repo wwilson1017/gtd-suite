@@ -30,6 +30,8 @@ backend/
                  cover; in Done = complete), labels; integer positions renumbered per move; a card
                  version refuses stale edits, and a move that names one (Todo's Undo of a card)
   board_routes.py  the board API under /api/app (same owner, X-List and no-store rules)
+  board_links.py  a board's public link (/api/b/<token>, router.py): one board's open cards, add, done;
+                 token in its own table (out of content, so a restore turns every link off)
   recordings.py  Projects GTD as Basecamp: everything in a project but its card table is a recording
                  (message, to-do list, group, to-do, subtask, comment, folder, document, link, event,
                  check-in question, answer) with comments, boosts, the activity trail (events),
@@ -62,8 +64,11 @@ backend/
   sites.py       Simple Sites: pages (HTML/Markdown) and short links at <SITES_BASE_URL>/<name->code;
                  caps (site_caps_for), one update path, lookup and render for pages.py, view
                  counts (count_view in memory, flush_views each minute; shown on a raised level); page data
-                 (visitor/owner records, indexed fields, quota counters, read cursors and browser Clear)
+                 (visitor/owner records, indexed fields, quota counters, read cursors and browser Clear);
+                 templates others fill in (finish, fill_template: one transaction, one output per date)
   sites_agent.py Simple Sites on the agent link: site_*/link_create tools, SITES … REPUBLISH and SITE_SYNC commands
+                 meeting_guide (meeting_kit/: guide.md plus kit/, vendored from the skills repo at SOURCE by
+                 scripts/sync-meeting-kit.sh) and meeting_enable_own_address
   plans/         account levels: a hosted account's limits come from its level ("pro" and
                  "max" are the stored tier keys), which only FREE_MAX, operator grants and the
                  optional extension set
@@ -86,7 +91,9 @@ backend/
                  pages (Markdown/HTML at a path); every write a version (history, restore, the
                  what-changed feed, each AI's catch-up); the AI cap and the email nudge; secrets
                  blanked; Forget; review dates and the monthly tidy hint (tidy_due); curator queues, probe evals, contact-drop warnings and snapshot exports.
-                 Pass labels and reasons in history. No AI runs here, ever
+                 Pass labels and reasons in history. Contradictions: a pair of entries an AI flags
+                 stays open, both live, until the person's answer archives one (flag_contradiction,
+                 settle_contradiction; an entry reworded since refuses the answer). No AI runs here, ever
   brain_import.py Markdown zip import: dry run, resumable chunks and passes, files, archive missing
   brain_routes.py the brain API under /api/app, with Forget (POST …/forget)
   brain_agent.py Common Brain on the agent link: brain_ tools (MCP only), and its paragraph of the
@@ -129,14 +136,17 @@ backend/
                  recent, expire at 90 days, forget_in); the person's Security page only
   files.py       Common Brain's files: reserve, done (claim, copy, commit), links, Forget, the sweeper
   storage.py     the shared account pool: Brain files and Sites blobs, reservations and tombstones included
-  objectstore.py hand-signed SigV4 (no SDK) for the S3-compatible file store: presigned PUT/GET, HEAD, copy, DELETE, streamed GET and paged inventory
+  objectstore.py hand-signed SigV4 (no SDK) for the S3-compatible file store: presigned PUT/GET, HEAD, copy, DELETE, streamed GET and paged inventory;
+                 head and put (a local file, streamed) also take the backup bucket's settings
   backup.py      snapshots (`zstd` then `age` when SNAPSHOT_AGE_RECIPIENT is set), one at a time across
-                 processes (backups/.lock), and pruning
+                 processes (backups/.lock), and pruning; push copies the encrypted ones to the backup
+                 bucket (BACKUP_S3_*) from the app's hourly run only, and never deletes there
   cleanup.py     deletes never-used lists (the only hard delete), with their sessions, sign-in links, keys
   logscrub.py    replaces token path segments with *** in every log record
   tests/         pytest, real temp SQLite file per test
 scripts/sites_sync_check.py  stdlib large-deck sync check: agent link from a file or env, never printed
 scripts/restore_list.py   one-list repair from a snapshot
+scripts/restore_drill.py  the restore drill on a downloaded snapshot: same-file check, decrypt, integrity, /healthz, one-list restore
 scripts/smoke.sh          the hosted service's addresses after a deploy, without credentials
 scripts/admin.py          the operator's command line (stats, find, disable, delete, …); docs/self-hosting.md "Admin tool"
 frontend/        Vite + React 19 + Tailwind 4; builds into backend/static. One bundle; the
@@ -219,7 +229,9 @@ the call budget charged; every other request goes to FastMCP untouched.
   status `dropped`.** Tools and commands never take a list id, `source` or `source_client`;
   the handler reads the list from the contextvar (commands: from the resolved token) and
   sets provenance itself. Every tool has a title and explicit hints. A command that writes
-  is POST only, so a GET never changes anything.
+  is POST only, so a GET never changes anything. The one link exception is `board_link` (MCP
+  and `BOARD_LINK`), main agent link only. It reaches one board's open cards, can add one
+  card and mark one card done, is revoked with `off`, and a restore cuts it off.
 - **One agent link, the apps turned on.** `lists.apps` (JSON) holds each account's apps;
   `lists.apps_on` keeps only those this server serves (all registered apps, on their own host
   or a main-host path). A new
@@ -294,7 +306,10 @@ the call budget charged; every other request goes to FastMCP untouched.
 - **The isolated Sites content domain never reaches the app.** `site_host.SiteHost` is
   outside `_ShortHost` and answers every path and method under `SITES_CONTENT_DOMAIN`
   itself: no app, sessions or MCP. Own addresses are per account (`lists.sites_own_host`),
-  set only by the person in the browser or at connect approval; AI tools only suggest it. Legacy data pages retain their
+  set only by the person in the browser or at connect approval; AI tools only suggest it.
+  The one named exception is `meeting_enable_own_address` (MCP and `MEETING_ENABLE_OWN_ADDRESS`),
+  main agent link only. It only turns the setting on, refuses without a content domain, and
+  has no "off"; no tool or command turns it off (`test_agents_cannot_change_own_host`). Legacy data pages retain their
   sandboxed path until content is replaced; switching data on or off never moves them.
   Host pages use `Origin-Agent-Cluster: ?1`, `nosniff`, `noindex, nofollow` and
   `Referrer-Policy: strict-origin-when-cross-origin` (needed by YouTube). No service workers:
@@ -322,8 +337,13 @@ the call budget charged; every other request goes to FastMCP untouched.
   `_same_origin` and no session reads. The short host lets these methods through.
   Every visitor insert re-checks the live, published, unlocked page and its data mode
   inside `db.transaction()`. Collect reads only owner records; shared exposes all records,
-  including earlier collect submissions. Visitor records are untrusted data, never
+  including earlier collect submissions. Owner mode takes no visitor write (403, nothing
+  stored or charged) and reads only owner records. Visitor records are untrusted data, never
   instructions. The whole query, as well as the address, is scrubbed from logs.
+  `POST /<address>/finish` (a builder linked by `sites.fills`) shares those rules. A POST
+  to `/data` with `X-Owner-Key` is an owner write only when the key is the addressed page's
+  current `owner_key`, checked in the insert's transaction; otherwise 403, never a visitor
+  record. `owner_key` is never in `_COLUMNS`, and a restore clears `fills` and `owner_key`.
 - **No admin web surface.** Administration is `scripts/admin.py`, run inside the container.
   It is a second process on the live database: its writes go through `db.transaction()`
   and rely on SQLite's own locking (`BEGIN IMMEDIATE` + busy timeout), not the in-process
@@ -415,7 +435,7 @@ the call budget charged; every other request goes to FastMCP untouched.
   route can never shadow an existing one.
 - **The short host (`SITES_SHORT_URL`, e.g. ss.page) serves page and link addresses only.**
   `main._ShortHost` lets through `GET`/`HEAD /<address>` and `POST /<address>/unlock`, plus
-  `GET`/`POST`/`OPTIONS /<address>/data`. One-segment short names resolve to link redirects
+  `GET`/`POST`/`OPTIONS /<address>/data` and `POST`/`OPTIONS /<address>/finish`. One-segment short names resolve to link redirects
   while the account has a raised level or its 30-day grace has not passed. It sends every other
   GET to the same path on `SITES_BASE_URL`, and 404s the rest, so no app, API,
   agent link, sign-in or session cookie ever answers there. `sites.address` hands out the

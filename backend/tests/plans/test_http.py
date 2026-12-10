@@ -29,6 +29,7 @@ def test_route_table_is_exactly_the_planned_surface(client):
         ("GET", f"{a}/capture-link"),
         ("POST", f"{a}/capture-link/rotate"),
         ("GET", f"{a}/ai-tools"),
+        ("POST", f"{a}/star-nudge/done"),
         ("PUT", f"{a}/security"),
         ("GET", f"{a}/security/reads"),
         ("GET", f"{a}/agent-link"),
@@ -64,6 +65,13 @@ def test_route_table_is_exactly_the_planned_surface(client):
         ("POST", f"{a}/restore"),
         ("GET", "/api/zip/{token}"),  # a one-use Sites zip ticket (site_routes.zip_link)
         ("POST", "/api/c/{token}"),
+        # A board link (board_links.py): one board's cards, add one, mark one done
+        # (every one takes GET, POST and OPTIONS, so a wrong method is a CORS 405 of its own)
+        *(
+            (method, path)
+            for path in ("/api/b/{token}", "/api/b/{token}/cards", "/api/b/{token}/cards/{card_id}/done")
+            for method in ("GET", "POST", "OPTIONS")
+        ),
         ("POST", "/api/lists"),
         ("POST", "/api/connect"),
         ("POST", "/api/connect/poll"),
@@ -78,6 +86,8 @@ def test_route_table_is_exactly_the_planned_surface(client):
         ("GET", f"{a}/boards/{{board_id}}"),
         ("PUT", f"{a}/boards/{{board_id}}"),
         ("GET", f"{a}/boards/{{board_id}}/archived"),
+        ("GET", f"{a}/boards/{{board_id}}/link"),
+        ("POST", f"{a}/boards/{{board_id}}/link"),
         ("POST", f"{a}/boards/{{board_id}}/columns"),
         ("PUT", f"{a}/columns/{{column_id}}"),
         ("POST", f"{a}/boards/{{board_id}}/cards"),
@@ -236,6 +246,7 @@ def test_the_session_names_the_list_and_needs_no_x_list(new_list):
         "brains": [{"id": brain.first_brain(made["list_id"]), "name": "", "folder": "brain", "status": "active"}],
         "apps": ["todo", "projects", "notes"],  # a hosted account made in Todo starts with the family
         "ai_tools": [],  # no AI tool has called yet
+        "star_nudge": True,  # hosted, and the GitHub star line not yet starred or closed
         "plan": {"raised": False, "tier": None, "free": False},
     }
     assert re.fullmatch(r"[1-9]\d{3}-\d{4}", res.json()["account_no"])

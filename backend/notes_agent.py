@@ -239,7 +239,8 @@ NOTE_COMMANDS = {
         example={"request": "GET LINK?cmd=NOTE&id=12", "response": {"ok": True, "note": _NOTE}},
     ),
     "EXPORT_NOTES": Command(
-        f"Every note, archived ones too, whole, {notes.PAGE} a page: GET each answer's next_url until one has none.",
+        f"Every note, archived ones too, whole, up to {notes.PAGE} a page (fewer when notes are long): "
+        "GET each answer's next_url until one has none.",
         False,
         _cmd_export,
         args={"offset": Arg("integer", "the last page's next_offset")},
@@ -316,12 +317,17 @@ NOTE_COMMANDS = {
 
 def _guide(ctx, row, today) -> dict:
     """Notes GTD's part of HELP."""
-    cap = common.note_cap_for(row["email_verified_at"] is not None, settings.open_signup(), plans.of(row))
+    account = (row["email_verified_at"] is not None, settings.open_signup(), plans.of(row))
+    cap = common.note_cap_for(*account)
     return {
         "reaches": ["notes"],
         "about": "The notes are Notes GTD: NOTES, NOTE, EXPORT_NOTES and the _NOTE commands.",
         "reads": {"notes": f"{ctx.mcp['url']}?cmd=NOTES&limit={notes.PAGE}"},
-        "limits": {"notes_per_list": cap, "notes_per_page": notes.PAGE, "note_body_chars": common.MAX_TEXT_CHARS},
+        "limits": {
+            "notes_per_list": cap,
+            "notes_per_page": notes.PAGE,
+            "note_body_chars": common.note_body_cap_for(*account),
+        },
         "notes": {
             "tags": "inline #hashtags in the body; a heading's '# ' is not one",
             "checklists": "'- [ ] item' lines; EDIT_NOTE from '- [ ] item' to '- [x] item' ticks one",

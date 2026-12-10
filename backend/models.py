@@ -10,7 +10,14 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-from backend.common import MAX_EMAIL_CHARS, MAX_SHORT_CHARS, MAX_TAGS, MAX_TEXT_CHARS, SITE_BIG_PAGE_BYTES
+from backend.common import (
+    MAX_EMAIL_CHARS,
+    MAX_NOTE_BODY_CHARS,
+    MAX_SHORT_CHARS,
+    MAX_TAGS,
+    MAX_TEXT_CHARS,
+    SITE_BIG_PAGE_BYTES,
+)
 
 
 class TodoCreate(BaseModel):
@@ -431,6 +438,7 @@ class SiteUpdate(BaseModel):
     title: str | None = Field(default=None, max_length=MAX_SHORT_CHARS)
     status: str | None = None
     password: str | None = Field(default=None, max_length=200)  # '' unlocks (sites.update)
+    short_name: str | None = Field(default=None, max_length=30)  # '*' makes one, '' frees it
     note: str | None = Field(default=None, max_length=500)
     folder: str | None = Field(default=None, max_length=60)
 
@@ -440,14 +448,14 @@ class SiteUpdate(BaseModel):
 
 class NoteCreate(BaseModel):
     title: str = Field(default="", max_length=MAX_SHORT_CHARS)
-    body: str = Field(default="", max_length=MAX_TEXT_CHARS)
+    body: str = Field(default="", max_length=MAX_NOTE_BODY_CHARS)
     color: str = Field(default="", max_length=MAX_SHORT_CHARS)
     pinned: bool = False
 
 
 class NoteUpdate(BaseModel):
     title: str | None = Field(default=None, max_length=MAX_SHORT_CHARS)
-    body: str | None = Field(default=None, max_length=MAX_TEXT_CHARS)
+    body: str | None = Field(default=None, max_length=MAX_NOTE_BODY_CHARS)
     color: str | None = Field(default=None, max_length=MAX_SHORT_CHARS)
     pinned: bool | None = None
     status: str | None = Field(default=None, max_length=MAX_SHORT_CHARS)

@@ -23,11 +23,13 @@ X-List (router.active_owner), same-origin non-GETs, no-store, no DELETE routes.
     GET  /boards/{id}/rules          its automation: rules, card buttons, board buttons   POST: add one
     PUT  /rules/{id}                 change, archive or restore a rule or button
     POST /rules/{id}/press           press a button (a card button names its card)
+    GET  /boards/{id}/link           its board link (board_links.py), or null
+    POST /boards/{id}/link           {action: rotate | off}
 """
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Body, Depends, Query, Request
 
-from backend import automation, boards
+from backend import automation, board_links, boards
 from backend.models import (
     BoardCreate,
     BoardUpdate,
@@ -68,6 +70,18 @@ def get_board(board_id: int, owner: int = Depends(active_owner)):
 @router.put("/boards/{board_id}")
 def update_board(board_id: int, body: BoardUpdate, owner: int = Depends(active_owner)):
     return _call(boards.update_board, owner, board_id, body.model_dump(exclude_unset=True))
+
+
+@router.get("/boards/{board_id}/link")
+def get_board_link(board_id: int, request: Request, owner: int = Depends(active_owner)):
+    return _call(board_links.link, owner, board_id, "get", request)
+
+
+@router.post("/boards/{board_id}/link")
+def change_board_link(
+    board_id: int, request: Request, action: str = Body(embed=True), owner: int = Depends(active_owner)
+):
+    return _call(board_links.link, owner, board_id, action if action in ("rotate", "off") else "", request)
 
 
 @router.get("/boards/{board_id}/archived")

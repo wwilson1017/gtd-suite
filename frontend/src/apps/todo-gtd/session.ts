@@ -80,10 +80,11 @@ export function updateSession(patch: Partial<Session>) {
 }
 
 /** Ask again which AI tools have called, so the setup steps and Connect your AI follow a first
- *  call without a reload. A failed ask changes nothing: the next one will do. */
+ *  call without a reload, and whether the star line was closed in another tab. A failed ask
+ *  changes nothing: the next one will do. */
 export function refreshAiTools(): Promise<void> {
   return getAiTools().then(
-    (ai_tools) => updateSession({ ai_tools }),
+    ({ ai_tools, star_nudge }) => updateSession({ ai_tools, star_nudge }),
     () => {},
   );
 }

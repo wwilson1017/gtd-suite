@@ -47,6 +47,7 @@ def old_url(site, base="https://ss.example"):
 def test_body_headers_etags_views_and_old_redirects(hosted, browser):
     page = sites.publish(hosted, "<!doctype html><title>Deck</title><p>Hello</p>", "html", name="deck")
     url = page["address"]
+    assert page["short_address"] == old_url(page)  # the short host's coded path, redirected below
     response = browser.get(url)
     assert response.status_code == 200 and response.text == sites.render(row(page))
     assert "content-security-policy" not in response.headers
@@ -73,7 +74,7 @@ def test_body_headers_etags_views_and_old_redirects(hosted, browser):
     sites.publish(hosted, "Changed", site_id=page["id"])
     assert browser.get(url, headers={"if-none-match": etag}).status_code == 200
     link = sites.shorten(hosted, "https://outside.example", name="go")
-    assert row(link)["host"] is None and link["address"] == old_url(link)
+    assert row(link)["host"] is None and link["address"] == old_url(link) and "short_address" not in link
     assert browser.get(link["address"]).headers["location"] == "https://outside.example"
 
 
@@ -267,6 +268,7 @@ def test_data_addresses_never_move_when_toggled(hosted, browser):
             changed = sites.update(hosted, page["id"], data=mode)
             assert changed["address"] == expected
             assert sites.get_site(hosted, page["id"])["address"] == expected
+            assert sites.get_site(hosted, page["id"]).get("short_address") == (None if legacy else old_url(page))
             assert sites.get_site(hosted, page["id"])["data_url"] == old_url(page) + "/data"
             response = browser.get(old_url(page))
             assert response.status_code == (200 if legacy else 302)
