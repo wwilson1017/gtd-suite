@@ -33,6 +33,25 @@ Preserve arrow keys, clicker controls and fullscreen.
    F11 uses browser fullscreen. B or period blanks; N toggles large numbers.
    Mouse movement shows buttons; touch swipes navigate.
 
+## A deck others fill in
+
+A template whose slides come from a record, filled in by someone else each time
+(a daily meeting, say). Keep the template's empty
+`<script type="application/json" id="record"></script>` exactly as it is: the
+server embeds the record there. In a `<script>` before the engine, define
+`window.deckRender = record => { ... }` to build the `<section>`s in `#stage`
+from the record. Build text with `textContent`, never `innerHTML`, so a record
+cannot add markup. The engine calls `deckRender` before it starts; an empty
+slot is an ordinary deck. After changing slides later, call `deckInit()`: it
+collects the slides again and opens `#N` (or slide 1).
+
+Publish the template as one HTML page. `site_template` links a builder page
+(data on) to it; the builder POSTs the record (with `date` as YYYY-MM-DD and an
+optional `title`) to its `finish_url` and gets `{ok, record_id, url}`.
+`site_fill` does the same from chat. One page per date: the same date again
+updates it at the same address. Pictures go on a separate folder site, linked
+by absolute URLs, so the template itself stays one file.
+
 ## Publishing
 
 **One HTML file, no media files:** call `site_publish` with full HTML as

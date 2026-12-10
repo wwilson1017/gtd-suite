@@ -144,6 +144,23 @@ describe('Sites', () => {
     expect(host.querySelector('[role=status]')?.textContent).toContain('https://ss.example/vancouver');
   });
 
+  it('gets a made-up Super Short URL, or the name typed', async () => {
+    await show({}, [PAGE]);
+    api.updateSite.mockResolvedValue({ ...PAGE, short_name: 'k7mx' });
+    const prompt = vi.spyOn(window, 'prompt').mockReturnValueOnce('').mockReturnValueOnce(' Menu ');
+    await act(async () => {
+      button('Super Short URL').click();
+    });
+    await act(async () => {
+      button('Super Short URL').click();
+    });
+    expect(api.updateSite.mock.calls).toEqual([
+      [PAGE.id, { short_name: '*' }],
+      [PAGE.id, { short_name: 'menu' }],
+    ]);
+    prompt.mockRestore();
+  });
+
   it('sets the data mode with the shared exposure warning, reads and clears records', async () => {
     await show({}, [{ ...PAGE, data: 'collect', records: 2 }]);
     api.updateSite.mockResolvedValue({ ...PAGE, data: 'shared' });

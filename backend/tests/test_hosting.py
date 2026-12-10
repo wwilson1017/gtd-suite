@@ -32,7 +32,7 @@ from backend import (
 )
 from backend.tests.conftest import confirm_list
 from backend.tests.test_mcp import INIT, MCP_HEADERS
-from scripts import admin, restore_list
+from scripts import admin, restore_drill, restore_list
 
 
 @pytest.fixture()
@@ -151,7 +151,9 @@ def test_reset_with_the_code_takes_the_list_back_and_signs_this_browser_in(singl
     assert lists.resolve_capture(old["capture_token"]) is None
     assert lists.get_list(old["list_id"])["email"] is None
     # This browser is in, and shows the new links; the todos are untouched.
-    in_list = {"X-List": str(single.get("/api/app/session").json()["list_id"])}
+    session = single.get("/api/app/session").json()
+    in_list = {"X-List": str(session["list_id"])}
+    assert session["star_nudge"] is False  # a self-hoster already found the repo
     agent = single.get("/api/app/agent-link", headers=in_list).json()["token"]
     capture = single.get("/api/app/capture-link", headers=in_list).json()["token"]
     assert agent != old["agent_token"] and lists.resolve_agent(agent) == old["list_id"]
@@ -326,6 +328,46 @@ def test_cleanup_deletes_only_old_lists_with_nothing_in_them(todo_db):
     for table in ("sessions", "signin_tokens"):
         assert {r[0] for r in db.get_db().execute(f"SELECT list_id FROM {table}")} == left, table
     assert cleanup.delete_unused_lists() == 0
+
+
+def test_a_restart_waits_only_until_the_newest_snapshot_is_one_interval_old(single, monkeypatch):
+    import asyncio
+    import datetime
+    from backend import backup, common, main
+
+    out = backup.backups_dir()
+    out.mkdir(parents=True, exist_ok=True)
+    assert backup.due_in(3600) == 0  # none yet: due
+    now = common.utcnow()
+    for ago, suffix in ((50, ".zst.age"), (90, "")):  # minutes; the newest decides, whatever its kind
+        (out / ((now - datetime.timedelta(minutes=ago)).strftime(backup._NAME) + suffix)).write_bytes(b"x")
+    assert 590 <= backup.due_in(3600) <= 600
+    assert backup.due_in(1800) == 0  # already overdue
+
+    slept = []
+
+    async def sleep(seconds):
+        slept.append(seconds)
+        if len(slept) == 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(main.asyncio, "sleep", sleep)
+    monkeypatch.setattr(main.settings, "snapshot_interval", lambda: 3600.0)
+    monkeypatch.setattr(main.backup, "snapshot", lambda: None)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(main._maintain())
+    assert 590 <= slept[0] <= 600 and slept[1] == 3600.0  # the rest of the hour, then every hour
+    monkeypatch.setattr(main.settings, "snapshot_interval", lambda: 1800.0)
+    slept.clear()
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(main._maintain())
+    assert slept[0] == 60.0  # overdue, but never in a start's first minute
+
+    def unreadable():
+        raise PermissionError("backups")
+
+    monkeypatch.setattr(backup, "files", unreadable)
+    assert backup.due_in(1800) == 1800  # the loop starts anyway, with the old full wait
 
 
 def test_the_maintenance_loop_expires_always_and_cleans_up_only_with_open_signup(single, monkeypatch):
@@ -1559,3 +1601,36 @@ def test_signing_out_works_on_a_put_away_list(client, new_list, mail, freeze, da
     _idle(freeze, days=days)
     assert made["client"].post("/api/app/signout").json() == {"ok": True}
     assert made["client"].get("/api/app/session").status_code == 401
+
+
+def test_the_restore_drill_passes_on_a_good_snapshot_and_fails_on_a_different_copy(new_list, capsys, freeze, tmp_path):
+    freeze("2026-10-04T12:00:00")
+    a, b = new_list(), new_list()
+    for title in ("buy paint", "paint the wall"):
+        a["client"].post("/api/app/todos", json={"title": title})
+    b["client"].post("/api/app/todos", json={"title": "B's own"})
+    snapshot = backup.snapshot()
+    copy = tmp_path / "copy.db"
+    copy.write_bytes(snapshot.read_bytes())
+
+    restore_drill.main([str(snapshot), "--same-as", str(copy)])
+    out = capsys.readouterr().out
+    assert "2 todos back, another list unchanged" in out and "PASS" in out
+    # Nothing of the drill is left beside the snapshot, and the live list was not touched.
+    assert [p.name for p in snapshot.parent.iterdir() if p.name.startswith("restore-drill-")] == []
+    assert len(a["client"].get("/api/app/todos").json()["todos"]) == 2
+
+    copy.write_bytes(b"not the same")
+    with pytest.raises(SystemExit, match="not the same file"):
+        restore_drill.main([str(snapshot), "--same-as", str(copy)])
+
+
+def test_the_restore_drill_does_not_say_a_plain_pass_when_no_list_could_be_restored(new_list, todo_db, capsys, freeze):
+    freeze("2026-10-04T12:00:00")
+    restore_drill.main([str(backup.snapshot())])  # no list at all
+    assert "PASS for steps 1 to 3 only" in capsys.readouterr().out
+    freeze("2026-10-04T13:00:00")
+    new_list()  # a list with no todos: restore_list still runs
+    restore_drill.main([str(backup.snapshot())])
+    out = capsys.readouterr().out
+    assert "restore_list ran on a list" in out and "PASS: todo-" in out

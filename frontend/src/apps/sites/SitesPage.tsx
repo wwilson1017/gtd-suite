@@ -118,6 +118,23 @@ function Row({ site, onChanged, onError }: { site: Site; onChanged: () => void; 
       return;
     void run(() => deleteSite(site.id), 'Could not delete it — try again.');
   };
+  const superShort = () => {
+    if (site.short_name) {
+      const short = site.kind === 'page' ? site.short_address : site.address;
+      if (window.confirm(`Free ${short}? It stops working, and anyone may take it.`))
+        void run(() => updateSite(site.id, { short_name: '' }), 'Could not free it — try again.');
+      return;
+    }
+    const name = window.prompt(
+      'A Super Short URL anyone could guess, so only for pages meant to be found.\n\n' +
+        'Type a name (4–30 lowercase letters, digits or hyphens), or leave it empty for a made-up one.',
+    );
+    if (name === null) return;
+    void run(
+      () => updateSite(site.id, { short_name: name.trim().toLowerCase() || '*' }),
+      'Could not get a Super Short URL.',
+    );
+  };
   // A masked field, not window.prompt: the password never shows on screen.
   const [locking, setLocking] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -180,6 +197,12 @@ function Row({ site, onChanged, onError }: { site: Site; onChanged: () => void; 
         </a>
         <CopyButton text={() => site.address} label="Copy the address" />
       </div>
+      {site.short_address && (
+        <div className="mt-1 flex items-center gap-2">
+          <span className="min-w-0 truncate text-xs text-muted">Short: {site.short_address}</span>
+          <CopyButton text={() => site.short_address ?? ''} label="Copy the short address" />
+        </div>
+      )}
       <div className="mt-2 flex flex-wrap gap-2">
         <button
           type="button"
@@ -219,6 +242,9 @@ function Row({ site, onChanged, onError }: { site: Site; onChanged: () => void; 
             Remove password
           </button>
         )}
+        <button type="button" disabled={busy} className={smallBtn} onClick={superShort}>
+          {site.short_name ? 'Free the Super Short URL' : 'Super Short URL'}
+        </button>
         {!editing && (
           <button type="button" disabled={busy} className={smallBtn} onClick={startEditing}>
             Note &amp; folder
@@ -569,7 +595,9 @@ export function SitesPage() {
   const shown = (s: Site) =>
     (folder === null || (s.folder ?? '') === folder) &&
     words.every((w) =>
-      [s.title, s.note, s.folder, s.name, s.code, s.target, s.address].some((f) => fold(f ?? '').includes(w)),
+      [s.title, s.note, s.folder, s.name, s.code, s.target, s.address, s.short_address].some((f) =>
+        fold(f ?? '').includes(w),
+      ),
     );
   const pages = sites?.filter((s) => s.kind === 'page') ?? [];
   const links = sites?.filter((s) => s.kind === 'link') ?? [];

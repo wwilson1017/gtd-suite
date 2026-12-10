@@ -29,7 +29,12 @@ STATUSES = ("active", "archived")
 COLORS = ("", "red", "orange", "yellow", "green", "teal", "blue", "purple", "gray")
 FIELDS = frozenset({"title", "body", "color", "pinned", "status"})
 PAGE = 500  # notes per search page, at most
+PAGE_CHARS = 2_000_000  # body characters per search page: a page of long notes ends early
 SNIPPET_CHARS = 160
+TAG_COUNTS = 100  # tags in the app's tag strip, the most used first
+# simplification: a note carries its first 100 distinct tags, which bounds tag search and the strip's
+# aggregation; a counts table kept on write when someone needs more
+MAX_TAGS = 100
 
 _COLS = (
     "id, title, body, tags, color, pinned, status, version, source, source_client, edited_by, created_at, updated_at"
@@ -44,14 +49,16 @@ _LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s")
 
 
 def tags_of(body: str) -> list[str]:
-    """The body's #hashtags outside code, lowercased, in first-seen order. Digits
-    alone (#1, an issue number) are not a tag."""
-    tags: list[str] = []
+    """The body's first MAX_TAGS distinct #hashtags outside code, lowercased, in
+    first-seen order. Digits alone (#1, an issue number) are not a tag."""
+    tags: dict[str, None] = {}  # ordered and linear: a long body can hold many thousands
     for match in _TAG.finditer(_CODE.sub(" ", body)):
         tag = match.group(1).strip("/-").lower()
-        if tag and not tag.isdigit() and tag not in tags:
-            tags.append(tag)
-    return tags
+        if tag and not tag.isdigit():
+            tags.setdefault(tag)
+            if len(tags) == MAX_TAGS:
+                break
+    return list(tags)
 
 
 def snippet(note: dict, query: str = "") -> str:
@@ -75,18 +82,40 @@ def _color(value) -> str:
     return color
 
 
+def _body(value) -> str:
+    return common.validate_notes(value, "body", common.MAX_NOTE_BODY_CHARS)
+
+
 def _status(status) -> str:
     if status not in STATUSES:
         raise ValidationError(f"Invalid status '{status}'. Valid: {', '.join(STATUSES)}")
     return status
 
 
+def _account(conn, list_id: int) -> tuple[bool, bool, str | None]:
+    """(verified, hosted, plan): what the list's caps are picked by."""
+    row = conn.execute(f"SELECT {plan_caps.PLAN_COLUMNS} FROM lists WHERE id = ?", (list_id,)).fetchone()
+    return bool(row and row["email_verified_at"]), settings.open_signup(), plans.of(row) if row else None
+
+
+def _check_body(conn, list_id: int, body: str, before: str = "") -> None:
+    """Refuse a body past the list's limit (common.note_body_cap_for). One no longer
+    than it was passes, so a long note kept after its email was removed can still be
+    edited. Past the account's limit is always the unconfirmed case: _body has
+    already refused anything past the ceiling."""
+    limit = common.note_body_cap_for(*_account(conn, list_id))
+    if len(body) <= limit or len(body) <= len(before):
+        return
+    raise ValidationError(
+        f"A note holds {limit:,} characters until an email is confirmed in {apps.settings_page()}; "
+        f"this one would hold {len(body):,}. Nothing was changed."
+    )
+
+
 def _check_cap(conn, list_id: int) -> None:
     """Refuse one more note once the list holds its cap (common.note_cap_for).
     Archived notes count: nothing is ever deleted."""
-    row = conn.execute(f"SELECT {plan_caps.PLAN_COLUMNS} FROM lists WHERE id = ?", (list_id,)).fetchone()
-    verified, hosted = bool(row and row["email_verified_at"]), settings.open_signup()
-    plan = plans.of(row) if row else None
+    verified, hosted, plan = _account(conn, list_id)
     cap = common.note_cap_for(verified, hosted, plan)
     n = conn.execute("SELECT COUNT(*) FROM notes WHERE list_id = ?", (list_id,)).fetchone()[0]
     if n < cap:
@@ -139,7 +168,9 @@ def search(
 ) -> dict:
     """Notes holding every word of `query` (title or body, any case) and `tag`:
     pinned first, then those with every word in the title, then the most recently
-    changed. `status` is active, archived or all."""
+    changed. `status` is active, archived or all. A page holds at most `limit` notes
+    and ends early, after one note at least, once its bodies pass PAGE_CHARS; the
+    sort reads ids alone, so long bodies are never sorted or all held at once."""
     if status != "all":
         _status(status)
     if not 1 <= limit <= PAGE:
@@ -160,28 +191,35 @@ def search(
         where.append("EXISTS (SELECT 1 FROM json_each(notes.tags) WHERE value = ?)")
         params.append(tag)
     in_title = " AND ".join(["title LIKE ? ESCAPE '\\'"] * len(words))
-    rows = (
-        db.get_db()
-        .execute(
-            f"SELECT {_COLS} FROM notes WHERE {' AND '.join(where)} ORDER BY pinned DESC, "
+    conn = db.get_db()
+    ids = [
+        r[0]
+        for r in conn.execute(
+            f"SELECT id FROM notes WHERE {' AND '.join(where)} ORDER BY pinned DESC, "
             + (f"({in_title}) DESC, " if words else "")
             + "updated_at DESC, id DESC LIMIT ? OFFSET ?",
             (*params, *[_like(w) for w in words], limit, offset),
         )
-        .fetchall()
-    )
-    notes = [_out(r) for r in rows]
-    return {"notes": notes, "count": len(notes), "next_offset": offset + limit if len(notes) == limit else None}
+    ]
+    notes, chars = [], 0
+    for note_id in ids:
+        note = _get(conn, list_id, note_id)
+        chars += len(note["body"])
+        if notes and chars > PAGE_CHARS:
+            break
+        notes.append(note)
+    more = len(notes) < len(ids) or len(ids) == limit
+    return {"notes": notes, "count": len(notes), "next_offset": offset + len(notes) if more else None}
 
 
 def tag_counts(list_id: int) -> list[dict]:
-    """Each tag of the active notes with how many carry it, the most used first."""
+    """The TAG_COUNTS most used tags of the active notes, with how many carry each."""
     return [
         dict(r)
         for r in db.get_db().execute(
             "SELECT t.value AS tag, COUNT(*) AS count FROM notes n, json_each(n.tags) t "
-            "WHERE n.list_id = ? AND n.status = 'active' GROUP BY t.value ORDER BY count DESC, tag",
-            (list_id,),
+            "WHERE n.list_id = ? AND n.status = 'active' GROUP BY t.value ORDER BY count DESC, tag LIMIT ?",
+            (list_id, TAG_COUNTS),
         )
     ]
 
@@ -200,13 +238,14 @@ def create(
     source_client: str | None = None,
 ) -> dict:
     title = common.validate_short(title, "title")
-    body = common.validate_notes(body, "body")
+    body = _body(body)
     if not title and not body.strip():
         raise ValidationError("A note needs a title or a body")
     color = _color(color)
     client = common.clean_source_client(source_client)
     with db.transaction() as conn:
         _check_cap(conn, list_id)
+        _check_body(conn, list_id, body)
         now = common.now_iso()
         note_id = conn.execute(
             "INSERT INTO notes (list_id, title, body, tags, color, pinned, source, source_client, "
@@ -243,7 +282,7 @@ def update(list_id: int, note_id: int, fields: dict, version: int | None = None,
     if "title" in fields:
         sets["title"] = common.validate_short(fields["title"], "title")
     if "body" in fields:
-        sets["body"] = common.validate_notes(fields["body"], "body")
+        sets["body"] = _body(fields["body"])
     if "color" in fields:
         sets["color"] = _color(fields["color"])
     if "pinned" in fields:
@@ -259,6 +298,8 @@ def update(list_id: int, note_id: int, fields: dict, version: int | None = None,
             )
         if not sets.get("title", note["title"]) and not sets.get("body", note["body"]).strip():
             raise ValidationError("A note needs a title or a body")
+        if "body" in sets:
+            _check_body(conn, list_id, sets["body"], note["body"])
         _write(conn, note_id, sets, by)
         return _get(conn, list_id, note_id)
 
@@ -280,7 +321,9 @@ def edit(list_id: int, note_id: int, old: str, new: str, by: str | None = None) 
             raise ValidationError(
                 f"old_str was found {found} times: include more of the surrounding text so it occurs once."
             )
-        _write(conn, note_id, {"body": common.validate_notes(note["body"].replace(old, new, 1), "body")}, by)
+        body = _body(note["body"].replace(old, new, 1))
+        _check_body(conn, list_id, body, note["body"])
+        _write(conn, note_id, {"body": body}, by)
         return _get(conn, list_id, note_id)
 
 
@@ -296,5 +339,7 @@ def append(list_id: int, note_id: int, text: str, by: str | None = None) -> dict
         body = note["body"].rstrip()
         last = body.rsplit("\n", 1)[-1]
         joint = "\n" if _LIST_ITEM.match(last) and _LIST_ITEM.match(text) else "\n\n"
-        _write(conn, note_id, {"body": common.validate_notes(f"{body}{joint}{text}" if body else text, "body")}, by)
+        grown = _body(f"{body}{joint}{text}" if body else text)
+        _check_body(conn, list_id, grown, note["body"])
+        _write(conn, note_id, {"body": grown}, by)
         return _get(conn, list_id, note_id)

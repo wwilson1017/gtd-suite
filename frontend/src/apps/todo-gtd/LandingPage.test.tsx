@@ -90,6 +90,9 @@ describe('LandingPage', () => {
     await mount(OPEN);
     const hrefs = [...host.querySelectorAll('nav[aria-label="Policies"] a')].map((a) => a.getAttribute('href'));
     expect(hrefs).toEqual(['/terms.html', '/privacy.html', '/support.html']);
+    const github = host.querySelector('a[href="https://github.com/wwilson1017/gtd-suite"]');
+    expect(github).not.toBeNull();
+    expect(github!.closest('nav[aria-label="Policies"]')).toBeNull();
   });
 
   it('links only the public policy pages while the suite is free', async () => {
@@ -109,6 +112,7 @@ describe('LandingPage', () => {
     await mount({ ...OPEN, open_signup: false });
     expect(button('Start your list').disabled).toBe(false);
     expect(host.querySelector('nav[aria-label="Policies"]')).toBeNull();
+    expect(host.querySelector('a[href="https://github.com/wwilson1017/gtd-suite"]')).toBeNull();
   });
 
   it('names no other app when the server serves none', async () => {

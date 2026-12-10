@@ -71,6 +71,9 @@ _LISTS_DDL = (
     enhanced_security INTEGER NOT NULL DEFAULT 0,
     agent_used_at     TEXT,
     ai_alert_at       TEXT,
+    -- The GitHub star line under Connect your AI's first green status: stamped when the
+    -- person stars or closes it (lists.star_nudge_done), and never shown again.
+    star_nudge_at     TEXT,
 """
     + caps.LISTS_DDL
 )
@@ -583,6 +586,28 @@ CREATE TABLE IF NOT EXISTS brain_misses (
     at          TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_brain_misses_list ON brain_misses(list_id, at);
+-- Pairs of entries an AI flagged as disagreeing, for the person to settle (brain.flag_contradiction).
+-- ON DELETE CASCADE: after a rollback, a version that does not know the table can still delete a list or a brain.
+CREATE TABLE IF NOT EXISTS brain_contradictions (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    list_id     INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+    brain_id    INTEGER NOT NULL REFERENCES brains(id) ON DELETE CASCADE,
+    a_kind      TEXT NOT NULL CHECK(a_kind IN ('memory','page')),
+    a_id        INTEGER NOT NULL,
+    a_version   INTEGER NOT NULL,           -- each side's version when flagged: an entry edited since
+    b_kind      TEXT NOT NULL CHECK(b_kind IN ('memory','page')),
+    b_id        INTEGER NOT NULL,
+    b_version   INTEGER NOT NULL,           -- is not archived by an answer about the old words
+    note        TEXT NOT NULL,
+    flagged_by  TEXT NOT NULL,
+    flagged_at  TEXT NOT NULL,
+    settled_at  TEXT,
+    settled_by  TEXT,
+    kept        TEXT,           -- 'a', 'b', 'both', or 'forgotten' (a side was forgotten)
+    answer      TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_brain_contradictions_brain ON brain_contradictions(brain_id, settled_at);
+CREATE INDEX IF NOT EXISTS idx_brain_contradictions_list ON brain_contradictions(list_id);
 -- Questions an AI asked the person on the brain's behalf (brain.tickle_record): when and how
 -- often, so a question rests. Bookkeeping, not content: its rows go with their brain.
 CREATE TABLE IF NOT EXISTS brain_tickles (
@@ -832,7 +857,16 @@ def _migrate(conn: sqlite3.Connection) -> None:
         switch is off on every existing account.
     37. `api_keys.expires_at`: a plain added column; no existing key or staff link has an end date.
     38. `brain_reads` (readlog.py): a new table, empty; account bookkeeping like `ai_tools`.
-    39. `brain_tickles` (brain.tickle_record): a new table (in _SCHEMA); nothing here, and no
+    39. `brain_contradictions` (brain.flag_contradiction): a new table (in _SCHEMA, which runs
+        at every start before this), empty; nothing here, as step 23.
+    40. `sites.fills` (the template a builder page fills), `sites.owner_key` (a browser's key
+        for owner writes) and `sites.last_fill_at` (a template's last fill): plain added
+        columns, empty on every existing page.
+    41. `template_outputs` (sites.fill_template): a new table, empty; one output page per
+        template and date.
+    42. `board_links` (board_links.py): a new table, empty; one revocable public link per board.
+    43. `lists.star_nudge_at`: a plain added column, empty on every existing account.
+    44. `brain_tickles` (brain.tickle_record): a new table (in _SCHEMA); nothing here, and no
         question has been asked yet.
     """
     from backend import brain, lists, sites  # here, not at the top: lists imports this module
@@ -1081,6 +1115,33 @@ def _migrate(conn: sqlite3.Connection) -> None:
                 "item_kind TEXT, item_id INTEGER, target TEXT NOT NULL DEFAULT '')"
             )
             conn.execute("CREATE INDEX IF NOT EXISTS idx_brain_reads_list ON brain_reads(list_id, id)")
+            # Step 40: templates others fill in (sites.fill_template) and owner-keyed writes.
+            have = {r["name"] for r in conn.execute("PRAGMA table_info(sites)")}
+            for name, declaration in (("fills", "INTEGER"), ("owner_key", "TEXT"), ("last_fill_at", "TEXT")):
+                if name not in have:
+                    conn.execute(f"ALTER TABLE sites ADD COLUMN {name} {declaration}")
+            # Step 41: each template's output page per date. ON DELETE CASCADE, as step 32: a
+            # version that does not know the table can still delete a page or a list.
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS template_outputs ("
+                "list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE, "
+                "template_id INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE, "
+                "out_date TEXT NOT NULL, "
+                "site_id INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE, "
+                "UNIQUE(template_id, out_date))"
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_template_outputs_list ON template_outputs(list_id)")
+            # Step 42: a board's public link. Not content (out of apps.content_tables), so a
+            # restore, which deletes and reinserts boards, turns every link off by the cascade.
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS board_links ("
+                "board_id INTEGER PRIMARY KEY REFERENCES boards(id) ON DELETE CASCADE, "
+                "list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE, "
+                "token TEXT NOT NULL UNIQUE, created TEXT NOT NULL)"
+            )
+            # Step 43: the GitHub star line's stamp (lists.star_nudge_done).
+            if "star_nudge_at" not in {r["name"] for r in conn.execute("PRAGMA table_info(lists)")}:
+                conn.execute("ALTER TABLE lists ADD COLUMN star_nudge_at TEXT")
             # After the rebuild: SQLite refuses to drop a table a trigger names.
             for trigger in _rev_triggers():
                 conn.execute(trigger)

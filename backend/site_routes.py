@@ -140,6 +140,7 @@ def update_site(site_id: int, body: SiteUpdate, owner: int = Depends(active_owne
             note=body.note,
             folder=body.folder,
             data=body.data,
+            short_name=body.short_name,
         )
     except sites.Busy:
         raise HTTPException(

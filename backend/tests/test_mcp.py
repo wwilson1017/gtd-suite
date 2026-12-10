@@ -45,6 +45,7 @@ TOOLS = {
     # Projects GTD's boards (boards.py), on the same link.
     "board_list": True,
     "board_get": True,
+    "board_link": False,
     "board_create": False,
     "card_get": True,
     "card_create": False,
@@ -178,8 +179,10 @@ async def test_the_tools_are_exactly_the_planned_ones_with_titles_and_hints(conn
 async def test_no_tool_can_delete_or_reach_link_management(connect, made):
     async with connect(link(made)) as c:
         tools = await c.list_tools()
+        # The one named exception, written into AGENTS.md's "No delete tool and no link tool" rule:
+        # board_link mints a link to one board (board_links.py), never to the account; main link only.
         for word in ("delete", "remove", "link", "token", "rotate", "email", "capture"):
-            assert not [t.name for t in tools if word in t.name], word
+            assert not [t.name for t in tools if word in t.name and t.name != "board_link"], word
         for missing in (
             "todo_delete",
             "todo_delete_project",
