@@ -592,7 +592,8 @@ def brain_onboard(
             )
         if len(_scope()) > 1:
             out["script"][0] = (
-                f"This import is for {b['folder']}: pass brain={b['folder']} to brain_remember. brain_search takes "
+                f"This import is for {b['folder']}: pass brain={b['folder']} to brain_remember, and to "
+                "brain_onboard and brain_setup if this brain still needs its name and rules. brain_search takes "
                 f"no brain and searches them all: count only results marked brain {b['folder']}. " + out["script"][0]
             )
         answer = _place(b, out)
