@@ -120,6 +120,12 @@ def own_host(body: AppSwitch, owner: int = Depends(active_owner)):
     return {"sites_own_host": body.on}
 
 
+@router.get("/sites/{site_id}/short-name")
+def short_name_check(site_id: int, name: str | None = None, owner: int = Depends(active_owner)):
+    """Whether this page or link could claim the name, for the panel's live hint; no name: a suggestion."""
+    return _call(sites.short_name_check, owner, name, site_id)
+
+
 @router.get("/sites/{site_id}")
 def get_site(site_id: int, owner: int = Depends(active_owner)):
     return _call(sites.get_site, owner, site_id)

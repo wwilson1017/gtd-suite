@@ -10,7 +10,7 @@ import { apiErrorMessage } from '../../core/api/client';
 import { CopyButton } from '../todo-gtd/components/CopyButton';
 import { ExtensionCard } from '../../plans/offers';
 import { useSession } from '../todo-gtd/session';
-import { createLink, createPage, deleteSite, downloadZip, listSites, updateSite } from './api';
+import { checkShortName, createLink, createPage, deleteSite, downloadZip, listSites, updateSite } from './api';
 import { SitesData } from './SitesData';
 import { SitesShell } from './SitesShell';
 import type { Site, SiteCaps } from './types';
@@ -84,7 +84,142 @@ function Filing({
   );
 }
 
-function Row({ site, onChanged, onError }: { site: Site; onChanged: () => void; onError: (message: string) => void }) {
+/** The Super Short URL panel: a made-up name already in the box, a live answer on whether
+ * the name is free, and the claim. It opens under the card's buttons, like the password box. */
+function SuperShortPanel({
+  site,
+  host,
+  used,
+  cap,
+  busy,
+  onClaim,
+  onClose,
+}: {
+  site: Site;
+  host: string;
+  used: number;
+  cap?: number;
+  busy: boolean;
+  onClaim: (name: string) => void;
+  onClose: () => void;
+}) {
+  const [name, setName] = useState('');
+  const [hint, setHint] = useState<{ name: string; free: boolean; why?: string } | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const asked = useRef(0);
+  // Only the newest answer counts, so a slow reply for an older name never shows.
+  const ask = useCallback(
+    (wanted?: string) => {
+      const n = ++asked.current;
+      checkShortName(site.id, wanted).then(
+        (r) => {
+          if (n !== asked.current) return;
+          if (wanted === undefined) setName(r.name);
+          setHint(r);
+        },
+        (e) => {
+          if (n === asked.current)
+            setHint({ name: wanted ?? '', free: false, why: apiErrorMessage(e, 'Could not check it.') });
+        },
+      );
+    },
+    [site.id],
+  );
+  const shuffle = () => {
+    setHint(null);
+    ask();
+    input.current?.focus();
+  };
+  useEffect(() => {
+    ask();
+    input.current?.focus();
+  }, [ask]);
+  const type = (raw: string) => {
+    const next = raw.toLowerCase().replace(/[^a-z0-9-]/g, '');
+    setName(next);
+    setHint(null);
+    ++asked.current;
+    if (next.length >= 4 && next !== site.short_name) ask(next);
+  };
+  const local = name.length < 4 ? 'At least 4 characters' : name === site.short_name ? 'This is its name now' : null;
+  const free = !local && hint?.name === name && hint.free;
+  const message = local ?? (hint?.name === name ? (hint.free ? '✓ Available' : hint.why) : 'Checking…');
+
+  return (
+    <form
+      className="mt-2 rounded-xl border border-brand bg-sand/40 p-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (free && !busy) onClaim(name);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') onClose();
+      }}
+    >
+      <p className="font-heading text-sm font-bold text-charcoal">
+        {site.short_name ? 'Change the Super Short URL' : 'Get a Super Short URL'}
+      </p>
+      <div className="mt-2 flex max-w-md items-stretch overflow-hidden rounded-lg border border-line bg-cream focus-within:border-brand">
+        <span className="py-2 pr-0.5 pl-3 font-mono text-lg font-semibold text-muted select-none">{host}</span>
+        <input
+          ref={input}
+          value={name}
+          onChange={(e) => type(e.target.value)}
+          maxLength={30}
+          autoComplete="off"
+          spellCheck={false}
+          aria-label="Short name"
+          className="min-w-0 flex-1 bg-transparent py-2 pr-2 font-mono text-lg font-semibold text-charcoal focus:outline-none"
+        />
+        <button
+          type="button"
+          onClick={shuffle}
+          title="Another made-up name"
+          aria-label="Another made-up name"
+          className="border-l border-line px-3 text-lg hover:bg-sand"
+        >
+          🎲
+        </button>
+      </div>
+      <p
+        role="status"
+        className={`mt-1 min-h-5 text-sm ${free ? 'text-green-700' : local ? 'text-muted' : 'text-brand-ink'}`}
+      >
+        {message}
+      </p>
+      <p className="mt-1 text-xs text-muted">
+        ⚠︎ Short names can be guessed. Use one for pages you want people to find, not private ones.
+      </p>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <button type="submit" disabled={busy || !free} className={btnCls}>
+          Claim it
+        </button>
+        <button type="button" className={smallBtn} onClick={onClose}>
+          Cancel
+        </button>
+        {!!cap && (
+          <span className="ml-auto text-xs text-muted">
+            {used} of {cap} used
+          </span>
+        )}
+      </div>
+    </form>
+  );
+}
+
+function Row({
+  site,
+  shortUsed,
+  shortCap,
+  onChanged,
+  onError,
+}: {
+  site: Site;
+  shortUsed: number;
+  shortCap?: number;
+  onChanged: () => void;
+  onError: (message: string) => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [now] = useState(Date.now);
   const live = site.status === 'published';
@@ -118,22 +253,17 @@ function Row({ site, onChanged, onError }: { site: Site; onChanged: () => void; 
       return;
     void run(() => deleteSite(site.id), 'Could not delete it — try again.');
   };
-  const superShort = () => {
-    if (site.short_name) {
-      const short = site.kind === 'page' ? site.short_address : site.address;
-      if (window.confirm(`Free ${short}? It stops working, and anyone may take it.`))
-        void run(() => updateSite(site.id, { short_name: '' }), 'Could not free it — try again.');
-      return;
-    }
-    const name = window.prompt(
-      'A Super Short URL anyone could guess, so only for pages meant to be found.\n\n' +
-        'Type a name (4–30 lowercase letters, digits or hyphens), or leave it empty for a made-up one.',
-    );
-    if (name === null) return;
-    void run(
-      () => updateSite(site.id, { short_name: name.trim().toLowerCase() || '*' }),
-      'Could not get a Super Short URL.',
-    );
+  const [shortening, setShortening] = useState(false);
+  const [freeing, setFreeing] = useState(false);
+  // A link's own address is its short one; a page's is beside it.
+  const shortUrl = site.kind === 'page' ? site.short_address : site.address;
+  const shortHost = `${new URL(shortUrl ?? site.address).host}/`;
+  const claim = async (name: string) => {
+    if (await run(() => updateSite(site.id, { short_name: name }), 'Could not get that Super Short URL.'))
+      setShortening(false);
+  };
+  const free = async () => {
+    if (await run(() => updateSite(site.id, { short_name: '' }), 'Could not free it — try again.')) setFreeing(false);
   };
   // A masked field, not window.prompt: the password never shows on screen.
   const [locking, setLocking] = useState(false);
@@ -186,18 +316,54 @@ function Row({ site, onChanged, onError }: { site: Site; onChanged: () => void; 
       )}
       {site.note && <p className="mt-1 text-sm text-muted">{site.note}</p>}
       {site.kind === 'link' && <p className="mt-1 truncate text-xs text-muted">Goes to {site.target}</p>}
-      <div className="mt-2 flex items-center gap-2">
-        <a
-          href={site.address}
-          target="_blank"
-          rel="noopener noreferrer"
-          className={`min-w-0 truncate text-sm underline ${live ? 'text-brand-ink' : 'text-muted line-through'}`}
-        >
-          {site.address}
-        </a>
-        <CopyButton text={() => site.address} label="Copy the address" />
-      </div>
-      {site.short_address && (
+      {site.short_name && shortUrl && (
+        <div className="mt-2 inline-flex max-w-full flex-wrap items-center gap-2 rounded-lg border border-line bg-sand/60 px-3 py-1.5">
+          <span className="text-[11px] font-bold tracking-wide text-brand-ink uppercase">Super short</span>
+          <a
+            href={shortUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={`min-w-0 truncate font-mono text-lg font-semibold ${live ? 'text-brand-ink' : 'text-muted line-through'}`}
+          >
+            {shortUrl.replace(/^https?:\/\//, '')}
+          </a>
+          <CopyButton text={() => shortUrl} label="Copy the Super Short URL" />
+          {freeing ? (
+            <span className="flex flex-wrap items-center gap-2 text-xs text-charcoal">
+              It stops working, and anyone may take it.
+              <button type="button" disabled={busy} className={smallBtn} onClick={() => void free()}>
+                Free it
+              </button>
+              <button type="button" className={smallBtn} onClick={() => setFreeing(false)}>
+                Keep it
+              </button>
+            </span>
+          ) : (
+            <button
+              type="button"
+              disabled={busy}
+              className="text-xs text-muted underline"
+              onClick={() => setFreeing(true)}
+            >
+              Free
+            </button>
+          )}
+        </div>
+      )}
+      {!(site.kind === 'link' && site.short_name) && (
+        <div className="mt-2 flex items-center gap-2">
+          <a
+            href={site.address}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={`min-w-0 truncate text-sm underline ${live ? 'text-brand-ink' : 'text-muted line-through'}`}
+          >
+            {site.address}
+          </a>
+          <CopyButton text={() => site.address} label="Copy the address" />
+        </div>
+      )}
+      {site.short_address && !site.short_name && (
         <div className="mt-1 flex items-center gap-2">
           <span className="min-w-0 truncate text-xs text-muted">Short: {site.short_address}</span>
           <CopyButton text={() => site.short_address ?? ''} label="Copy the short address" />
@@ -242,8 +408,17 @@ function Row({ site, onChanged, onError }: { site: Site; onChanged: () => void; 
             Remove password
           </button>
         )}
-        <button type="button" disabled={busy} className={smallBtn} onClick={superShort}>
-          {site.short_name ? 'Free the Super Short URL' : 'Super Short URL'}
+        <button
+          type="button"
+          disabled={busy}
+          aria-expanded={shortening}
+          className={shortening ? smallBtn.replace('border-line bg-cream', 'border-brand bg-sand') : smallBtn}
+          onClick={() => setShortening(!shortening)}
+        >
+          {site.short_name ? 'Change Super Short URL' : 'Super Short URL'}
+          <span aria-hidden className={`ml-1.5 inline-block transition-transform ${shortening ? 'rotate-180' : ''}`}>
+            ▾
+          </span>
         </button>
         {!editing && (
           <button type="button" disabled={busy} className={smallBtn} onClick={startEditing}>
@@ -254,6 +429,17 @@ function Row({ site, onChanged, onError }: { site: Site; onChanged: () => void; 
           Delete
         </button>
       </div>
+      {shortening && (
+        <SuperShortPanel
+          site={site}
+          host={shortHost}
+          used={shortUsed}
+          cap={shortCap}
+          busy={busy}
+          onClaim={(name) => void claim(name)}
+          onClose={() => setShortening(false)}
+        />
+      )}
       {site.kind === 'page' && <SitesData site={site} onChanged={onChanged} />}
       {editing && (
         <form
@@ -619,7 +805,14 @@ export function SitesPage() {
         )}
         <ul className="mt-2 space-y-2">
           {rows.map((site) => (
-            <Row key={site.id} site={site} onChanged={onChanged} onError={setError} />
+            <Row
+              key={site.id}
+              site={site}
+              shortUsed={sites?.filter((s) => s.short_name).length ?? 0}
+              shortCap={caps?.short_names}
+              onChanged={onChanged}
+              onError={setError}
+            />
           ))}
         </ul>
       </section>

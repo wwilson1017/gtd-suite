@@ -38,6 +38,11 @@ export function updateSite(
   return send('PUT', `/sites/${id}`, fields);
 }
 
+/** Whether this page or link could claim a Super Short name now (why not, if not); no name: a free made-up one. */
+export function checkShortName(id: number, name?: string): Promise<{ name: string; free: boolean; why?: string }> {
+  return todoFetch(`/sites/${id}/short-name${name === undefined ? '' : `?name=${encodeURIComponent(name)}`}`);
+}
+
 /** Gone for good: the one delete in the suite, and only here, never from an agent. */
 export function deleteSite(id: number): Promise<void> {
   return send('DELETE', `/sites/${id}`).then(() => undefined);

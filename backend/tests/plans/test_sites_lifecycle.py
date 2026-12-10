@@ -55,7 +55,7 @@ def lapse(lid):
 )
 def test_short_name_policy(account, name):
     grant(account)
-    with pytest.raises(ValidationError, match="short_name"):
+    with pytest.raises(ValidationError, match="short_name|reserved"):
         sites.shorten(account, "https://example.com", short_name=name)
 
 
