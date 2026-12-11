@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 //
 // The Sites home page: the account's pages and short links with their caps, the
-// new-page form (pasted or from a file), taking one down, deleting after a confirm,
+// new-page form (pasted or from a file), replacing a page's content, taking one down, deleting after a confirm,
 // and short links held back while their cap is 0.
 import { act } from 'react';
 import { NO_OFFERS } from '../../plans/features';
@@ -473,6 +473,26 @@ describe('Sites', () => {
     });
     expect(button('Publish').matches(':disabled')).toBe(false);
     expect(host.querySelector('textarea')!.value).toBe('<p>New</p>');
+  });
+
+  it("replaces a page's content at the same address, but never a synced folder's", async () => {
+    await show({}, [PAGE, { ...PAGE, id: 4, title: 'Deck', layout: 'files', file_count: 3 }]);
+    // One Replace button: the files page has none.
+    expect([...host.querySelectorAll('button')].filter((b) => b.textContent === 'Replace content')).toHaveLength(1);
+    await act(async () => {
+      button('Replace content').click();
+    });
+    const panel = host.querySelector('li textarea') as HTMLTextAreaElement;
+    expect(panel.closest('li')!.textContent).toContain('Lunch menu');
+    expect(button('Replace').matches(':disabled')).toBe(true);
+    type(panel, '# Tuesday menu');
+    api.updateSite.mockResolvedValue({ ...PAGE });
+    await act(async () => {
+      button('Replace').click();
+    });
+    expect(api.updateSite).toHaveBeenCalledWith(3, { content: '# Tuesday menu', format: 'markdown' });
+    expect(host.querySelector('li textarea')).toBeNull();
+    expect(api.listSites).toHaveBeenCalledTimes(2);
   });
 
   it('takes a page down, and deletes only after a yes', async () => {

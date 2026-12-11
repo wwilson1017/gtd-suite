@@ -28,6 +28,9 @@ export function updateSite(
   id: number,
   fields: {
     status?: Site['status'];
+    /** New content: the address and everything else about the page stay. */
+    content?: string;
+    format?: 'markdown' | 'html';
     title?: string;
     password?: string;
     data?: Site['data'];
