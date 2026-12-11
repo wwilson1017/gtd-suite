@@ -224,12 +224,14 @@ function Row({
   site,
   shortUsed,
   shortCap,
+  maxBytes = SITE_MAX_BYTES,
   onChanged,
   onError,
 }: {
   site: Site;
   shortUsed: number;
   shortCap?: number;
+  maxBytes?: number;
   onChanged: () => void;
   onError: (message: string) => void;
 }) {
@@ -291,6 +293,14 @@ function Row({
   // Only the note and folder: filing never moves a page up the recent list.
   const saveDetails = async () => {
     if (await run(() => updateSite(site.id, details), 'Could not save it — try again.')) setEditing(false);
+  };
+  // Not for a synced folder of files: new content would replace every file with one body.
+  const canReplace = site.kind === 'page' && site.layout !== 'files';
+  const [replacing, setReplacing] = useState(false);
+  const replace = async (content: string, format: Format) => {
+    const ok = await run(() => updateSite(site.id, { content, format }), 'Could not replace it — try again.');
+    if (ok) setReplacing(false);
+    return ok;
   };
   const [password, setPassword] = useState('');
   const lock = async () => {
@@ -398,6 +408,11 @@ function Row({
         >
           {live ? 'Take down' : 'Put back up'}
         </button>
+        {canReplace && !replacing && (
+          <button type="button" disabled={busy} className={smallBtn} onClick={() => setReplacing(true)}>
+            Replace content
+          </button>
+        )}
         {site.kind === 'page' && (
           <button
             type="button"
@@ -456,6 +471,15 @@ function Row({
           busy={busy}
           onClaim={claim}
           onClose={() => setShortening(false)}
+        />
+      )}
+      {replacing && (
+        <ReplaceContent
+          site={site}
+          maxBytes={maxBytes}
+          busy={busy}
+          onReplace={replace}
+          onClose={() => setReplacing(false)}
         />
       )}
       {site.kind === 'page' && <SitesData site={site} onChanged={onChanged} />}
@@ -525,10 +549,152 @@ function Row({
   );
 }
 
-function NewPage({ maxBytes = SITE_MAX_BYTES, onMade }: { maxBytes?: number; onMade: (site: Site) => void }) {
-  const ids = { content: useId(), name: useId(), format: useId() };
+type Format = 'markdown' | 'html';
+
+/** A page's body as form fields: pasted or from a file, with its format. Calls onBusy while
+ * a file is read, so its form can hold until the text is in the box. */
+function ContentFields({
+  content,
+  format,
+  maxBytes,
+  label,
+  onContent,
+  onFormat,
+  onBusy,
+  onError,
+}: {
+  content: string;
+  format: Format;
+  maxBytes: number;
+  label: string;
+  onContent: (v: string) => void;
+  onFormat: (v: Format) => void;
+  onBusy: (reading: boolean) => void;
+  onError: (message: string) => void;
+}) {
+  const ids = { content: useId(), format: useId() };
+  const fromFile = async (file: File | undefined) => {
+    if (!file) return;
+    if (file.size > maxBytes) {
+      onError(`A page is at most ${maxBytes / 1_000_000} MB.`);
+      return;
+    }
+    onError('');
+    onBusy(true);
+    const text = await file.text().catch(() => null);
+    onBusy(false);
+    if (text === null) {
+      onError('Could not read that file.');
+      return;
+    }
+    onContent(text);
+    onFormat(/\.html?$/i.test(file.name) ? 'html' : 'markdown');
+  };
+  return (
+    <>
+      <label htmlFor={ids.content} className="mt-2 block text-sm text-charcoal">
+        {label}
+      </label>
+      <textarea
+        id={ids.content}
+        value={content}
+        onChange={(e) => onContent(e.target.value)}
+        rows={6}
+        className={`${inputCls} mt-1 w-full font-mono`}
+        placeholder="# My page"
+      />
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <input
+          type="file"
+          accept=".md,.markdown,.txt,.html,.htm"
+          aria-label="Pick a file"
+          onChange={(e) => {
+            // Taken into the box, then cleared, so the same file can be picked again.
+            void fromFile(e.target.files?.[0]);
+            e.target.value = '';
+          }}
+          className="text-sm text-muted"
+        />
+        <label htmlFor={ids.format} className="sr-only">
+          Format
+        </label>
+        <select
+          id={ids.format}
+          value={format}
+          onChange={(e) => onFormat(e.target.value as Format)}
+          className={inputCls}
+        >
+          <option value="markdown">Markdown</option>
+          <option value="html">HTML</option>
+        </select>
+      </div>
+    </>
+  );
+}
+
+/** New content for a page: the address, title, name, password and data stay as they are. */
+function ReplaceContent({
+  site,
+  maxBytes,
+  busy,
+  onReplace,
+  onClose,
+}: {
+  site: Site;
+  maxBytes: number;
+  busy: boolean;
+  onReplace: (content: string, format: Format) => Promise<boolean>;
+  onClose: () => void;
+}) {
   const [content, setContent] = useState('');
-  const [format, setFormat] = useState<'markdown' | 'html'>('markdown');
+  const [format, setFormat] = useState<Format>(site.format === 'html' ? 'html' : 'markdown');
+  const [reading, setReading] = useState(false);
+  const [error, setError] = useState('');
+  return (
+    <form
+      className="mt-2 rounded-xl border border-brand bg-sand/40 p-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void onReplace(content, format);
+      }}
+    >
+      <fieldset disabled={busy || reading}>
+        <p className="font-heading text-sm font-bold text-charcoal">Replace content</p>
+        <ContentFields
+          content={content}
+          format={format}
+          maxBytes={maxBytes}
+          label="Paste the new Markdown or HTML, or pick a file"
+          onContent={setContent}
+          onFormat={setFormat}
+          onBusy={setReading}
+          onError={setError}
+        />
+        <p className="mt-1 text-xs text-muted">
+          The address stays the same, so anyone with the link sees the new version on their next load.
+        </p>
+        <div className="mt-2 flex gap-2">
+          <button type="submit" disabled={!content.trim()} className={btnCls}>
+            {busy ? 'Replacing…' : 'Replace'}
+          </button>
+          <button type="button" className={smallBtn} onClick={onClose}>
+            Cancel
+          </button>
+        </div>
+      </fieldset>
+      {error && (
+        <p role="alert" className="mt-2 text-sm text-brand-ink">
+          {error}
+        </p>
+      )}
+    </form>
+  );
+}
+
+function NewPage({ maxBytes = SITE_MAX_BYTES, onMade }: { maxBytes?: number; onMade: (site: Site) => void }) {
+  const ids = { name: useId() };
+  const [content, setContent] = useState('');
+  const [format, setFormat] = useState<Format>('markdown');
   const [name, setName] = useState('');
   const [note, setNote] = useState('');
   const [folder, setFolder] = useState('');
@@ -538,23 +704,6 @@ function NewPage({ maxBytes = SITE_MAX_BYTES, onMade }: { maxBytes?: number; onM
   // picked before its text is in the box.
   const [reading, setReading] = useState(false);
 
-  const fromFile = async (file: File | undefined) => {
-    if (!file) return;
-    if (file.size > maxBytes) {
-      setError(`A page is at most ${maxBytes / 1_000_000} MB.`);
-      return;
-    }
-    setError('');
-    setReading(true);
-    const text = await file.text().catch(() => null);
-    setReading(false);
-    if (text === null) {
-      setError('Could not read that file.');
-      return;
-    }
-    setContent(text);
-    setFormat(/\.html?$/i.test(file.name) ? 'html' : 'markdown');
-  };
   const publish = async () => {
     setBusy(true);
     setError('');
@@ -582,42 +731,16 @@ function NewPage({ maxBytes = SITE_MAX_BYTES, onMade }: { maxBytes?: number; onM
       {/* Held while publishing, so nothing typed meanwhile is cleared by the success. */}
       <fieldset disabled={busy || reading}>
         <h2 className="font-heading text-base font-bold text-charcoal">New page</h2>
-        <label htmlFor={ids.content} className="mt-2 block text-sm text-charcoal">
-          Paste Markdown or HTML, or pick a file
-        </label>
-        <textarea
-          id={ids.content}
-          value={content}
-          onChange={(e) => setContent(e.target.value)}
-          rows={6}
-          className={`${inputCls} mt-1 w-full font-mono`}
-          placeholder="# My page"
+        <ContentFields
+          content={content}
+          format={format}
+          maxBytes={maxBytes}
+          label="Paste Markdown or HTML, or pick a file"
+          onContent={setContent}
+          onFormat={setFormat}
+          onBusy={setReading}
+          onError={setError}
         />
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          <input
-            type="file"
-            accept=".md,.markdown,.txt,.html,.htm"
-            aria-label="Pick a file"
-            onChange={(e) => {
-              // Taken into the box, then cleared, so the same file can be picked again.
-              void fromFile(e.target.files?.[0]);
-              e.target.value = '';
-            }}
-            className="text-sm text-muted"
-          />
-          <label htmlFor={ids.format} className="sr-only">
-            Format
-          </label>
-          <select
-            id={ids.format}
-            value={format}
-            onChange={(e) => setFormat(e.target.value as 'markdown' | 'html')}
-            className={inputCls}
-          >
-            <option value="markdown">Markdown</option>
-            <option value="html">HTML</option>
-          </select>
-        </div>
         <label htmlFor={ids.name} className="mt-2 block text-sm text-charcoal">
           Name
         </label>
@@ -829,6 +952,7 @@ export function SitesPage() {
               site={site}
               shortUsed={shortUsed}
               shortCap={caps?.short_names}
+              maxBytes={caps?.page_bytes}
               onChanged={onChanged}
               onError={setError}
             />
