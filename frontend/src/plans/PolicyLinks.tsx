@@ -10,6 +10,7 @@ import { GITHUB_URL } from '../apps/todo-gtd/components/StarNudge';
 const LINKS: [string, string][] = [
   ['/terms.html', 'Terms'],
   ['/privacy.html', 'Privacy'],
+  ['/security.html', 'Security'],
   ['/support.html', 'Support'],
 ];
 
