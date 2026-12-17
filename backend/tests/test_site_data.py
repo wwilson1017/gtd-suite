@@ -83,7 +83,7 @@ async def test_send_read_filters_and_heartbeat(http, acct, data_page, monkeypatc
     assert preflight.status_code == 204 and preflight.content == b""
     cors(preflight)
     assert preflight.headers["access-control-allow-methods"] == "GET, POST"
-    assert preflight.headers["access-control-allow-headers"] == "Content-Type"
+    assert preflight.headers["access-control-allow-headers"] == "Content-Type, X-Owner-Key"
     if host == "ss.example":
         res = await http.get(path(data_page).replace("/data", "/other"), headers=headers)
         assert res.status_code == 302 and res.headers["location"].startswith("https://sites.example/")
@@ -506,6 +506,9 @@ def test_migration_is_idempotent_and_old_snapshot_restores(acct, data_page):
                 "client_ref",
                 "short_name",
                 "short_grace_until",
+                "fills",
+                "owner_key",
+                "last_fill_at",
             )
         )
         conn.execute(sql.replace("sites (", "old_sites (", 1))
@@ -520,8 +523,10 @@ def test_migration_is_idempotent_and_old_snapshot_restores(acct, data_page):
         conn.executescript(db._SCHEMA)
         db._migrate(conn)
         db._migrate(conn)
-        row = conn.execute("SELECT data, data_read_at, data_bytes, data_records FROM sites").fetchone()
-        assert tuple(row) == ("", None, 0, 0)
+        row = conn.execute(
+            "SELECT data, data_read_at, data_bytes, data_records, fills, owner_key FROM sites"
+        ).fetchone()
+        assert tuple(row) == ("", None, 0, 0, None, None)
 
 
 @pytest.mark.parametrize("prefix", ["", "https://simplesites.app", "https://ss.page"])

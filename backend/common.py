@@ -27,6 +27,8 @@ AREA_STATUSES = ("active", "dropped")
 TODO_SOURCES = ("ui", "capture", "agent")
 
 MAX_TEXT_CHARS = 20_000
+# A Notes GTD note's body: high enough that nobody meets it in use (note_body_cap_for).
+MAX_NOTE_BODY_CHARS = 1_000_000
 # Short-field caps, enforced at the SERVICE layer: bulk_update's fields dict
 # and the agent tools never pass through the typed Pydantic models, so the
 # models' max_length alone doesn't bound what reaches the UPDATE.
@@ -72,6 +74,8 @@ FILE_SELF_HOST_QUOTA = 100_000_000_000
 
 # Notes GTD's notes per list, under the same rules.
 NOTE_ANON_CAP, NOTE_VERIFIED_CAP, NOTE_SELF_HOST_CAP = 200, 5_000, 20_000
+# A note's body on a hosted list until its email is confirmed; MAX_NOTE_BODY_CHARS after.
+NOTE_BODY_ANON_CHARS = 20_000
 # Projects recordings per list (comments and boosts count), picked as the notes caps are.
 RECORDING_ANON_CAP, RECORDING_VERIFIED_CAP, RECORDING_SELF_HOST_CAP = 2_000, 50_000, 200_000
 
@@ -249,11 +253,11 @@ def validate_people(people) -> list[str]:
     return validate_tags(people, "people", "person")
 
 
-def validate_notes(notes, field: str = "notes") -> str:
-    """A long free-text field: notes, and a project's purpose and outcome."""
+def validate_notes(notes, field: str = "notes", max_chars: int = MAX_TEXT_CHARS) -> str:
+    """A long free-text field: notes, a project's purpose and outcome, a note's body."""
     text = str(notes or "")
-    if len(text) > MAX_TEXT_CHARS:
-        raise ValidationError(f"{field} too long (max {MAX_TEXT_CHARS} characters)")
+    if len(text) > max_chars:
+        raise ValidationError(f"{field} too long (max {max_chars:,} characters)")
     return text
 
 
@@ -377,6 +381,12 @@ def note_cap_for(verified: bool, hosted: bool, plan: str | None = None) -> int:
     if plan in caps.NOTE:
         return caps.NOTE[plan]
     return NOTE_VERIFIED_CAP if verified else NOTE_ANON_CAP
+
+
+def note_body_cap_for(verified: bool, hosted: bool, plan: str | None = None) -> int:
+    """A note body's limit: the small one on a hosted list until its email is confirmed
+    or it holds a level, MAX_NOTE_BODY_CHARS otherwise (a self-host included)."""
+    return MAX_NOTE_BODY_CHARS if verified or plan or not hosted else NOTE_BODY_ANON_CHARS
 
 
 def brain_caps_for(verified: bool, hosted: bool, plan: str | None = None) -> tuple[int | None, int, int]:

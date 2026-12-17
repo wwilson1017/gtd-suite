@@ -57,7 +57,7 @@ from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 from starlette.routing import Route
 
-from backend import agent_cmd, apps, boards, common, keys, lists, ratelimit, router, service
+from backend import agent_cmd, apps, board_links, boards, common, keys, lists, ratelimit, router, service
 from backend.recordings import TOOLS
 from backend.common import NotFoundError, ValidationError
 
@@ -319,6 +319,16 @@ FOLDER_KEY_TOOLS = frozenset(
 )
 
 
+# The tools that set up or mint a credential: the main agent link's alone, never a key's.
+MAIN_LINK_ONLY = {
+    "brain_setup": "Only the main agent link can set up a brain.",
+    "site_template": "Only the main agent link can link a page to a template.",
+    "site_owner_key": "Only the main agent link can see or change a page's owner key.",
+    "board_link": "Only the main agent link can see or change a project's board link.",
+    "meeting_enable_own_address": "Only the main agent link can turn on own page addresses.",
+}
+
+
 def refusal(name: str) -> str | None:
     """Why this caller may not call the tool `name`, or None: its app is off (or
     outside the key's apps), a read key's write tool, or a folder-limited key's
@@ -328,8 +338,8 @@ def refusal(name: str) -> str | None:
         return None
     if (app == "brain" or (key and key["apps"] == "brain")) and not _brains.get():
         return "This link reaches no active brain"
-    if name == "brain_setup" and key is not None:
-        return "Only the main agent link can set up a brain."
+    if name in MAIN_LINK_ONLY and key is not None:
+        return MAIN_LINK_ONLY[name]
     if app not in _apps_on.get():
         return (
             "This key reaches Common Brain only."
@@ -927,6 +937,21 @@ def board_get(project: _arg(str, _PROJECT_REF)) -> dict:
     card has its assignees, labels, dates, subtask and comment counts. Notes are
     cut to 200 characters (card_get has them whole) and Done to its 20 newest."""
     return {"project": boards.get_board(_list_id.get(), project, snippets=True)}
+
+
+@_tool("Get or change a project's board link", read_only=False, app="projects")
+def board_link(
+    project: _arg(str, _PROJECT_REF),
+    action: _arg(str, "'get' (the current link, or null), 'rotate' (a new link; the old one stops) or 'off'"),
+) -> dict:
+    """A project's board link: a public address (no sign-in) where a page lists the
+    board's open cards (title, created, and the owner from a first notes line
+    'Owner: <name>'), adds a card to Triage (POST <url>/cards {title, owner?}) and
+    marks one done (POST <url>/cards/<id>/done). Anyone holding it can do that, so put
+    it only on pages for the people who work the board. Main agent link only."""
+    if _key.get() is not None:  # refusal() refuses first; this holds for any other caller
+        raise ValidationError(MAIN_LINK_ONLY["board_link"])
+    return board_links.link(_list_id.get(), project, action)
 
 
 @_tool("Start a project", read_only=False, app="projects")

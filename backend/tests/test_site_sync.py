@@ -157,7 +157,7 @@ def test_configuration_and_live_checks(store, account, monkeypatch):
                 sites.sync(account, entries, client_ref="d")
     with db.transaction() as conn:
         conn.execute("UPDATE lists SET sites_own_host = 0 WHERE id = ?", (account,))
-    with pytest.raises(ValidationError, match="A folder site needs its own address.*an AI cannot turn it on"):
+    with pytest.raises(ValidationError, match="A folder site needs its own address.*meeting_enable_own_address"):
         sites.sync(account, entries, client_ref="d")
     with db.transaction() as conn:
         conn.execute("UPDATE lists SET sites_own_host = 1 WHERE id = ?", (account,))

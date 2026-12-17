@@ -60,6 +60,11 @@ export function archivedCards(boardId: number, offset = 0): Promise<Card[]> {
   return todoFetch<{ cards: Card[] }>(`/boards/${boardId}/archived?offset=${offset}`).then((r) => r.cards);
 }
 
+/** A board's public link (backend/board_links.py): its address, or null when off. */
+export function boardLink(boardId: number, action?: 'rotate' | 'off'): Promise<{ url: string | null }> {
+  return action ? send('POST', `/boards/${boardId}/link`, { action }) : todoFetch(`/boards/${boardId}/link`);
+}
+
 export function addColumn(boardId: number, name: string): Promise<Board> {
   return send('POST', `/boards/${boardId}/columns`, { name });
 }

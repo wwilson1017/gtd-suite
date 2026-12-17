@@ -202,7 +202,7 @@ export function NoteEditor({ note: opened, onClose, onChanged }: Props) {
           onChange={(e) => edit('body', e.target.value)}
           onBlur={() => void save()}
           aria-label="Note"
-          maxLength={20000}
+          maxLength={1_000_000}
           rows={14}
           placeholder="Markdown. - [ ] makes a checklist item; #words are tags."
           className="mt-2 min-h-[40vh] w-full flex-1 resize-y rounded-lg bg-transparent px-1 py-1 font-mono text-base leading-relaxed text-charcoal focus:outline-none sm:text-[13px]"

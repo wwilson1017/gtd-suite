@@ -12,6 +12,8 @@ else is reached by a token in the path, where an unknown or rotated token is a
                                   account routes (email, sign-in link, apps on/off,
                                   restore, sign out)
     POST /api/c/{capture token}   write-only inbox drop
+    GET  /api/b/{board token}     a board link (board_links.py): one board's open cards;
+                                  POST …/cards adds one, POST …/cards/{id}/done completes one
     POST /api/lists               create a list and sign this browser in to it
     GET  /api/config              what this server offers, and whether this browser is signed in
     POST /api/signin              mail sign-in links for an address's confirmed lists (always the same answer)
@@ -39,11 +41,13 @@ FastAPI runs the blocking SQLite work in its threadpool.
 
 import asyncio
 import json
+import logging
 import secrets
 from typing import cast
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
 
 from backend.plans import routes as plan_routes
 from backend.plans import plans
@@ -51,6 +55,7 @@ from backend.plans import extension
 from backend.plans import settings as plan_settings
 from backend import (
     apps,
+    board_links,
     brain,
     common,
     connect,
@@ -105,6 +110,7 @@ from backend.ratelimit import IPRateLimiter, client_ip
 # the refusals too: an HTTPException's response does not inherit headers set on
 # the injected Response (see pages._not_found).
 _NO_STORE = {"Cache-Control": "no-store"}
+logger = logging.getLogger(__name__)
 
 
 def _caps(verified: bool, hosted: bool, plan: str | None = None) -> dict:
@@ -116,6 +122,8 @@ _MAX_BODY_BYTES = 64 * 1024
 create_limiter = IPRateLimiter(window=3600, max_hits=10)  # lists per IP
 capture_ip_limiter = IPRateLimiter(window=60, max_hits=30)  # one NAT firing captures
 capture_token_limiter = IPRateLimiter(window=60, max_hits=30)  # one link, however many IPs
+board_ip_limiter = IPRateLimiter(window=60, max_hits=60)  # a room of phones on one NAT
+board_token_limiter = IPRateLimiter(window=60, max_hits=60)  # one board link, however many IPs
 # Writes per LIST (keyed on its id, so new links or sessions do not reset it), whoever sends them.
 write_limiter = IPRateLimiter(window=60, max_hits=300)
 recover_limiter = IPRateLimiter(window=900, max_hits=5)  # mail requests per IP: sign-in, confirm
@@ -443,11 +451,25 @@ def get_reads(before: int | None = None, owner: int = Depends(active_owner)):
     return {"reads": readlog.recent(owner, before)}
 
 
+@links_router.post("/star-nudge/done")
+def star_nudge_done(owner: int = Depends(active_owner)):
+    """The person starred the repo or closed the GitHub star line (lists.star_nudge_done)."""
+    lists.star_nudge_done(owner)
+    return {"star_nudge": False}
+
+
 @links_router.get("/ai-tools")
 def get_ai_tools(owner: int = Depends(active_owner)):
     """Which AI tools have called the account, read again by a page that is waiting for
-    one to (the session answer carries the same list at page load)."""
-    return {"ai_tools": lists.ai_tools(owner)}
+    one to (the session answer carries the same list at page load), with the star line's
+    state, so a tab left open drops the line once another closed it."""
+    return {"ai_tools": lists.ai_tools(owner), "star_nudge": _star_nudge(cast(dict, lists.get_list(owner)))}
+
+
+def _star_nudge(row: dict) -> bool:
+    """The GitHub star line under Connect your AI's first green status: hosted only (a
+    self-hoster already found the repo), until the person stars or closes it."""
+    return settings.open_signup() and row["star_nudge_at"] is None
 
 
 @links_router.get("/capture-link")
@@ -698,6 +720,7 @@ def get_session(request: Request, response: Response):
         "brains": [{k: b[k] for k in ("id", "name", "folder", "status")} for b in brain.brains(owner)],
         "apps": row["apps"],  # the apps turned on (lists.apps_on)
         "ai_tools": lists.ai_tools(owner),  # which AI tools have called: Settings › Connect your AI, the setup steps
+        "star_nudge": _star_nudge(row),
         "plan": plan_routes.session_plan(row),
     }
 
@@ -942,3 +965,92 @@ async def public_capture(token: str, request: Request):
             raise _wrong_token(request)
         raise
     return {"ok": True, "id": todo["id"]}
+
+
+# ── Public: board links ───────────────────────────────────────────────────────
+
+_BOARD_MAX_BYTES = 8 * 1024
+
+
+def _board_answer(body: dict | None, status: int = 200, headers: dict | None = None) -> Response:
+    """Every board-link answer, errors too: JSON, any origin, never cached."""
+    headers = {**_NO_STORE, "Access-Control-Allow-Origin": "*", "X-Content-Type-Options": "nosniff", **(headers or {})}
+    if body is None:
+        return Response(status_code=status, headers=headers)
+    return JSONResponse(body, status_code=status, headers=headers)
+
+
+# Every route takes GET, POST and OPTIONS, so a wrong method is answered here (405) with
+# CORS and JSON, not by the router's plain 405.
+_BOARD_METHODS = ["GET", "POST", "OPTIONS"]
+
+
+@router.api_route("/b/{token}", methods=_BOARD_METHODS)
+async def board_link(token: str, request: Request):
+    return await _board_link(token, request, "GET")
+
+
+@router.api_route("/b/{token}/cards", methods=_BOARD_METHODS)
+async def board_link_add(token: str, request: Request):
+    return await _board_link(token, request, "POST")
+
+
+@router.api_route("/b/{token}/cards/{card_id}/done", methods=_BOARD_METHODS)
+async def board_link_done(token: str, card_id: str, request: Request):
+    return await _board_link(token, request, "POST", card_id)
+
+
+async def _board_link(token: str, request: Request, method: str, card_id: str | None = None):
+    """A board link (board_links.py). The traffic limits run before the token is looked
+    up, as capture's do; a miss is a wrong link (404, then 429), never 401."""
+    if request.method not in (method, "OPTIONS"):
+        return _board_answer({"ok": False, "error": "method not allowed"}, 405, {"Allow": f"{method}, OPTIONS"})
+    if request.method == "OPTIONS":
+        return _board_answer(
+            None,
+            204,
+            {
+                "Access-Control-Allow-Methods": method,
+                "Access-Control-Allow-Headers": "Content-Type",
+                "Access-Control-Max-Age": "600",
+            },
+        )
+    if not (board_ip_limiter.allow(client_ip(request)) and board_token_limiter.allow(token)):
+        return _board_answer({"ok": False, "error": "rate limit"}, 429, {"Retry-After": "60"})
+    payload: dict | None = {}
+    if request.method == "POST":
+        body = b""
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > _BOARD_MAX_BYTES:
+                return _board_answer({"ok": False, "error": "too large"}, 413)
+        try:
+            payload = json.loads(body or b"{}")
+        except (ValueError, RecursionError):
+            payload = None
+        if not isinstance(payload, dict):
+            return _board_answer({"ok": False, "error": "Invalid JSON"}, 400)
+    try:
+        if request.method == "GET":
+            answer = await asyncio.to_thread(board_links.read, token)
+        elif card_id is None:
+            answer = await asyncio.to_thread(board_links.add, token, payload.get("title"), payload.get("owner"))
+        elif card_id.isascii() and card_id.isdigit() and len(card_id) < 16:
+            answer = await asyncio.to_thread(board_links.done, token, int(card_id))
+        else:
+            return _board_answer({"ok": False, "error": "not found"}, 404)
+    except board_links.Gone:
+        status = ratelimit.wrong_token_status(request)
+        return _board_answer(
+            {"ok": False, "error": "not found"}, status, {"Retry-After": "600"} if status == 429 else None
+        )
+    except NotFoundError as e:
+        return _board_answer({"ok": False, "error": str(e)}, 404)
+    except ValidationError as e:
+        return _board_answer({"ok": False, "error": str(e)}, 400)
+    except ConflictError as e:
+        return _board_answer({"ok": False, "error": str(e)}, 409)
+    except Exception:
+        logger.exception("Board link request failed")
+        return _board_answer({"ok": False, "error": "server error"}, 500)
+    return _board_answer(answer)

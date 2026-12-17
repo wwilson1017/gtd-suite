@@ -5,7 +5,7 @@ X-List (router.active_owner), same-origin non-GETs, no-store, no DELETE routes.
 
     GET  /notes[?q=&tag=&status=&limit=&offset=]   whole notes, pinned first
     POST /notes                                     a new note
-    GET  /notes/tags                                the active notes' tags, with counts
+    GET  /notes/tags                                the active notes' most used tags, with counts
     GET  /notes/{id}                                one note
     PUT  /notes/{id}                                edit, pin, colour, archive / restore;
                                                     title or body needs `version` (409 if stale)

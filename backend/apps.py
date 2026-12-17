@@ -50,14 +50,22 @@ APPS: dict[str, App] = {
         "Simple Sites",
         "Sites",
         "SITES_BASE_URL",
-        ("site_data_fields", "site_data", "site_files", "site_blobs", "sites"),
+        ("template_outputs", "site_data_fields", "site_data", "site_files", "site_blobs", "sites"),
     ),
     "notes": App("Notes GTD", "Notes", "NOTES_BASE_URL", ("notes",)),
     "brain": App(
         "Common Brain",
         "Brain",
         "BRAIN_BASE_URL",
-        ("brain_files", "brain_misses", "brain_ais", "brain_versions", "brain_pages", "brain_memories"),
+        (
+            "brain_contradictions",
+            "brain_files",
+            "brain_misses",
+            "brain_ais",
+            "brain_versions",
+            "brain_pages",
+            "brain_memories",
+        ),
     ),
 }
 ANCHOR = next(iter(APPS))

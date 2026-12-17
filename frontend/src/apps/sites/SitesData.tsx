@@ -88,9 +88,11 @@ export function SitesData({ site, onChanged }: { site: Site; onChanged: () => vo
               <option value="off">Off</option>
               <option value="collect">Collect</option>
               <option value="shared">Shared</option>
+              <option value="owner">Owner only</option>
             </select>
           </label>
           <p>Collect accepts visitor records; the page can read only owner records.</p>
+          <p>Owner only refuses visitor records; only your AI or a page holding the owner key writes.</p>
           <p>{SHARED_WARNING}</p>
           <div className="flex flex-wrap gap-2">
             <button type="button" className={button} disabled={busy} onClick={() => load()}>

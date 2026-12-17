@@ -111,11 +111,17 @@ async def _maintain() -> None:
 
     The cleanup runs only with open signup: a one-list server's list is its
     whole point, and deleting it while empty would let a stranger claim the
-    deployment. Sleeps first, so a crash loop cannot fill the volume with snapshots."""
+    deployment. Sleeps first: at least a minute, then until the newest snapshot is one
+    interval old (backup.due_in), so a crash loop cannot fill the volume with snapshots and
+    a run of deploys cannot keep putting the next one off."""
     last_daily = None
+    interval = settings.snapshot_interval()
+    wait = min(interval, max(60.0, backup.due_in(interval)))
     while True:
-        await asyncio.sleep(settings.snapshot_interval())
+        await asyncio.sleep(wait)
+        wait = settings.snapshot_interval()
         await asyncio.to_thread(backup.snapshot)
+        await asyncio.to_thread(backup.push)
         await asyncio.to_thread(_sweep_files)
         if last_daily is None or time.monotonic() - last_daily >= _DAILY_SECONDS:
             last_daily = time.monotonic()
@@ -241,6 +247,7 @@ class _ShortHost:
                     (len(parts) == 2 and method in ("GET", "HEAD"))
                     or (parts[2:] == ["unlock"] and method == "POST")
                     or (parts[2:] == ["data"] and method in ("GET", "POST", "OPTIONS"))
+                    or (parts[2:] == ["finish"] and method in ("POST", "OPTIONS"))
                 )
             )
             if not served:
@@ -248,9 +255,13 @@ class _ShortHost:
                     if len(parts) == 2 and not sites.ADDRESS_RE.fullmatch(parts[1]):
                         row = await asyncio.to_thread(sites.lookup_short, parts[1])
                         if row is not None:
-                            if method == "GET":
+                            if method == "GET" and row["kind"] == "link":  # a page counts its own view
                                 sites.count_view(row["id"])
-                            res = RedirectResponse(row["target"], status_code=302, headers=pages.PAGE_HEADERS)
+                            res = RedirectResponse(
+                                sites.short_target(row, scope.get("query_string", b"").decode("latin-1")),
+                                status_code=302,
+                                headers=pages.PAGE_HEADERS,
+                            )
                             return await res(scope, receive, send)
                     raw = scope.get("raw_path") or scope["path"].encode()
                     target = settings.app_base_url("sites") + raw.decode("latin-1")

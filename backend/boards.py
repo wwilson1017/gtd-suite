@@ -28,6 +28,7 @@ cannot overwrite what an agent just wrote.
 
 import datetime
 import json
+from collections.abc import Callable
 
 from backend.plans import caps as plan_caps
 from backend.plans import plans
@@ -864,15 +865,19 @@ def create_card(
     position=None,
     source: str = "ui",
     source_client: str | None = None,
+    guard: Callable | None = None,
     **extra,
 ) -> dict:
     """A card at the bottom of `column` (Triage when not given), or at `position`.
-    `extra`: starts_on, assignee_ids, labels, cover, repeat, template."""
+    `extra`: starts_on, assignee_ids, labels, cover, repeat, template. `guard(conn)` runs
+    first inside the write transaction, and raising there writes nothing (board_links)."""
     _check_fields(extra, frozenset({"starts_on", "assignee_ids", "labels", "cover", "repeat", "template"}))
     title = _name(title, "title")
     notes = common.validate_notes(notes)
     due_date = common.validate_due(due_date)
     with db.transaction() as conn:
+        if guard:
+            guard(conn)
         board = _board(conn, list_id, board_ref)
         if board["status"] != "active":
             raise ValidationError("This project is archived. Restore it first.")
@@ -1067,15 +1072,19 @@ def move_card(
     version: int | None = None,
     source: str = "ui",
     client: str | None = None,
+    guard: Callable | None = None,
 ) -> dict:
     """Move an active card to `column` (id, name, or "triage" / "not now" / "done")
     at `position` ('top', 'bottom' or a 0-based index; by default the bottom, or the
     top of Done), on or off hold there. A column name is looked up on the card's
     own board, or on `board` to move it to another project (its labels go with it,
     by name). Into Done completes the card; out of Done re-opens it. With `version`,
-    refused (ConflictError) when the card changed since, and nothing moves."""
+    refused (ConflictError) when the card changed since, and nothing moves. `guard(conn)`
+    runs first inside the write transaction, as in create_card."""
     spawned = None
     with db.transaction() as conn:
+        if guard:
+            guard(conn)
         card = get_card(list_id, card_id)
         _check_version(card, version)
         if card["status"] != "active":

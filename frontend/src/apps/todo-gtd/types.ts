@@ -144,6 +144,9 @@ export interface Session {
   /** The AI tools that have called the agent link, the latest caller first (Settings ›
    *  Connect your AI, and step 1 of the setup). Empty until one has. */
   ai_tools?: AiTool[];
+  /** Show the GitHub star line under Connect your AI's green status: hosted only, until the
+   *  person stars or closes it. */
+  star_nudge?: boolean;
   /** The account’s plan, as last synced from the payment service. */
   plan?: Level;
 }

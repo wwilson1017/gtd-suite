@@ -16,6 +16,7 @@ import {
   archiveAllCards,
   archivedCards,
   ARCHIVED_PAGE,
+  boardLink,
   cardTemplates,
   copyCard,
   createCard,
@@ -674,6 +675,12 @@ export function BoardPage() {
   const [archived, setArchived] = useState<Card[] | null>(null);
   const [labels, setLabels] = useState(false);
   const [addingHole, setAddingHole] = useState(false);
+  const [shareLink, setShareLink] = useState<string | null | undefined>(undefined);
+  const share = (action?: 'rotate' | 'off') =>
+    void boardLink(boardId, action).then(
+      (r) => setShareLink(r.url),
+      (e) => setError(apiErrorMessage(e, 'Could not change the share link.')),
+    );
   const [selected, setSelected] = useState<number[]>([]); // Trello's multi-select (CardSelection)
   const [notNow, setNotNow] = useState(false);
   const [doneOpen, setDoneOpen] = useStored<boolean>(`bc-done-${boardId}`, true);
@@ -996,6 +1003,7 @@ export function BoardPage() {
                   hidden: board.status !== 'active' || (board.wormholes?.length ?? 0) >= 4,
                   onClick: () => setAddingHole(true),
                 },
+                { label: 'Share link…', hidden: board.status !== 'active', onClick: () => share() },
                 {
                   label: view === 'board' ? 'Show as a table' : 'Show as a board',
                   onClick: () => setView(view === 'board' ? 'table' : 'board'),
@@ -1149,6 +1157,32 @@ export function BoardPage() {
 
         {selected.length > 0 && (
           <SelectionBar board={board} selected={selected} act={act} onClear={() => setSelected([])} />
+        )}
+        {shareLink !== undefined && (
+          <section aria-label="Share link" className="mt-4 max-w-xl rounded-lg border border-bc-line p-3 text-[14px]">
+            <p>
+              Anyone with this link can see this project&apos;s open cards (titles only), add a card and mark one done,
+              with no sign-in. A meeting page uses it.
+            </p>
+            {shareLink ? (
+              <input readOnly value={shareLink} aria-label="Share link address" className="bc-input mt-2" />
+            ) : (
+              <p className="mt-2 text-bc-subtle">The link is off.</p>
+            )}
+            <div className="mt-2 flex gap-3">
+              <button type="button" className="text-bc-blue underline" onClick={() => share('rotate')}>
+                {shareLink ? 'Make a new link (the old one stops)' : 'Turn it on'}
+              </button>
+              {shareLink && (
+                <button type="button" className="text-bc-unread underline" onClick={() => share('off')}>
+                  Turn it off
+                </button>
+              )}
+              <button type="button" className="underline" onClick={() => setShareLink(undefined)}>
+                Close
+              </button>
+            </div>
+          </section>
         )}
         {addingHole && (
           <AddWormhole

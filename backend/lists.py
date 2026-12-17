@@ -193,7 +193,7 @@ def get_list(list_id: int) -> dict | None:
         .execute(
             "SELECT id, account_no, name, agent_token, capture_token, tz, email, email_verified_at, "
             "created_at, last_used_at, review_started_at, disabled_at, apps, sites_own_host, "
-            "enhanced_security, agent_used_at, "
+            "enhanced_security, agent_used_at, star_nudge_at, "
             f"{plan_caps.ACCOUNT_COLUMNS} FROM lists WHERE id = ?",
             (list_id,),
         )
@@ -366,6 +366,15 @@ def start_review(list_id: int) -> None:
     keeps one stamp, not a start and a finish."""
     with db.transaction() as conn:
         conn.execute("UPDATE lists SET review_started_at = ? WHERE id = ?", (common.now_iso(), list_id))
+
+
+def star_nudge_done(list_id: int) -> None:
+    """The person starred the repo or closed the GitHub star line: it never shows again,
+    on any browser. The first stamp stays."""
+    with db.transaction() as conn:
+        conn.execute(
+            "UPDATE lists SET star_nudge_at = ? WHERE id = ? AND star_nudge_at IS NULL", (common.now_iso(), list_id)
+        )
 
 
 def touch(list_id: int, column: str = "last_used_at") -> None:

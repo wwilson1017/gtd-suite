@@ -199,9 +199,12 @@ def brain_start() -> dict:
     """Call this first in every conversation, before answering. Returns the rules
     every AI follows here, every memory (locked ones are the person's own words),
     the pages, what changed since you were last here, where things go across the
-    person's apps, and whether to set up or tidy the brain."""
+    person's apps, whether to set up or tidy the brain, and some days a `tickle`: one
+    question the brain cannot answer, to ask the person."""
     carried = _scope()
     results, mems = [], []
+    # One question a day across the brains this link carries; a single brain checks itself.
+    asked = len(carried) > 1 and store.tickled_today([b["id"] for b in carried])
     for b in carried:
         part = _place(b, store.start(b["id"], _by(), _apps_on.get(), restricted=bool(_folders())))
         if _read_key():
@@ -217,6 +220,18 @@ def brain_start() -> dict:
             part["set_up"] = (
                 "This brain is unnamed. Offer the naming interview in brain_onboard, then brain_setup with the person's agreement."
             )
+        tickle = part.pop("tickle", None)
+        # One question per chat, and none for a key that cannot record the ask.
+        if (
+            tickle
+            and not asked
+            and not any("tickle" in r for r in results)
+            and (_key.get() or {}).get("access") != "read"
+        ):
+            tickle["do"] = _prose(b, tickle["do"])  # the question itself is data
+            if len(carried) > 1:
+                tickle["do"] += f" Pass brain={b['folder']}; its pages' paths start with {b['folder']}/."
+            part["tickle"] = tickle
         results.append(part)
     shown, left = store._core(mems)
     out = (
@@ -257,7 +272,8 @@ def brain_search(
 ) -> dict:
     """Find memories and pages about something, best match first. Words match their
     other forms (invoice finds invoices), and a page holding only some of them still
-    shows, lower down. A search that nothing holds every word of is noted for the next
+    shows, lower down. Among close matches a locked memory, then an entry naming two or
+    more sources, comes before a lone claim; `backing` says how each result is backed. A search that nothing holds every word of is noted for the next
     tidy, so if the results don't answer it, ask the person and save the answer."""
     carried = _scope()
     found = store.search([b["id"] for b in carried], query, by=_by(), restricted=bool(_folders()), probe=probe)
@@ -561,11 +577,45 @@ def brain_changes(
 
 
 @_tool("Set up the brain", read_only=True, app="brain")
-def brain_onboard(brain: _arg(str | None, "Brain folder; defaults to the first brain") = None) -> dict:
+def brain_onboard(
+    guide: _arg(
+        str,
+        "'chats' for the steps to load an export of past conversations (Slack, Cliq, WhatsApp, email, support threads); empty for the set-up",
+    ) = "",
+    brain: _arg(str | None, "Brain folder; defaults to the first brain") = None,
+) -> dict:
     """The set-up script, once per AI: bring over what you know about the person,
     check it against the brain, ask about the gaps, and report. Call it when the
-    person says "set up my brain", or when brain_start says to offer it."""
+    person says "set up my brain", or when brain_start says to offer it.
+    With guide='chats' it returns the steps for turning an export of old chats into
+    sourced memories and pages, any time, and changes nothing."""
     b = _select(brain)
+    guide = guide.strip().lower()
+    if guide == "chats":
+        out = store.chat_import_script(b["id"], _by())
+        out["script"] = [_prose(b, step, "imports") for step in out["script"]]
+        if not b["settled_at"]:
+            # brain_start says nothing of this to a key or staff link, and brain_setup refuses them
+            out["script"].insert(
+                0,
+                "This brain has no name or rules yet, so nothing says what must stay out of it. Import nothing until it has them. "
+                + (
+                    "You cannot set them: ask the person to name this brain and set its rules in Common Brain, then call this guide again."
+                    if _key.get()
+                    else "Offer the naming interview in brain_onboard, call brain_setup with the person's agreement, then call this guide again."
+                ),
+            )
+        if len(_scope()) > 1:
+            out["script"][0] = (
+                f"This import is for {b['folder']}: pass brain={b['folder']} to brain_remember, and to "
+                "brain_onboard and brain_setup if this brain still needs its name and rules. brain_search takes "
+                f"no brain and searches them all: count only results marked brain {b['folder']}. " + out["script"][0]
+            )
+        answer = _place(b, out)
+        _read(b, "start")  # the guide carries the memories, as the set-up script does
+        return answer
+    if guide:
+        raise ValidationError("guide is 'chats', or empty for the set-up")
     out = store.onboard_script(b["id"], _by())
     out["script"] = [_prose(b, step) for step in out["script"]]
     if _key.get() and not b["settled_at"]:
@@ -585,7 +635,22 @@ def brain_onboard_done(brain: _arg(str | None, "Brain folder; defaults to the fi
     """Mark this AI's set-up done. Returns the one line the person pastes into
     this AI's custom instructions, so every chat starts with the brain."""
     b = _select(brain)
-    return store.onboarded(b["id"], _by())
+    out = store.onboarded(b["id"], _by())
+    if "top_questions" in out:
+        out["top_questions"] = _prose(b, out["top_questions"])
+    return out
+
+
+@_tool("Record a tickle", read_only=False, app="brain")
+def brain_tickle_record(
+    question: _arg(str, "The tickle's question, exactly as brain_start gave it"),
+    brain: _arg(str | None, "Brain folder; defaults to the first brain") = None,
+) -> dict:
+    """Record that you asked the person the `tickle` question from brain_start, whether
+    they answered or skipped it: it rests for five days, and no other question is
+    offered today. Save their answer first, with the usual write tools."""
+    b = _select(brain)
+    return store.tickle_record(b["id"], question, _by())
 
 
 @_tool("Tidy the brain", read_only=True, app="brain")
@@ -668,3 +733,52 @@ def brain_setup(
         raise ValidationError("Only the main agent link can set up a brain.")
     b = _select(brain)
     return store.setup(b["id"], name, description, rules, _by())
+
+
+def _entry(ref: str) -> tuple[dict, str, int]:
+    if re.fullmatch(r"memory:[0-9]+", ref):
+        ident = int(ref.split(":")[1])
+        return _item("memory", ident), "memory", ident
+    b, path = _split(ref)
+    return b, "page", store.get_page(b["id"], path=path)["id"]
+
+
+@_tool("Flag a disagreement", read_only=False, app="brain")
+def brain_contradiction_flag(
+    a: _arg(str, "An entry: memory:<id>, or a page path like people/maya"),
+    b: _arg(str, "An entry: memory:<id>, or a page path like people/maya"),
+    note: _arg(str, "One sentence saying what disagrees (up to 500 characters)"),
+) -> dict:
+    """Two entries say different things: do not pick one and do not merge them;
+    flag the pair. Both stay as they are, and every AI's brain_start shows the pair
+    until the person says which is right."""
+    brain, kind_a, id_a = _entry(a)
+    other, kind_b, id_b = _entry(b)
+    # simplification: a pair lives in one brain; a disagreement across brains is refused,
+    # since each brain has its own rules.
+    if brain["id"] != other["id"]:
+        raise ValidationError("Both entries must be in the same brain.")
+    out = _place(brain, store.flag_contradiction(brain["id"], (kind_a, id_a), (kind_b, id_b), note, by=_by()))
+    _read(brain, "curate")  # the pair carries both entries: a piece of the tidy-up queue
+    return out
+
+
+@_tool("Settle a disagreement", read_only=False, app="brain")
+def brain_contradiction_settle(
+    id: _arg(int, "The open pair's id from brain_start or brain_curate"),
+    keep: _arg(str, "'a' or 'b' keeps that side and archives the other; 'both' closes the pair"),
+    answer: _arg(str, "The person's answer (up to 500 characters)") = "",
+) -> dict:
+    """Call only with the person's own answer about an open pair: keep 'a' or 'b'
+    archives the other entry (history says what replaced it; a locked memory is
+    the person's to change in Common Brain). 'both' closes the pair without
+    changing either (not a real disagreement, or already corrected with the normal tools)."""
+    carried = _scope()
+    row = db.get_db().execute("SELECT brain_id FROM brain_contradictions WHERE id = ?", (id,)).fetchone()
+    if row:
+        for b in carried:
+            if row["brain_id"] == b["id"]:
+                out = _place(b, _plain(store.settle_contradiction, b["id"], id, keep, by=_by(), answer=answer))
+                _read(b, "curate")  # as brain_contradiction_flag
+                return out
+    raise NotFoundError("Contradiction not found")

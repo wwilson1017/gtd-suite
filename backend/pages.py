@@ -429,7 +429,11 @@ def _data_response(body=None, status=200, headers=None):
 
 
 @router.api_route("/{name}/data", methods=["GET", "POST", "OPTIONS"])
+@router.api_route("/{name}/finish", methods=["POST", "OPTIONS"])
 async def site_data(name: str, request: Request):
+    """A page's data address, and a builder page's Finish (sites.finish): the same CORS,
+    limits and body cap. A POST with X-Owner-Key to /data is an owner write (403 if wrong)."""
+
     def miss():
         status = ratelimit.wrong_token_status(request)
         return _data_response(
@@ -440,14 +444,15 @@ async def site_data(name: str, request: Request):
         return _data_response({"ok": False, "error": "not found"}, 404)
     if not _site_host(request) or not sites.ADDRESS_RE.fullmatch(name):
         return miss()
+    finishing = request.url.path.endswith("/finish")
     try:
         await asyncio.to_thread(sites._data_page, name)
         if request.method == "OPTIONS":
             return _data_response(
                 status=204,
                 headers={
-                    "Access-Control-Allow-Methods": "GET, POST",
-                    "Access-Control-Allow-Headers": "Content-Type",
+                    "Access-Control-Allow-Methods": "POST" if finishing else "GET, POST",
+                    "Access-Control-Allow-Headers": "Content-Type" if finishing else "Content-Type, X-Owner-Key",
                     "Access-Control-Max-Age": "600",
                 },
             )
@@ -462,12 +467,22 @@ async def site_data(name: str, request: Request):
                 body += chunk
                 if len(body) > sites.DATA_MAX_BYTES:
                     return _data_response({"ok": False, "error": "too large"}, 413)
-            answer = await asyncio.to_thread(sites.add_record, name, "visitor", body)
+            key = request.headers.get("x-owner-key")
+            if finishing:
+                answer = await asyncio.to_thread(sites.finish, name, body)
+            elif key is not None:
+                answer = await asyncio.to_thread(sites.add_record_owner_keyed, name, key, body)
+            else:
+                answer = await asyncio.to_thread(sites.add_record, name, "visitor", body)
         return _data_response(answer)
     except sites.NotFoundError:
         return miss()
-    except sites.DataFull:
-        return _data_response({"ok": False, "error": "full"}, 409)
+    except sites.OwnerKeyRefused as e:
+        return _data_response({"ok": False, "error": str(e)}, 403)
+    except (sites.DataFull, sites.FillConflict) as e:
+        return _data_response({"ok": False, "error": "full" if isinstance(e, sites.DataFull) else str(e)}, 409)
+    except sites.FillTooSoon as e:
+        return _data_response({"ok": False, "error": str(e)}, 429, {"Retry-After": "60"})
     except sites.DataTooLarge:
         return _data_response({"ok": False, "error": "too large"}, 413)
     except sites.ValidationError as e:
@@ -544,9 +559,9 @@ def root_file(name: str, request: Request):
     if _site_host(request):
         short = sites.lookup_short(name)
         if short is not None:
-            if request.method == "GET":
+            if request.method == "GET" and short["kind"] == "link":  # a page counts its own view
                 sites.count_view(short["id"])
-            return RedirectResponse(short["target"], status_code=302, headers=PAGE_HEADERS)
+            return RedirectResponse(sites.short_target(short, request.url.query), status_code=302, headers=PAGE_HEADERS)
     page = extension.page(name) if settings.open_signup() else None  # the extension's own pages
     if page is not None:
         return HTMLResponse(page)

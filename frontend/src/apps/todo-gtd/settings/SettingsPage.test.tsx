@@ -297,7 +297,7 @@ describe('useSetupOnFocus', () => {
   it('asks for the email again on focus while the AI step is still open', async () => {
     resetSession();
     api.getSession.mockResolvedValue({ ...SESSION, email: 'me@example.com' });
-    api.getAiTools.mockResolvedValue([]);
+    api.getAiTools.mockResolvedValue({ ai_tools: [], star_nudge: false });
     await act(async () => {
       await bootstrap();
     });

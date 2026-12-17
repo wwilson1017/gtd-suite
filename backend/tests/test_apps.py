@@ -98,6 +98,7 @@ def test_cleanup_keeps_a_list_used_only_in_another_app(suite):
 BOARD_TOOLS = {
     "board_list",
     "board_get",
+    "board_link",
     "board_create",
     "card_get",
     "card_create",

@@ -300,13 +300,13 @@ describe('the next-step button in the shell', () => {
     expect(getAiTools).not.toHaveBeenCalled(); // the session answer already said: none
 
     // The person comes back before anything has called, then once it has.
-    vi.mocked(getAiTools).mockResolvedValue([]);
+    vi.mocked(getAiTools).mockResolvedValue({ ai_tools: [], star_nudge: false });
     await focus();
     expect(step()!.getAttribute('aria-label')).toBe('Connect your AI');
     vi.mocked(getAiTools).mockRejectedValueOnce(new Error('offline'));
     await focus();
     expect(step()!.getAttribute('aria-label')).toBe('Connect your AI');
-    vi.mocked(getAiTools).mockResolvedValue([CLAUDE]);
+    vi.mocked(getAiTools).mockResolvedValue({ ai_tools: [CLAUDE], star_nudge: false });
     await focus();
     expect(step()!.getAttribute('aria-label')).toBe('Add your email');
     expect(getSession).toHaveBeenCalledTimes(loads); // the same page load throughout

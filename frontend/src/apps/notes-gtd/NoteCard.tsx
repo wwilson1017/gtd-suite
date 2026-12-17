@@ -19,6 +19,18 @@ export const NOTE_BG: Record<NoteColor, string> = {
   gray: 'bg-note-gray',
 };
 
+// A card clips at max-h-72, and a body runs to 1,000,000 characters: render only its
+// start (whole lines, so each checkbox keeps its offset in the full body) and the
+// first tags. The editor opens the whole note.
+const PREVIEW_CHARS = 3000;
+const PREVIEW_TAGS = 20;
+
+function preview(body: string): string {
+  if (body.length <= PREVIEW_CHARS) return body;
+  const cut = body.lastIndexOf('\n', PREVIEW_CHARS);
+  return body.slice(0, cut > 0 ? cut : PREVIEW_CHARS);
+}
+
 export const quickCls =
   'rounded-lg px-2 py-1 text-xs font-heading text-muted hover:bg-black/5 hover:text-charcoal disabled:opacity-40';
 
@@ -71,15 +83,18 @@ export function NoteCard({ note, onOpen, onToggle, onChange }: Props) {
     >
       {note.title && <h3 className="mb-1 font-heading text-base font-bold text-charcoal">{note.title}</h3>}
       <div className="max-h-72 overflow-hidden">
-        <Markdown body={note.body} onToggle={archived ? undefined : onToggle} />
+        <Markdown body={preview(note.body)} onToggle={archived ? undefined : onToggle} />
       </div>
       {note.tags.length > 0 && (
         <div className="mt-2 flex flex-wrap gap-1">
-          {note.tags.map((t) => (
+          {note.tags.slice(0, PREVIEW_TAGS).map((t) => (
             <span key={t} className="rounded-full bg-black/5 px-2 py-0.5 text-xs text-muted">
               #{t}
             </span>
           ))}
+          {note.tags.length > PREVIEW_TAGS && (
+            <span className="px-1 py-0.5 text-xs text-muted">+{note.tags.length - PREVIEW_TAGS} more</span>
+          )}
         </div>
       )}
       {note.edited_by && <p className="mt-2 text-xs text-muted">{editedBy(note)}</p>}
