@@ -5,7 +5,7 @@ import { InlineTitle } from '../../shared/inline-edit';
 import { createArea, listAreas, listProjects, listTodos, updateArea } from './api';
 import { TodoEditSheet } from './components/TodoEditSheet';
 import { TodoRow } from './components/TodoRow';
-import { useRowActions, useTodosChanged } from './hooks';
+import { trackLoad, useRowActions, useTodosChanged } from './hooks';
 import { todoPath } from './publicMode';
 import { EmptyState, LoadFailed, LoadingRows, TodoShell } from './TodoShell';
 import type { Todo, TodoArea, TodoProject } from './types';
@@ -37,12 +37,14 @@ export function AreasPage() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([
-      listAreas(),
-      listProjects('active'),
-      listTodos({ status: 'next_action', limit: 500 }),
-      listTodos({ status: 'someday_maybe', limit: 500 }),
-    ])
+    trackLoad(
+      Promise.all([
+        listAreas(),
+        listProjects('active'),
+        listTodos({ status: 'next_action', limit: 500 }),
+        listTodos({ status: 'someday_maybe', limit: 500 }),
+      ]),
+    )
       .then(([a, p, next, someday]) => {
         if (cancelled) return;
         setAreas(a);

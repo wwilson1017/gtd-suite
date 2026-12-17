@@ -7,7 +7,7 @@ import { todoPath } from './publicMode';
 import { LoadFailed, LoadingRows, TodoShell } from './TodoShell';
 import type { Todo, TodoProject } from './types';
 import { useTodoMeta } from './useTodoMeta';
-import { useTodosChanged } from './hooks';
+import { trackLoad, useTodosChanged } from './hooks';
 import { daysSince, formatAge } from './util';
 
 interface ReviewData {
@@ -47,17 +47,19 @@ export function ReviewPage() {
   };
 
   const load = () => {
-    Promise.all([
-      // Deferred next actions included — they still cover their project.
-      listTodos({ status: 'next_action', limit: 500, include_deferred: true }),
-      listTodos({ status: 'waiting_for', limit: 500 }),
-      listTodos({ status: 'delegated', limit: 500 }),
-      listProjects('active'),
-      // …and the next actions as the working list has them today, for "stale": a todo
-      // put away until a later date is not stale. The server leaves those out on the
-      // list's own date; sorting them here would mean guessing with this browser's.
-      listTodos({ status: 'next_action', limit: 500 }),
-    ])
+    trackLoad(
+      Promise.all([
+        // Deferred next actions included — they still cover their project.
+        listTodos({ status: 'next_action', limit: 500, include_deferred: true }),
+        listTodos({ status: 'waiting_for', limit: 500 }),
+        listTodos({ status: 'delegated', limit: 500 }),
+        listProjects('active'),
+        // …and the next actions as the working list has them today, for "stale": a todo
+        // put away until a later date is not stale. The server leaves those out on the
+        // list's own date; sorting them here would mean guessing with this browser's.
+        listTodos({ status: 'next_action', limit: 500 }),
+      ]),
+    )
       .then(([next, waiting, delegated, activeProjects, nextNow]) => {
         const stale = [...nextNow, ...waiting, ...delegated]
           .filter((t) => daysSince(t.updated_at) >= STALE_DAYS)

@@ -5,7 +5,7 @@ import { STATUS_META, TODO_STATUS_ORDER } from './constants';
 import { ContextRename } from './components/ContextRename';
 import { TodoEditSheet } from './components/TodoEditSheet';
 import { TodoRow } from './components/TodoRow';
-import { useRowActions, useTodosChanged } from './hooks';
+import { trackLoad, useRowActions, useTodosChanged } from './hooks';
 import { toast } from './toast';
 import { EmptyState, LoadFailed, LoadingRows, TodoShell } from './TodoShell';
 import type { Todo, TodoStatus } from './types';
@@ -39,7 +39,7 @@ export function SearchPage() {
     const fetchAll = query
       ? listTodos({ search: query, limit: 500 })
       : Promise.all(OPEN_STATUSES.map((s) => listTodos({ status: s, limit: 500 }))).then((lists) => lists.flat());
-    fetchAll
+    trackLoad(fetchAll)
       .then((results) => {
         if (cancelled) return;
         setTodos(results);

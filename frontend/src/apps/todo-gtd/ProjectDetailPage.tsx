@@ -10,7 +10,7 @@ import { isTypingTarget, projectNeighbours } from './projectNav';
 import { Logo } from './components/Logo';
 import { TodoEditSheet } from './components/TodoEditSheet';
 import { TodoRow } from './components/TodoRow';
-import { useRowActions, useTodosChanged } from './hooks';
+import { trackLoad, useRowActions, useTodosChanged } from './hooks';
 import { LoadFailed, LoadingRows, TodoShell } from './TodoShell';
 import type { Todo, TodoProject, TodoProjectStatus } from './types';
 import { withOwnArea } from './util';
@@ -91,12 +91,14 @@ export function ProjectDetailPage() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([
-      listProjects(),
-      // A project's own page shows its deferred todos too, each saying when it comes
-      // back — this is a record view, not a working list.
-      listTodos({ project: String(projectId), limit: 500, include_deferred: true }),
-    ])
+    trackLoad(
+      Promise.all([
+        listProjects(),
+        // A project's own page shows its deferred todos too, each saying when it comes
+        // back — this is a record view, not a working list.
+        listTodos({ project: String(projectId), limit: 500, include_deferred: true }),
+      ]),
+    )
       .then(([allProjects, items]) => {
         if (cancelled) return;
         const p = allProjects.find((x) => x.id === projectId) ?? null;

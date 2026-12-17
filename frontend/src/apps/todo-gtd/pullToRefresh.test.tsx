@@ -1,0 +1,212 @@
+// @vitest-environment jsdom
+//
+// Pulling down at the top of a list reloads it and the shared meta, with a spinner until
+// they answer. A short pull, a sideways or upward move, a page already scrolled, a sheet
+// over the list and a field with text in it all leave the gesture alone.
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const api = vi.hoisted(() => ({
+  getSession: vi.fn(),
+  getConfig: vi.fn(),
+  getFilters: vi.fn(),
+  listProjects: vi.fn(),
+  listTodos: vi.fn(),
+  todayTodos: vi.fn(),
+  updateTodo: vi.fn(),
+  createTodo: vi.fn(),
+}));
+vi.mock('./api', () => api);
+const projects = vi.hoisted(() => ({ getAssignments: vi.fn() }));
+vi.mock('../projects-gtd/api', async (original) => ({
+  ...(await original<typeof import('../projects-gtd/api')>()),
+  ...projects,
+}));
+
+import { notifyTodosChanged } from './hooks';
+import { NextActionsPage } from './NextActionsPage';
+import { bootstrap, resetSession } from './session';
+import { TodayPage } from './TodayPage';
+import { TodoShell } from './TodoShell';
+
+let container: HTMLDivElement;
+let root: Root;
+
+async function show(page: React.ReactNode) {
+  await act(async () => {
+    root.render(<MemoryRouter>{page}</MemoryRouter>);
+  });
+}
+
+async function touch(type: string, at: [number, number][], target: Element, cancelable = true) {
+  const e = new Event(type, { bubbles: true, cancelable });
+  Object.assign(e, { touches: at.map(([clientX, clientY]) => ({ clientX, clientY })) });
+  await act(async () => {
+    target.dispatchEvent(e);
+  });
+  return e;
+}
+
+/** One finger down at (100, 100), moved by (dx, dy), and lifted. Answers the move. */
+async function pull(dy: number, { dx = 0, on = container as Element } = {}) {
+  await touch('touchstart', [[100, 100]], on);
+  const move = await touch('touchmove', [[100 + dx, 100 + dy]], on);
+  await touch('touchend', [], on);
+  return move;
+}
+
+const spinner = () => container.querySelector('[aria-label="Refreshing"]');
+
+beforeEach(async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.clearAllMocks();
+  resetSession();
+  api.getSession.mockResolvedValue({ list_id: 7, state: 'active', email: null, apps: ['todo', 'projects'], caps: {} });
+  api.getConfig.mockResolvedValue({ app: 'todo', apps: {} });
+  api.getFilters.mockResolvedValue({ contexts: [], tags: [], status_counts: {} });
+  api.listProjects.mockResolvedValue([]);
+  api.listTodos.mockResolvedValue([]);
+  api.todayTodos.mockResolvedValue([]);
+  projects.getAssignments.mockResolvedValue({ todos: [], cards: [] });
+  await bootstrap();
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+afterEach(async () => {
+  await act(async () => {
+    root.unmount();
+  });
+  container.remove();
+  vi.useRealTimers();
+  Object.assign(window, { scrollY: 0 });
+});
+
+describe('pull to refresh', () => {
+  it('reloads the list and the meta, and spins until they answer', async () => {
+    await show(<TodayPage />);
+    vi.useFakeTimers();
+    api.todayTodos.mockClear();
+    api.getFilters.mockClear();
+
+    const move = await pull(150);
+    expect(move.defaultPrevented).toBe(true);
+    expect(api.todayTodos).toHaveBeenCalledTimes(1);
+    expect(api.getFilters).toHaveBeenCalledTimes(1);
+    expect(spinner()).not.toBeNull();
+
+    // A second pull while it spins asks for nothing more.
+    await pull(150);
+    expect(api.todayTodos).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(spinner()).toBeNull();
+  });
+
+  it('spins until a slow list has answered, even after the meta has, and stops when it fails', async () => {
+    await show(<TodayPage />);
+    vi.useFakeTimers();
+    let answer!: (todos: unknown[]) => void;
+    api.todayTodos.mockReturnValueOnce(new Promise((r) => (answer = r)));
+    const later = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+
+    await pull(150);
+    await later(5000);
+    expect(spinner()).not.toBeNull();
+    await act(async () => answer([]));
+    await later(0);
+    expect(spinner()).toBeNull();
+
+    api.todayTodos.mockRejectedValueOnce(new Error('offline'));
+    await pull(150);
+    await later(600);
+    expect(spinner()).toBeNull();
+    expect(container.textContent).toContain("Couldn't load todos.");
+  });
+
+  it('leaves every other gesture alone', async () => {
+    await show(<TodayPage />);
+    api.todayTodos.mockClear();
+
+    await pull(60); // let go too soon
+    expect((await pull(-150)).defaultPrevented).toBe(false);
+    expect((await pull(150, { dx: 200 })).defaultPrevented).toBe(false);
+
+    Object.assign(window, { scrollY: 40 });
+    expect((await pull(150)).defaultPrevented).toBe(false);
+    Object.assign(window, { scrollY: 0 });
+
+    // Two fingers are a pinch.
+    await touch('touchstart', [[100, 100]], container);
+    await touch(
+      'touchstart',
+      [
+        [100, 100],
+        [200, 100],
+      ],
+      container,
+    );
+    await touch('touchmove', [[100, 250]], container);
+    await touch('touchend', [], container);
+
+    // A scroll the browser has already taken.
+    await touch('touchstart', [[100, 100]], container);
+    await touch('touchmove', [[100, 250]], container, false);
+    await touch('touchend', [], container);
+
+    // A box inside the page, scrolled down.
+    const scrolled = container.appendChild(document.createElement('div'));
+    scrolled.scrollTop = 30;
+    expect((await pull(150, { on: scrolled })).defaultPrevented).toBe(false);
+    scrolled.remove();
+
+    // A sheet over the list.
+    const sheet = container.appendChild(document.createElement('div'));
+    sheet.style.position = 'fixed';
+    expect((await pull(150, { on: sheet.appendChild(document.createElement('p')) })).defaultPrevented).toBe(false);
+    sheet.remove();
+
+    expect(api.todayTodos).not.toHaveBeenCalled();
+  });
+
+  it('waits while there is text in the field being typed in', async () => {
+    await show(<TodayPage />);
+    api.todayTodos.mockClear();
+    const field = container.appendChild(document.createElement('input'));
+    field.value = 'Call the den';
+    field.focus();
+    await pull(150);
+    expect(api.todayTodos).not.toHaveBeenCalled();
+
+    field.value = '';
+    await pull(150);
+    expect(api.todayTodos).toHaveBeenCalledTimes(1);
+    field.remove();
+  });
+
+  it("reloads To Do's Projects GTD rows, which an undo leaves alone", async () => {
+    await show(<NextActionsPage />);
+    projects.getAssignments.mockClear();
+    await act(async () => notifyTodosChanged());
+    expect(projects.getAssignments).not.toHaveBeenCalled();
+    await pull(150);
+    expect(projects.getAssignments).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not on Settings, which has no list', async () => {
+    await show(
+      <TodoShell active="connect" hideQuickAdd>
+        <p>settings</p>
+      </TodoShell>,
+    );
+    expect((await pull(150)).defaultPrevented).toBe(false);
+  });
+});

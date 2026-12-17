@@ -18,6 +18,7 @@ import {
 } from '../projects-gtd/api';
 import type { Card, Item } from '../projects-gtd/types';
 import { Logo } from './components/Logo';
+import { trackLoad, useListRefresh } from './hooks';
 import { useCrossAppHref } from './hop';
 import { useSession } from './session';
 import { useListTz } from './useTodoMeta';
@@ -88,7 +89,7 @@ export function FromProjects({ search, facets }: { search: string; facets: boole
   // An extra: when it cannot be read, the page shows without it. Answers whether it was read.
   const load = useCallback(
     () =>
-      getAssignments().then(
+      trackLoad(getAssignments()).then(
         (mine) => {
           setRows(toRows(mine));
           return true;
@@ -100,6 +101,11 @@ export function FromProjects({ search, facets }: { search: string; facets: boole
   useEffect(() => {
     if (on) void load();
   }, [on, load]);
+  // Not on Todo's undo, which would take away the checked rows and their own Undo.
+  const refresh = useCallback(() => {
+    if (on) void load();
+  }, [on, load]);
+  useListRefresh(refresh);
 
   const patch = (key: string, change: Partial<Row>) =>
     setRows((all) => all.map((r) => (r.key === key ? { ...r, ...change } : r)));
