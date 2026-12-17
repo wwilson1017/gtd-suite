@@ -12,6 +12,7 @@ import { SourceLabel } from './SourceLabel';
 import { useTriageLayout } from '../triageLayout';
 import { InlineTitle } from '../../../shared/inline-edit';
 import { useAutoSave } from '../../../shared/autosave';
+import { NoteLinks } from './NoteLinks';
 
 interface Props {
   todo: Todo;
@@ -853,6 +854,7 @@ export function TriageCard({ todo, projects, contexts, onProcessed, onChanged, o
               className={`${inputCls} block min-h-16 w-full`}
               aria-label="Notes"
             />
+            <NoteLinks notes={notesDraft} />
             {/* Who it involves — worth settling while clarifying, since "who" is half of
             what makes a waiting-for or an agenda item findable later. */}
             <span className={`${fieldCls} mt-3`}>Tags</span>
