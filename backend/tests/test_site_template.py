@@ -110,6 +110,15 @@ def test_one_page_per_date_taken_down_refuses_deleted_makes_new(kit):
     assert fresh["url"] not in (first["url"], other["url"])
 
 
+def test_a_refill_puts_back_html_on_a_page_switched_to_markdown(kit):
+    first = finish(kit.builder, {"date": "2026-11-30", "v": 1})
+    (out_id,) = [s["id"] for s in sites.list_sites(kit.lid) if s["address"] == first["url"]]
+    sites.update(kit.lid, out_id, content="# Notes", fmt="markdown")
+    finish(kit.builder, {"date": "2026-11-30", "v": 2})
+    out = sites.get_site(kit.lid, out_id)
+    assert out["format"] == "html" and '"v": 2' in out["content"]
+
+
 def test_a_failure_after_the_insert_rolls_everything_back(kit):
     lid = kit.lid
     limit = sites.caps(lid)["page_bytes"]
