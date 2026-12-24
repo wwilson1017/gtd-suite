@@ -575,6 +575,8 @@ def test_folder_history_starts_at_commit_and_restores_the_manifest(store, accoun
     assert sites.history(account, sid) == []
     with pytest.raises(NotFoundError):
         sites.get_version(account, sid, 1)
+    with pytest.raises(NotFoundError):
+        sites.restore(account, sid, 1)
     freeze("2026-11-01T12:01:00")
     page = publish(store, account, data, title="First", source="agent", source_client="Finisher")
     assert page["id"] == sid and page["version"] == 1

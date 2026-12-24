@@ -179,10 +179,18 @@ describe('Sites', () => {
 
   it('says so when a folder has not finished its first upload', async () => {
     api.listSiteVersions.mockResolvedValue({ versions: [] });
-    await show({}, [{ ...PAGE, version: 1 }]);
+    await show({}, [{ ...PAGE, version: 1, file_count: 0 }]);
     await act(async () => button('History · v1').click());
     expect(host.textContent).toContain('Nothing published yet.');
     expect(host.textContent).not.toContain('Loading history');
+    api.listSiteVersions.mockResolvedValue({ versions: [{ ...current, version: 1 }] });
+    api.updateSite.mockResolvedValue({ ...PAGE, version: 1 });
+    api.listSites.mockResolvedValue({
+      sites: [{ ...PAGE, version: 1, file_count: 2 }],
+      caps: { pages: 5, links: 0 },
+    });
+    await act(async () => button('Take down').click());
+    expect(host.textContent).toContain('v1 · New title');
   });
 
   it('only offers restore for folder versions whose files are kept and never shows source for them', async () => {

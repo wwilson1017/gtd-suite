@@ -13,7 +13,8 @@ export function SitesHistory({ site, onChanged }: { site: Site; onChanged: () =>
       <button type="button" className={button} aria-expanded={open} onClick={() => setOpen(!open)}>
         History · v{site.version ?? 1}
       </button>
-      {open && <Versions key={site.version} id={site.id} onChanged={onChanged} />}
+      {/* A folder's first upload keeps version 1, so its file count counts too. */}
+      {open && <Versions key={`${site.version}-${site.file_count}`} id={site.id} onChanged={onChanged} />}
     </div>
   );
 }

@@ -1009,10 +1009,10 @@ def restore(list_id: int, site_id, version: int, by: str = YOU) -> dict:
     """Bring content, format and title back as one more version, without republishing."""
     with db.transaction() as conn:
         row = _row(conn, list_id, site_id, "page")
-        if version == row["version"]:
+        replaced = _files_json(conn, site_id) if row["layout"] == "files" else row["body"]
+        if version == row["version"] and (row["layout"] == "body" or replaced):
             return _view(row, _shows_views(conn, list_id))
         old = _old_version(conn, row, version)
-        replaced = _files_json(conn, site_id) if row["layout"] == "files" else row["body"]
         if old["body"] == replaced and all(old[k] == row[k] for k in ("layout", "format", "title", "legacy_path")):
             return _view(row, _shows_views(conn, list_id))
         if old["layout"] == "body":
