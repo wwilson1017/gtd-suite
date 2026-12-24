@@ -65,10 +65,10 @@ async function click(name: string, detail = 1) {
     button(name).dispatchEvent(new MouseEvent('click', { bubbles: true, detail }));
   });
 }
-async function pointer(type: string, x: number, target = button(), pointerType = 'mouse') {
+async function pointer(type: string, x: number, target: EventTarget = button(), pointerType = 'mouse', pointerId = 1) {
   await act(async () => {
     const event = new MouseEvent(type, { bubbles: true, clientX: x, button: 0 });
-    Object.defineProperties(event, { pointerId: { value: 1 }, pointerType: { value: pointerType } });
+    Object.defineProperties(event, { pointerId: { value: pointerId }, pointerType: { value: pointerType } });
     target.dispatchEvent(event);
   });
 }
@@ -185,6 +185,15 @@ describe('timeline interactions', () => {
     expect(host.querySelector('[aria-busy]')?.getAttribute('aria-busy')).toBe('false');
     expect(setError).not.toHaveBeenCalledWith(expect.stringMatching(/./));
   });
+  it.each([{ status: 'archived' as const }, { board_id: 2 }])(
+    'reloads without writing when the sheet just took the card off the board: %o',
+    async (change) => {
+      vi.mocked(savedRecord).mockReturnValueOnce({ ...CARD, ...change, version: 8 });
+      await drag();
+      expect(api.updateCard).not.toHaveBeenCalled();
+      expect(reload).toHaveBeenCalledOnce();
+    },
+  );
   it('only shifts the remaining date when the draft removed one', async () => {
     await render([{ ...CARD, starts_on: '2026-11-09' }]);
     vi.mocked(savedRecord).mockReturnValueOnce({ ...CARD, starts_on: '2026-11-09', due_date: null, version: 8 });
@@ -233,12 +242,19 @@ describe('timeline interactions', () => {
   it('cancels when the browser reports lost capture on the document', async () => {
     await pointer('pointerdown', 100);
     await pointer('pointermove', 120);
-    await act(async () => {
-      document.dispatchEvent(new Event('lostpointercapture'));
-    });
+    await pointer('lostpointercapture', 120, document);
     expect(button().title).toBe('Ship: 2026-11-11 – 2026-11-11');
     await pointer('pointerup', 120);
     expect(api.updateCard).not.toHaveBeenCalled();
+  });
+  it('keeps dragging when a second finger touches and leaves the same bar', async () => {
+    await pointer('pointerdown', 100, button(), 'touch');
+    await pointer('pointermove', 120, button(), 'touch');
+    for (const type of ['pointerdown', 'pointerup', 'lostpointercapture', 'pointercancel'])
+      await pointer(type, 300, button(), 'touch', 2);
+    expect(button().title).toBe('Ship: 2026-11-13 – 2026-11-13');
+    await pointer('pointerup', 120, button(), 'touch');
+    expect(api.updateCard).toHaveBeenCalledExactlyOnceWith(1, { due_date: '2026-11-13', version: 7 });
   });
   it('lets a new press replace a drag whose release never arrived', async () => {
     const other = { ...CARD, id: 2, title: 'Other' };

@@ -101,8 +101,9 @@ export function CardTimelineView({
     };
     // On the document: a bar taken off the page loses its capture there, not on itself.
     // A bar replaced by a newer press reports its loss late; that must not end the new drag.
-    const lost = (e: Event) => {
-      if (drag.current && (e.target === document || e.target === drag.current.bar)) cancel();
+    const lost = (e: PointerEvent) => {
+      const d = drag.current;
+      if (d?.pointerId === e.pointerId && (e.target === document || e.target === d.bar)) cancel();
     };
     document.addEventListener('keydown', escape);
     document.addEventListener('lostpointercapture', lost);
@@ -133,7 +134,8 @@ export function CardTimelineView({
       await savedFirst(key);
       const saved = savedRecord<Card>(key);
       const current = saved && saved.version > card.version ? saved : card;
-      if (!cardSpan(current)) return;
+      // The sheet can archive or move a card before the board reloads: its bar is stale then.
+      if (current.status !== 'active' || current.board_id !== board.id || !cardSpan(current)) return;
       await updateCard(card.id, {
         ...(current.starts_on ? { starts_on: shiftYmd(current.starts_on, days) } : {}),
         ...(current.due_date ? { due_date: shiftYmd(current.due_date, days) } : {}),
@@ -269,7 +271,9 @@ export function CardTimelineView({
                           if (d.moved && d.days !== 0 && board.status === 'active') void save(d.card, d.days);
                           else setPreview(null);
                         }}
-                        onPointerCancel={cancel}
+                        onPointerCancel={(e) => {
+                          if (drag.current?.pointerId === e.pointerId) cancel();
+                        }}
                       >
                         <span className={narrow ? 'sr-only' : ''}>{card.title}</span>
                       </button>
