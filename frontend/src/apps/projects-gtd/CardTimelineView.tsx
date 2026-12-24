@@ -1,6 +1,6 @@
 // Projects GTD — Trello's Timeline view: cards by start and due date, grouped
 // by column, with zoom, an unscheduled list and dragging to shift their dates.
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { apiErrorMessage } from '../../core/api/client';
 import { savedRecord } from '../../shared/autosave/useDraft';
 import { updateCard } from './api';
@@ -54,7 +54,7 @@ export function windowFor(zoom: Zoom, center: Date): { start: Date; end: Date; t
   };
 }
 
-type Drag = { card: Card; pointerId: number; x: number; width: number; days: number; moved: boolean };
+type Drag = { card: Card; bar: HTMLElement; pointerId: number; x: number; width: number; days: number; moved: boolean };
 const dateLabel = (date: Date) => date.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 
 export function CardTimelineView({
@@ -99,9 +99,22 @@ export function CardTimelineView({
     const escape = (e: KeyboardEvent) => {
       if (e.key === 'Escape') cancel();
     };
+    // On the document: a bar taken off the page loses its capture there, not on itself.
+    // A bar replaced by a newer press reports its loss late; that must not end the new drag.
+    const lost = (e: Event) => {
+      if (drag.current && (e.target === document || e.target === drag.current.bar)) cancel();
+    };
     document.addEventListener('keydown', escape);
-    return () => document.removeEventListener('keydown', escape);
+    document.addEventListener('lostpointercapture', lost);
+    return () => {
+      document.removeEventListener('keydown', escape);
+      document.removeEventListener('lostpointercapture', lost);
+    };
   }, []);
+  // A filter, reload or window change can remove the bar mid-drag, and its release with it.
+  useLayoutEffect(() => {
+    if (drag.current && !drag.current.bar.isConnected) cancel();
+  });
 
   // A phone shows part of the window: bring today into view when the window changes or Today is pressed again.
   useEffect(() => {
@@ -114,6 +127,7 @@ export function CardTimelineView({
   const save = async (card: Card, days: number) => {
     savingRef.current = true;
     setSaving(true);
+    setError('');
     try {
       const key = `card:${card.id}`;
       await savedFirst(key);
@@ -200,7 +214,7 @@ export function CardTimelineView({
                   const left = pct(a),
                     right = pct(shiftYmd(b, 1));
                   const color = card.labels?.[0]?.color || column.color;
-                  const late = !!card.due_date && card.due_date < today && !card.completed;
+                  const late = !!card.due_date && b < today && !card.completed;
                   const narrow = right - left < 10; // too short for its title: the title sits beside it
                   return (
                     <div key={card.id} className="relative h-9">
@@ -219,12 +233,23 @@ export function CardTimelineView({
                           suppressClick.current = false;
                         }}
                         onPointerDown={(e) => {
-                          if (e.button !== 0 || drag.current || savingRef.current || board.status !== 'active') return;
+                          if (e.button !== 0 || savingRef.current || board.status !== 'active') return;
+                          // The same pointer pressing again means its last release never arrived.
+                          if (drag.current && drag.current.pointerId !== e.pointerId) return;
                           const width = inner.current?.getBoundingClientRect().width ?? 0;
                           if (!width) return;
                           suppressClick.current = false;
-                          drag.current = { card, pointerId: e.pointerId, x: e.clientX, width, days: 0, moved: false };
-                          e.currentTarget.setPointerCapture(e.pointerId);
+                          const bar = e.currentTarget;
+                          bar.setPointerCapture(e.pointerId);
+                          drag.current = {
+                            card,
+                            bar,
+                            pointerId: e.pointerId,
+                            x: e.clientX,
+                            width,
+                            days: 0,
+                            moved: false,
+                          };
                         }}
                         onPointerMove={(e) => {
                           const d = drag.current;
@@ -245,9 +270,6 @@ export function CardTimelineView({
                           else setPreview(null);
                         }}
                         onPointerCancel={cancel}
-                        onLostPointerCapture={() => {
-                          if (drag.current) cancel();
-                        }}
                       >
                         <span className={narrow ? 'sr-only' : ''}>{card.title}</span>
                       </button>

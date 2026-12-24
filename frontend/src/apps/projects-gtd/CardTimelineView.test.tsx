@@ -183,7 +183,7 @@ describe('timeline interactions', () => {
     expect(reload).toHaveBeenCalledOnce();
     expect(button().title).toBe('Ship: 2026-11-09 – 2026-11-11');
     expect(host.querySelector('[aria-busy]')?.getAttribute('aria-busy')).toBe('false');
-    expect(setError).not.toHaveBeenCalled();
+    expect(setError).not.toHaveBeenCalledWith(expect.stringMatching(/./));
   });
   it('only shifts the remaining date when the draft removed one', async () => {
     await render([{ ...CARD, starts_on: '2026-11-09' }]);
@@ -200,6 +200,56 @@ describe('timeline interactions', () => {
     expect(setError).toHaveBeenCalledWith('Card changed.');
     expect(reload).toHaveBeenCalledOnce();
     expect(button().title).toBe('Ship: 2026-11-11 – 2026-11-11');
+  });
+  it('clears the previous save error when a retry starts', async () => {
+    api.updateCard.mockRejectedValueOnce(new ApiError(409, null, 'Card changed.'));
+    await drag();
+    expect(setError).toHaveBeenLastCalledWith('Card changed.');
+    await drag();
+    expect(api.updateCard).toHaveBeenCalledTimes(2);
+    expect(setError).toHaveBeenLastCalledWith('');
+  });
+  it.each(['filter', 'column change', 'window change'])(
+    'cancels a drag when a %s removes its bar, so the next click only opens',
+    async (how) => {
+      const other = { ...CARD, id: 2, title: 'Other', starts_on: '2026-01-01', due_date: '2027-12-01' };
+      await render([CARD, other]);
+      await pointer('pointerdown', 100);
+      await pointer('pointermove', 120);
+      if (how === 'filter') await render([other]);
+      else if (how === 'column change') await render([{ ...CARD, column_id: 2 }, other]);
+      else for (let i = 0; i < 3; i++) await click('Next →');
+      // The release lands on no bar; the mouse then clicks another one with the same pointer id.
+      await pointer('pointerdown', 300, button('Other'));
+      await pointer('pointerup', 300, button('Other'));
+      await click('Other');
+      expect(api.updateCard).not.toHaveBeenCalled();
+      expect(onOpen).toHaveBeenCalledWith(other);
+      await render([CARD, other]);
+      await click('Today');
+      expect(button().title).toBe('Ship: 2026-11-11 – 2026-11-11');
+    },
+  );
+  it('cancels when the browser reports lost capture on the document', async () => {
+    await pointer('pointerdown', 100);
+    await pointer('pointermove', 120);
+    await act(async () => {
+      document.dispatchEvent(new Event('lostpointercapture'));
+    });
+    expect(button().title).toBe('Ship: 2026-11-11 – 2026-11-11');
+    await pointer('pointerup', 120);
+    expect(api.updateCard).not.toHaveBeenCalled();
+  });
+  it('lets a new press replace a drag whose release never arrived', async () => {
+    const other = { ...CARD, id: 2, title: 'Other' };
+    await render([CARD, other]);
+    await pointer('pointerdown', 100);
+    await pointer('pointermove', 120);
+    await pointer('pointerdown', 100, button('Other'));
+    await pointer('lostpointercapture', 100);
+    await pointer('pointermove', 120, button('Other'));
+    await pointer('pointerup', 120, button('Other'));
+    expect(api.updateCard).toHaveBeenCalledExactlyOnceWith(2, { due_date: '2026-11-13', version: 7 });
   });
   it('blocks another drag during both save and reload', async () => {
     let finishSave!: (card: Card) => void, finishReload!: () => void;
@@ -280,6 +330,24 @@ describe('timeline drawing', () => {
     expect(button('Finished').className).not.toContain('border-bc-unread');
     await render([done]);
     expect(host.textContent).not.toContain('Ship');
+  });
+  it('marks a dragged bar late by its previewed due date', async () => {
+    await render([{ ...CARD, due_date: '2026-11-10' }]);
+    await pointer('pointerdown', 100);
+    await pointer('pointermove', 120);
+    expect(button().title).toBe('Ship: 2026-11-12 – 2026-11-12');
+    expect(button().className).not.toContain('border-bc-unread');
+    await pointer('pointermove', 90);
+    expect(button().title).toBe('Ship: 2026-11-09 – 2026-11-09 (late)');
+    await pointer('pointercancel', 90);
+    await render([CARD]);
+    await pointer('pointerdown', 100);
+    await pointer('pointermove', 80);
+    expect(button().title).toBe('Ship: 2026-11-09 – 2026-11-09 (late)');
+    expect(button().className).toContain('border-bc-unread');
+    await pointer('pointercancel', 80);
+    await render([{ ...CARD, starts_on: '2026-11-10', due_date: null }]);
+    expect(button().title).toBe('Ship: 2026-11-10 – 2026-11-10');
   });
   it('includes the due day and clamps bars at the exclusive window edges', async () => {
     await click('Weeks');
