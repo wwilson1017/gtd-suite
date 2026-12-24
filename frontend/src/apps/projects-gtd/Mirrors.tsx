@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { apiErrorMessage } from '../../core/api/client';
+import { inTurn } from '../../shared/autosave/useDraft';
 import { mirrorCard } from './api';
 import type { First, Run } from './CardSheet';
 import type { Board, BoardSummary, Card, Column } from './types';
@@ -31,7 +32,8 @@ export function MirrorList({
   if (!mirrors.length) return null;
   const change = async (card: Card, to: { column_id?: number; remove?: boolean }) => {
     try {
-      await mirrorCard(card.id, { project_id: board.id, ...to });
+      // The sheet keeps a copy of a card just saved, and a mirror leaves the card's version alone.
+      await inTurn(`card:${card.id}`, () => mirrorCard(card.id, { project_id: board.id, ...to }));
     } catch (e) {
       setError(apiErrorMessage(e, 'Could not change the mirror.'));
     }

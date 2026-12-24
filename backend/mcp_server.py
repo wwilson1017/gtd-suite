@@ -1119,7 +1119,7 @@ def card_archive(
     id: _arg(int, _ID.format("Card")),
     restore: _arg(bool, "true brings an archived card back") = False,
     mirror_on: _arg(
-        str,
+        str | None,
         "Project id or name. Archive only the mirror there. With restore, bring that mirror back.",
     ) = None,
 ) -> dict:

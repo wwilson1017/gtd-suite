@@ -186,14 +186,16 @@ async def test_an_agent_mirrors_a_card_and_takes_the_mirror_off(connect, made):
         assert out["card"]["mirrors"] == [] and out["card"]["status"] == "active"
         out = await call(c, "card_archive", id=card["id"], mirror_on="Shop", restore=True)
         assert len(out["card"]["mirrors"]) == 1
-        for args in ({"mirror_on": ""}, {"mirror_on": None}, {"mirror": "Shop"}):
+        for args in ({"mirror_on": ""}, {"mirror_on": " "}, {"mirror": "Shop"}):
             with pytest.raises(ToolError):
                 await call(c, "card_archive", id=card["id"], **args)
             assert boards.get_card(made["list_id"], card["id"])["status"] == "active"
         with pytest.raises(ToolError):
             await call(c, "card_move", id=card["id"], column="done", mirror="false")
         assert not boards.get_card(made["list_id"], card["id"])["completed"]
-        assert (await call(c, "card_archive", id=card["id"]))["card"]["status"] == "archived"
+        # A client that sends every default (null) archives the card itself, as with no mirror_on.
+        out = await call(c, "card_archive", id=card["id"], restore=False, mirror_on=None)
+        assert out["card"]["status"] == "archived"
 
 
 @pytest.mark.anyio

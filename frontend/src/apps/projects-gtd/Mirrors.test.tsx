@@ -241,6 +241,19 @@ describe('MirrorList', () => {
     expect(api.mirrorCard).toHaveBeenCalledWith(7, { project_id: 2, remove: true });
     expect(reload).toHaveBeenCalledTimes(1);
   });
+  it('shows the sheet the placement as the menu left it, right after a save in the sheet', async () => {
+    api.mirrorCard.mockResolvedValueOnce({ ...CARD, mirrors: [MIRROR] });
+    await tools();
+    await choose('Mirror on project', '2');
+    await click('Mirror it there');
+    expect(host.textContent).toContain('Also on Shop › Triage');
+    await act(async () => root.render(null));
+    await tiles();
+    await click('Mirror of Order tile options');
+    await click('Remove from this board');
+    await tools();
+    expect(host.textContent).not.toContain('Also on Shop');
+  });
   it('reports errors and reloads after a failed menu action', async () => {
     api.mirrorCard.mockRejectedValue(new Error('offline'));
     await tiles();
