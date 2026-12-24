@@ -458,7 +458,11 @@ def test_republishing_the_old_data_snippet_keeps_a_legacy_page_on_its_path(hoste
     assert browser.get(old_url(page)).status_code == 200
     assert sites.publish(hosted, "New", site_id=page["id"])["address"] == page["address"]
     assert row(page)["legacy_path"] == 0
-    assert sites.restore(hosted, page["id"], 1)["address"] == old_url(page)
+    original = sites.get_version(hosted, page["id"], 1)["content"]
+    assert sites.publish(hosted, original, site_id=page["id"])["address"] == page["address"]  # same body, own host
+    before = sites.get_site(hosted, page["id"])["version"]
+    restored = sites.restore(hosted, page["id"], 1)
+    assert restored["address"] == old_url(page) and restored["version"] == before + 1
     assert row(page)["legacy_path"] == 1
     assert browser.get(old_url(page)).status_code == 200
 

@@ -889,7 +889,8 @@ def _version_in(conn, row, fields: dict, by: str, replaced=None, *, keep: bool =
     """File the replaced state, stamp the next version in fields and prune inside the write."""
     if row["kind"] != "page":
         return False
-    same = all(fields.get(k, row[k]) == row[k] for k in ("layout", "title", "format"))
+    # legacy_path too: the address decides whether an old data page's script reaches its records.
+    same = all(fields.get(k, row[k]) == row[k] for k in ("layout", "title", "format", "legacy_path"))
     if same and "body" not in fields:
         return False
     layout = fields.get("layout", row["layout"])
@@ -961,7 +962,8 @@ def _versions_in(conn, list_id: int, site_id, version=None) -> list[dict]:
     if version is None or version == row["version"]:
         current = _current(row)
         current["body"] = _files_json(conn, site_id) if row["layout"] == "files" else row["body"]
-        versions.append(current)
+        if row["layout"] == "body" or current["body"]:  # not a folder still waiting for its first upload
+            versions.append(current)
     if version is None:
         older = conn.execute(
             "SELECT version, layout, title, format, size AS bytes, by, at, "
@@ -992,7 +994,7 @@ def _versions_in(conn, list_id: int, site_id, version=None) -> list[dict]:
 
 
 def history(list_id: int, site_id) -> list[dict]:
-    """A page's versions, newest first, without content."""
+    """A page's versions, newest first, without content. None before a folder's first upload is done."""
     with db.transaction() as conn:
         return _versions_in(conn, list_id, site_id)
 
@@ -1011,7 +1013,7 @@ def restore(list_id: int, site_id, version: int, by: str = YOU) -> dict:
             return _view(row, _shows_views(conn, list_id))
         old = _old_version(conn, row, version)
         replaced = _files_json(conn, site_id) if row["layout"] == "files" else row["body"]
-        if old["body"] == replaced and all(old[k] == row[k] for k in ("layout", "format", "title")):
+        if old["body"] == replaced and all(old[k] == row[k] for k in ("layout", "format", "title", "legacy_path")):
             return _view(row, _shows_views(conn, list_id))
         if old["layout"] == "body":
             return _update_in(

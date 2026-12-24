@@ -177,6 +177,14 @@ describe('Sites', () => {
     expect(host.querySelector('[role=alert]')).toBeNull();
   });
 
+  it('says so when a folder has not finished its first upload', async () => {
+    api.listSiteVersions.mockResolvedValue({ versions: [] });
+    await show({}, [{ ...PAGE, version: 1 }]);
+    await act(async () => button('History · v1').click());
+    expect(host.textContent).toContain('Nothing published yet.');
+    expect(host.textContent).not.toContain('Loading history');
+  });
+
   it('only offers restore for folder versions whose files are kept and never shows source for them', async () => {
     const folder = { ...old, layout: 'files', format: '', file_count: 2 };
     const gone = { ...folder, available: false, file_count: 1 };

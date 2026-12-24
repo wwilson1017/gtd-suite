@@ -19,7 +19,7 @@ export function SitesHistory({ site, onChanged }: { site: Site; onChanged: () =>
 }
 
 function Versions({ id, onChanged }: { id: number; onChanged: () => void }) {
-  const [versions, setVersions] = useState<SiteVersion[]>([]);
+  const [versions, setVersions] = useState<SiteVersion[] | null>(null);
   const [source, setSource] = useState<SiteVersion | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -64,8 +64,9 @@ function Versions({ id, onChanged }: { id: number; onChanged: () => void }) {
 
   return (
     <div className="mt-2 space-y-2 rounded-lg border border-line p-3 text-sm text-charcoal">
-      {versions.length === 0 && !error && <p>Loading history…</p>}
-      {versions.map((version) => (
+      {versions === null && !error && <p>Loading history…</p>}
+      {versions?.length === 0 && <p>Nothing published yet.</p>}
+      {versions?.map((version) => (
         <div key={version.version}>
           <p className="break-words">
             v{version.version} · {version.title || 'Untitled'} · {version.by} ·{' '}
