@@ -14,11 +14,11 @@ def _routes(app):
 
 
 def test_there_are_no_delete_routes_but_simple_sites_one(client, new_list):
-    # The person deletes a page or link, or clears a page's records, in the browser
-    # ; nothing else.
+    # Only the browser can delete a page or link, clear a page's records or remove one record.
     assert sorted(r for r in _routes(client.app) if r[0] == "DELETE") == [
         ("DELETE", "/api/app/sites/{site_id}"),
         ("DELETE", "/api/app/sites/{site_id}/data"),
+        ("DELETE", "/api/app/sites/{site_id}/data/{record_id}"),
     ]
     made = new_list()
     c, api = made["client"], made["api"]

@@ -70,7 +70,14 @@ _DATA_GUIDE = (
     "site_data / SITE_DATA reads oldest first with since, next, more (limit 100, maximum 200; "
     "4 MB per answer), even while data is off or the page unpublished. "
     "site_data_add / SITE_DATA_ADD writes owner records for acks, results or status. "
-    "Only the person can view, download and Clear all in the Sites app. Clearing never reuses ids. "
+    "site_data_update / SITE_DATA_UPDATE changes one owner record in place, even while data is off or the page "
+    "unpublished. It merges top-level keys by default. Use replace: true to replace the whole object. "
+    "The record keeps its id and creation time (at) and gains an updated timestamp. "
+    "To see changes, read again with since below the record's id. "
+    "The last write wins. Updating a builder record does not republish a filled page. "
+    "Visitor records cannot be changed. A page's script cannot update or remove records, even with X-Owner-Key, "
+    "which only adds owner records. Only the person can remove one record or Clear all in the Sites app, "
+    "where they can also view and download records. Removed ids are never reused. "
     "An operator's one-list restore preserves original ids: a poller past them will not see them again. "
     + sites.DATA_UNTRUSTED
     + "\n"
@@ -408,6 +415,19 @@ def site_data_add(
     return sites.add_record(id, "owner", data, list_id=_list_id.get())
 
 
+@_tool("Update an owner record on a page", read_only=False, app="sites")
+def site_data_update(
+    id: _arg(int, "The page's id"),
+    record: _arg(int, "The record's id, from site_data or site_data_add"),
+    data: _arg(dict, "A JSON object to merge into the record at the top level. The result can be up to 300,000 bytes."),
+    replace: _arg(bool, "Set true to replace the whole object, for example to remove a key.") = False,
+) -> dict:
+    """Change one owner record in place, even while data is off or the page is unpublished.
+    The id stays the same and updated records the time of the change. The last write wins.
+    Visitor records cannot be changed. Only the user can remove a record in the Sites app."""
+    return sites.update_record(_list_id.get(), id, record, data, replace=replace)
+
+
 _FILL_GUIDE = (
     "A deck others fill in: a whole HTML template page with exactly one empty "
     + sites.RECORD_SLOT
@@ -642,6 +662,14 @@ def _data_add(ctx, args, body):
     return sites.add_record(args["id"], "owner", body.get("data"), list_id=ctx.list_id)
 
 
+def _data_update(ctx, args, body):
+    agent_cmd._known(body, ("data", "replace"))
+    replace = body.get("replace", False)
+    if not isinstance(replace, bool):
+        raise ValidationError("replace must be true or false")
+    return sites.update_record(ctx.list_id, args["id"], args["record"], body.get("data"), replace=replace)
+
+
 COMMANDS = {
     "DECK_GUIDE": Command(
         "The presentation guide and a self-contained HTML template; read before making a deck.",
@@ -732,6 +760,19 @@ COMMANDS = {
             "request": "POST LINK?cmd=SITE_DATA_ADD&id=3",
             "body": {"data": {"ack": 7}},
             "response": {"ok": True, "id": 8, "at": "2026-10-25T15:04:05.000Z"},
+        },
+    ),
+    "SITE_DATA_UPDATE": Command(
+        "Change one owner record in place. Merge top-level keys or replace the whole object. "
+        "Visitor records cannot be changed. Only the user can remove a record.",
+        True,
+        _data_update,
+        args={**_SITE_ID, "record": Arg("integer", "the record's id", required=True)},
+        body="data (required JSON object), replace (true replaces the whole object, false merges by default)",
+        example={
+            "request": "POST LINK?cmd=SITE_DATA_UPDATE&id=3&record=8",
+            "body": {"data": {"status": "done"}},
+            "response": {"ok": True, "id": 8, "at": "2026-10-25T15:04:05.000Z", "updated": "2026-10-26T09:00:00.000Z"},
         },
     ),
     "SITE_TEMPLATE": Command(

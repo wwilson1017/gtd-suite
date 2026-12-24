@@ -230,7 +230,8 @@ CREATE TABLE IF NOT EXISTS site_data (
     by         TEXT NOT NULL CHECK(by IN ('visitor','owner')),
     created_at TEXT NOT NULL,
     body       TEXT NOT NULL,
-    bytes      INTEGER NOT NULL
+    bytes      INTEGER NOT NULL,
+    updated_at TEXT                        -- step 51: the last owner update, or NULL
 );
 CREATE INDEX IF NOT EXISTS idx_site_data_site ON site_data(site_id, id);
 
@@ -242,6 +243,7 @@ CREATE TABLE IF NOT EXISTS site_data_fields (
     value     TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_site_data_fields ON site_data_fields(site_id, key, value, record_id);
+CREATE INDEX IF NOT EXISTS idx_site_data_fields_record ON site_data_fields(record_id);
 
 CREATE TABLE IF NOT EXISTS boards (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -888,6 +890,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     47. `sites.owner_expires_at`: optional owner expiry, indexed for published sites only.
     48. Sites views by day: `site_views` is a new table (in _SCHEMA); nothing here.
     49. `boards.background` (in _BOARD_COLUMNS): a plain added column; no board has a background yet.
+    51. `site_data.updated_at` stays NULL until the first owner update. _SCHEMA adds
+        idx_site_data_fields_record for updates and removals.
     """
     from backend import brain, lists, sites  # here, not at the top: lists imports this module
 
@@ -1183,6 +1187,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
                     "(SELECT 1 FROM api_keys WHERE list_id = ai_tools.list_id AND name = ai_tools.name "
                     "AND last_used_at IS NOT NULL)"
                 )
+            if "updated_at" not in {r["name"] for r in conn.execute("PRAGMA table_info(site_data)")}:
+                conn.execute("ALTER TABLE site_data ADD COLUMN updated_at TEXT")
             # After the rebuild: SQLite refuses to drop a table a trigger names.
             for trigger in _rev_triggers():
                 conn.execute(trigger)

@@ -66,6 +66,7 @@ export interface SiteFolder {
 export interface SiteRecord {
   id: number;
   at: string;
+  updated?: string | null;
   by: 'visitor' | 'owner';
   data: Record<string, unknown>;
 }

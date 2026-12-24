@@ -384,7 +384,11 @@ async def test_agent_tools_and_commands(connect, http, acct, data_page):
         tools = {t.name: t for t in await c.list_tools()}
         assert tools["site_data"].annotations.read_only_hint is True
         assert tools["site_data_add"].annotations.read_only_hint is False
-        assert not any("delete" in name or "clear" in name for name in tools if name.startswith("site_"))
+        assert tools["site_data_update"].annotations.read_only_hint is False
+        assert tools["site_data_update"].annotations.destructive_hint is False
+        assert not any(
+            "delete" in name or "clear" in name or "remove" in name for name in tools if name.startswith("site_")
+        )
         made = (await call(c, "site_publish", content="# New", data="shared"))["page"]
         assert made["data"] == "shared"
         await call(c, "site_edit", id=made["id"], data="collect")
@@ -393,6 +397,12 @@ async def test_agent_tools_and_commands(connect, http, acct, data_page):
         first = await call(c, "site_data", id=sid, limit=2)
         assert first["more"] and all(r["by"] == "owner" for r in first["records"])
         assert len((await call(c, "site_data", id=sid, since=first["next"]))["records"]) == 1
+        rid = first["records"][0]["id"]
+        await call(c, "site_data_update", id=sid, record=rid, data={"done": True})
+        changed = (await call(c, "site_data", id=sid))["records"][0]
+        assert changed["data"] == {"n": 0, "done": True} and changed["updated"]
+        with pytest.raises(ToolError, match="not found"):
+            await c.call_tool("site_data_update", {"id": sid + 999, "record": 1, "data": {}})
         for tool in ("site_data", "site_data_add"):
             with pytest.raises(ToolError, match="not found"):
                 await c.call_tool(tool, {"id": sid + 999, **({"data": {}} if tool.endswith("add") else {})})
@@ -403,14 +413,23 @@ async def test_agent_tools_and_commands(connect, http, acct, data_page):
     assert (await http.get(f"{base}?cmd=SITE_DATA&id={sid}&since={first['next']}")).json()["records"][-1]["data"] == {
         "ack": True
     }
+    update_url = f"{base}?cmd=SITE_DATA_UPDATE&id={sid}&record={rid}"
+    assert (await http.get(update_url)).status_code == 405
+    res = await http.post(update_url, json={"data": {"ack": False}, "replace": True})
+    assert res.status_code == 200 and res.json()["updated"]
+    assert sites.read_data(acct["id"], sid)["records"][0]["data"] == {"ack": False}
+    for body in ({"data": {}, "replace": "yes"}, {"data": {}, "unknown": True}):
+        assert (await http.post(update_url, json=body)).status_code == 400
+    assert (await http.post(f"{base}?cmd=SITE_DATA_UPDATE&id={sid}", json={"data": {}})).status_code == 400
     guide = (await http.get(base)).json()
+    assert "site_data_update / SITE_DATA_UPDATE" in guide["howto"]["page_data"]
     assert 'const DATA = "<data_url from site_publish or site_get>"' in guide["howto"]["page_data"]
     assert "including visitor records sent while collect" in sites_agent._DATA_GUIDE
-    assert not any("DELETE" in cmd or "CLEAR" in cmd for cmd in guide["commands"])
+    assert not any("DELETE" in cmd or "CLEAR" in cmd or "REMOVE" in cmd for cmd in guide["commands"])
     with db.transaction() as conn:
         lists.set_app_in(conn, acct["id"], "sites", False)
     async with connect(f"http://testserver{base}") as c:
-        assert not {"site_data", "site_data_add"} & {t.name for t in await c.list_tools()}
+        assert not {"site_data", "site_data_add", "site_data_update"} & {t.name for t in await c.list_tools()}
         with pytest.raises(ToolError, match="Simple Sites is off"):
             await c.call_tool("site_data", {"id": sid})
 
@@ -552,6 +571,28 @@ async def test_program_key_fetch_stamps_owner_seen(http, acct, data_page):
     assert res.status_code == 403
 
 
+@pytest.mark.anyio
+async def test_program_keys_updating_an_owner_record(connect, http, acct, data_page):
+    from backend import keys
+
+    lid, sid = acct["id"], data_page["id"]
+    added = owner(acct, data_page, {"n": 1})
+    body = {"id": sid, "record": added["id"], "data": {"done": True}}
+    url = "/api/v1/tools/site_data_update"
+    reader = keys.create(lid, "Data reader", app="all", access="read")
+    headers = {"Authorization": f"Bearer {reader['key']}"}
+    assert (await http.post(url, headers=headers, json=body)).status_code == 403
+    async with connect("http://testserver/mcp", headers=headers) as c:
+        assert "site_data_update" not in {t.name for t in await c.list_tools()}
+        with pytest.raises(ToolError, match="only reads"):
+            await c.call_tool("site_data_update", body)
+    assert sites.read_data(lid, sid)["records"][0]["updated"] is None
+    writer = keys.create(lid, "Data writer", app="all", access="write")
+    res = await http.post(url, headers={"Authorization": f"Bearer {writer['key']}"}, json=body)
+    assert res.status_code == 200 and res.json()["updated"]
+    assert sites.read_data(lid, sid)["records"][0]["data"] == {"n": 1, "done": True}
+
+
 def test_a_page_switched_to_collect_mid_read_shows_no_visitor_record(acct, data_page, monkeypatch):
     stale = sites._data_page(path(data_page).split("/")[1])  # looked up while shared
     sites.update(acct["id"], data_page["id"], data="collect")
@@ -569,3 +610,201 @@ def test_a_page_closed_mid_read_shows_nothing(acct, data_page, monkeypatch, chan
     sites.update(acct["id"], data_page["id"], **change)
     monkeypatch.setattr(sites, "_data_page", lambda *a, **k: stale)
     assert sites.page_data(path(data_page).split("/")[1], [("last", "20")])["records"] == []
+
+
+def test_owner_updates_an_owner_record(acct, data_page):
+    lid, sid = acct["id"], data_page["id"]
+    added = owner(acct, data_page, {"status": "new", "n": 1, "keep": "x"})
+    untouched = owner(acct, data_page, {})
+    rid = added["id"]
+    answer = sites.update_record(lid, sid, rid, {"status": "done", "extra": None})
+    assert answer == {"ok": True, "id": rid, "at": added["at"], "updated": answer["updated"]}
+    assert answer["updated"]
+    records = sites.read_data(lid, sid)["records"]
+    merged = {"status": "done", "n": 1, "keep": "x", "extra": None}
+    assert records[0]["data"] == merged and records[0]["updated"] == answer["updated"]
+    assert records[1]["id"] == untouched["id"] and records[1]["updated"] is None
+    code = path(data_page).split("/")[1]
+    public = sites.page_data(code, [("status", "done")])["records"]
+    assert [r["id"] for r in public] == [rid]
+    assert public[0]["updated"] == answer["updated"]
+    assert sites.page_data(code, [("status", "new")])["records"] == []
+    conn = db.get_db()
+    assert {r[0] for r in conn.execute("SELECT key FROM site_data_fields WHERE record_id = ?", (rid,))} == set(merged)
+    sites.update_record(lid, sid, rid, {"only": 1}, replace=True)
+    assert sites.read_data(lid, sid)["records"][0]["data"] == {"only": 1}
+    assert [tuple(r) for r in conn.execute("SELECT key, value FROM site_data_fields WHERE record_id = ?", (rid,))] == [
+        ("only", "1")
+    ]
+    assert rid not in [r["id"] for r in sites.read_data(lid, sid, since=rid)["records"]]
+    for fields in ({"data": "collect"}, {"data": "owner"}, {"data": "off"}, {"status": "unpublished"}):
+        sites.update(lid, sid, **fields)
+        sites.update_record(lid, sid, rid, {"state": fields})
+        assert sites.read_data(lid, sid)["records"][0]["data"]["state"] == fields
+
+
+def test_update_refusals(acct, data_page):
+    lid, sid = acct["id"], data_page["id"]
+    sent = visitor(data_page, {"answer": "original"})
+    with pytest.raises(ValidationError, match="visitor record"):
+        sites.update_record(lid, sid, sent["id"], {"answer": "changed"})
+    record = sites.read_data(lid, sid)["records"][0]
+    assert record["data"] == {"answer": "original"} and record["updated"] is None
+    added = owner(acct, data_page, {"x": "x" * 200_000})
+    rid = added["id"]
+    other = sites.publish(lid, "# Other")
+    other_record = owner(acct, other, {"other": True})
+    stranger = lists.create_list()
+    stranger_page = sites.publish(stranger["list_id"], "# Stranger")
+    link = sites.shorten(lid, "https://example.com")
+
+    def stored():
+        conn = db.get_db()
+        return [
+            [tuple(row) for row in conn.execute(sql)]
+            for sql in (
+                "SELECT * FROM site_data ORDER BY id",
+                "SELECT * FROM site_data_fields ORDER BY record_id, key",
+                "SELECT id, data_bytes, data_records FROM sites ORDER BY id",
+            )
+        ]
+
+    original = stored()
+    for page_id, record_id in (
+        (sid, rid + 999),
+        (sid, other_record["id"]),
+        (stranger_page["id"], rid),
+        (link["id"], rid),
+    ):
+        with pytest.raises(NotFoundError):
+            sites.update_record(lid, page_id, record_id, {})
+        assert stored() == original
+    for bad in ([], None, {"x": float("nan")}):
+        with pytest.raises(ValidationError):
+            sites.update_record(lid, sid, rid, bad)
+    with pytest.raises(ValidationError, match="300,000"):
+        sites.update_record(lid, sid, rid, {"y": "y" * 200_000})
+    for bad_id in (0, "x", 2**70):
+        with pytest.raises(ValidationError):
+            sites.update_record(lid, sid, bad_id, {})
+    assert stored() == original
+
+
+def test_update_and_remove_keep_the_counters(acct, data_page, monkeypatch):
+    lid, sid = acct["id"], data_page["id"]
+    monkeypatch.setattr(common, "site_data_caps_for", lambda *a: (3_000, 2))
+    first = owner(acct, data_page, {})
+    second = owner(acct, data_page, {})
+    conn = db.get_db()
+
+    def counters():
+        return tuple(conn.execute("SELECT data_bytes, data_records FROM sites WHERE id = ?", (sid,)).fetchone())
+
+    assert counters() == (2_000, 2)
+    sized = {"x": "x" * 1_492}  # eight bytes of JSON framing
+    sites.update_record(lid, sid, first["id"], sized)
+    assert counters() == (2_500, 2)
+    assert conn.execute("SELECT bytes FROM site_data WHERE id = ?", (first["id"],)).fetchone()[0] == 1_500
+    with pytest.raises(sites.DataFull, match="Clear all"):
+        sites.update_record(lid, sid, first["id"], {"x": "x" * 2_492})
+    assert counters() == (2_500, 2)
+    assert sites.read_data(lid, sid)["records"][0]["data"] == sized
+    sites.update_record(lid, sid, first["id"], {}, replace=True)
+    assert counters() == (2_000, 2)
+    monkeypatch.setattr(common, "site_data_caps_for", lambda *a: (0, 0))
+    sites.update_record(lid, sid, first["id"], {"small": True})
+    sites.update_record(lid, sid, first["id"], {}, replace=True)
+    sites.update_record(lid, sid, first["id"], {"indexed": True})
+    with pytest.raises(sites.DataFull):
+        sites.update_record(lid, sid, first["id"], sized)
+    sites.delete_record(lid, sid, first["id"])
+    assert counters() == (1_000, 1)
+    assert conn.execute("SELECT COUNT(*) FROM site_data_fields WHERE record_id = ?", (first["id"],)).fetchone()[0] == 0
+    assert [r["id"] for r in sites.read_data(lid, sid)["records"]] == [second["id"]]
+    monkeypatch.setattr(common, "site_data_caps_for", lambda *a: (10**9, 10**6))
+    new = owner(acct, data_page, {"new": True})
+    assert new["id"] > first["id"]
+    with pytest.raises(NotFoundError):
+        sites.delete_record(lid, sid, first["id"])
+    sent = visitor(data_page, {"visitor": True})
+    sites.delete_record(lid, sid, sent["id"])
+    assert counters() == (2_000, 2)
+    other = sites.publish(lid, "# Other")
+    other_record = owner(acct, other, {"other": True})
+    tables = ("sites", "site_data", "site_data_fields")
+    before = {table: [tuple(r) for r in conn.execute(f"SELECT * FROM {table}")] for table in tables}
+    with pytest.raises(NotFoundError):
+        sites.delete_record(lid, sid, other_record["id"])
+    assert {table: [tuple(r) for r in conn.execute(f"SELECT * FROM {table}")] for table in tables} == before
+
+
+def test_browser_updates_and_removes_a_record(served, new_list):
+    a, b = new_list(), new_list()
+    lid, c = a["list_id"], a["client"]
+    confirm_list(lid)
+    p = sites.publish(lid, "# App", data="shared")
+    sid = p["id"]
+    added = sites.add_record(sid, "owner", {"keep": True}, list_id=lid)
+    sent = visitor(p, {"answer": "original"})
+    url = f"/api/app/sites/{sid}/data"
+    owner_url, visitor_url = f"{url}/{added['id']}", f"{url}/{sent['id']}"
+    res = c.put(owner_url, json={"data": {"a": 1}})
+    assert res.status_code == 200 and res.headers["cache-control"] == "no-store"
+    assert res.json()["updated"]
+    records = c.get(url).json()["records"]
+    assert next(r for r in records if r["id"] == added["id"])["data"] == {"keep": True, "a": 1}
+    assert c.put(owner_url, json={"data": {"b": 2}, "replace": True}).status_code == 200
+    records = c.get(url).json()["records"]
+    assert next(r for r in records if r["id"] == added["id"])["data"] == {"b": 2}
+    res = c.put(visitor_url, json={"data": {}})
+    assert res.status_code == 400 and res.headers["cache-control"] == "no-store"
+    assert c.put(owner_url, json={"data": []}).status_code == 422
+    for method in ("PUT", "DELETE"):
+        body = {"json": {"data": {}}} if method == "PUT" else {}
+        assert c.request(method, f"{url}/999999", **body).status_code == 404
+        assert b["client"].request(method, owner_url, **body).status_code == 404
+        assert c.request(method, owner_url, headers={"X-List": str(b["list_id"])}, **body).status_code == 409
+        assert (
+            c.request(method, owner_url, headers={"Origin": "null", "Sec-Fetch-Site": "cross-site"}, **body).status_code
+            == 403
+        )
+        res = c.request(method, owner_url, headers={"Cookie": ""}, **body)
+        assert res.status_code == 401 and "www-authenticate" not in res.headers
+        res = c.request(method, path(p), headers={"Host": "sites.example"}, **body)
+        assert res.status_code == 405
+    records = c.get(url).json()["records"]
+    assert next(r for r in records if r["id"] == sent["id"])["data"] == {"answer": "original"}
+    assert next(r for r in records if r["id"] == added["id"])["data"] == {"b": 2}
+    assert c.delete(visitor_url).json() == {"ok": True}
+    assert [r["id"] for r in c.get(url).json()["records"]] == [added["id"]]
+    assert sites.get_site(lid, sid)["records"] == 1
+
+
+def test_step_51_adds_updated_at_and_an_old_snapshot_restores(acct, data_page):
+    from scripts import restore_list
+
+    rid = visitor(data_page, {"answer": "kept"})["id"]
+    snapshot = backup.snapshot()
+    with sqlite3.connect(snapshot) as conn:
+        conn.execute(
+            "CREATE TABLE old_data (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "site_id INTEGER NOT NULL REFERENCES sites(id), list_id INTEGER NOT NULL REFERENCES lists(id), "
+            "by TEXT NOT NULL CHECK(by IN ('visitor','owner')), created_at TEXT NOT NULL, "
+            "body TEXT NOT NULL, bytes INTEGER NOT NULL)"
+        )
+        conn.execute("INSERT INTO old_data SELECT id, site_id, list_id, by, created_at, body, bytes FROM site_data")
+        conn.execute("DROP INDEX idx_site_data_fields_record")
+        conn.execute("DROP TABLE site_data")
+        conn.execute("ALTER TABLE old_data RENAME TO site_data")
+    sites.delete_site(acct["id"], data_page["id"])
+    restore_list.restore(snapshot, acct["id"], db.db_path())
+    record = sites.read_data(acct["id"], data_page["id"])["records"][0]
+    assert record["id"] == rid and record["data"] == {"answer": "kept"} and record["updated"] is None
+    with sqlite3.connect(snapshot, isolation_level=None) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.executescript(db._SCHEMA)
+        db._migrate(conn)
+        db._migrate(conn)
+        assert [r["name"] for r in conn.execute("PRAGMA index_info(idx_site_data_fields_record)")] == ["record_id"]
+        assert "updated_at" in {r["name"] for r in conn.execute("PRAGMA table_info(site_data)")}
+        assert conn.execute("SELECT updated_at FROM site_data WHERE id = ?", (rid,)).fetchone()[0] is None
