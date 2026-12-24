@@ -311,6 +311,22 @@ CREATE TABLE IF NOT EXISTS cards (
 );
 CREATE INDEX IF NOT EXISTS idx_cards_column ON cards(column_id, position);
 
+-- A card shown on another project's board too (Trello's mirror): a placement of the
+-- one card, never a copy. One per card and board; removed = archived.
+-- ON DELETE CASCADE: after a rollback, a version that does not know the table can still delete a list.
+CREATE TABLE IF NOT EXISTS card_mirrors (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    list_id     INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+    card_id     INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    board_id    INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+    column_id   INTEGER NOT NULL REFERENCES board_columns(id) ON DELETE CASCADE,
+    status      TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','archived')),
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    UNIQUE (card_id, board_id)
+);
+CREATE INDEX IF NOT EXISTS idx_card_mirrors_board ON card_mirrors(board_id, status);
+
 -- A project's labels (Trello's), shared by its cards. Never deleted: archived.
 CREATE TABLE IF NOT EXISTS labels (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -888,6 +904,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     47. `sites.owner_expires_at`: optional owner expiry, indexed for published sites only.
     48. Sites views by day: `site_views` is a new table (in _SCHEMA); nothing here.
     49. `boards.background` (in _BOARD_COLUMNS): a plain added column; no board has a background yet.
+    51. Mirrored cards: `card_mirrors` is a new table (in _SCHEMA); nothing here.
     """
     from backend import brain, lists, sites  # here, not at the top: lists imports this module
 

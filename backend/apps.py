@@ -39,6 +39,7 @@ APPS: dict[str, App] = {
             "bookmarks",
             "events",
             "recordings",
+            "card_mirrors",
             "cards",
             "labels",
             "board_columns",

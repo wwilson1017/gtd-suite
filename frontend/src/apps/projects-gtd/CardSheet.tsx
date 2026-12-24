@@ -29,15 +29,16 @@ import {
 import { REPEATS } from './CalendarPage';
 import { pressRule, type Rule } from './api';
 import { usePeople } from './ProjectsShell';
+import { MirrorTools } from './Mirrors';
 import { SubtaskRow } from './SubtaskRow';
 import { pastedTodos } from './TodosPage';
 import type { Board, BoardSummary, Card, Item, Position } from './types';
 import { Avatar, Boosts, ColorPicker, Comments } from './ui';
 
 /** Saves what is typed on the card first, and holds the form until the answer (CardSheet). */
-type First = (act: () => Promise<boolean>) => Promise<boolean>;
+export type First = (act: () => Promise<boolean>) => Promise<boolean>;
 /** An action in turn with the card's saves, given the card as last saved. */
-type Run = (action: (latest: Card) => Promise<Card>) => Promise<boolean>;
+export type Run = (action: (latest: Card) => Promise<Card>) => Promise<boolean>;
 
 /** Trello's card back extras: copy the card, move it to another project, make it
  *  a template (and new cards from one). */
@@ -47,6 +48,7 @@ function CardTools({
   first,
   run,
   onChanged,
+  onMirrored,
   onGone,
 }: {
   card: Card;
@@ -54,6 +56,7 @@ function CardTools({
   first: First;
   run: Run;
   onChanged: (note: string) => void;
+  onMirrored: (note: string) => void;
   onGone: () => void;
 }) {
   const [projects, setProjects] = useState<BoardSummary[] | null>(null);
@@ -81,7 +84,7 @@ function CardTools({
       }}
     >
       <summary className="cursor-pointer text-xs font-heading font-semibold text-bc-subtle">
-        Copy, move to another project, template
+        Copy, move to another project, mirror, template
       </summary>
       <div className="mt-2 space-y-3 text-[14px]">
         {card.template ? (
@@ -145,6 +148,7 @@ function CardTools({
             Move it (to its Triage)
           </button>
         </div>
+        <MirrorTools card={card} projects={projects ?? []} first={first} run={run} onChanged={onMirrored} />
         <label className="flex items-center gap-2">
           <input
             type="checkbox"
@@ -1146,6 +1150,7 @@ export function CardSheet({ card: opened, board, onClose, reload, buttons = [] }
               board={board}
               first={first}
               run={d.run}
+              onMirrored={setNote}
               onGone={() => {
                 void reload();
                 onClose();

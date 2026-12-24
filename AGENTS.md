@@ -28,7 +28,8 @@ backend/
                  fixed Triage / Not now / Done columns (`kind`) around ordered work columns (colour,
                  On Hold, soft card limit), cards with Trello's fields (assignees, labels, start/due,
                  cover; in Done = complete), labels; integer positions renumbered per move; a card
-                 version refuses stale edits, and a move that names one (Todo's Undo of a card)
+                 version refuses stale edits, and a move that names one (Todo's Undo of a card). A card
+                 can also show on other projects (place it with `mirror_card` in `card_mirrors`)
   board_io.py    Card Table JSON and CSV downloads and atomic Trello JSON import into a new project
   board_routes.py  the board API under /api/app (same owner, X-List and no-store rules)
   board_links.py  a board's public link (/api/b/<token>, router.py): one board's open cards, add, done;

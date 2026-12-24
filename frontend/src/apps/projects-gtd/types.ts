@@ -9,7 +9,16 @@ export interface Label {
 
 export type ColumnKind = 'triage' | 'not_now' | 'column' | 'done';
 
+export interface CardMirror {
+  project_id: number;
+  project_name: string;
+  column_id: number;
+  column_name: string;
+}
+
 export interface Card {
+  /** The other projects this card is mirrored on (backend/boards.py mirror_card). */
+  mirrors?: CardMirror[];
   id: number;
   board_id: number;
   board_name: string;
@@ -59,6 +68,8 @@ export interface Column {
   card_limit?: number | null;
   description?: string;
   cards: Card[];
+  /** Cards of other projects shown here: mirrors, below its own cards. */
+  mirrors?: Card[];
 }
 
 export interface Board {
@@ -94,7 +105,7 @@ export interface BoardSummary {
   status: 'active' | 'archived';
   updated_at: string;
   cards: number;
-  columns: { id: number; name: string; cards: number }[];
+  columns: { id: number; name: string; cards: number; kind?: ColumnKind }[];
   /** A project template: new projects can start from it. */
   template?: number;
   /** One of the sample projects (backend/samples.py). */

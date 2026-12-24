@@ -1,7 +1,8 @@
-"""Projects GTD's Card Table wormholes and the To-dos Markdown import
+"""Projects GTD's Card Table wormholes, mirrors and the To-dos Markdown import
 (recordings._check_wormhole, boards._wormholes, recordings.import_todos)."""
 
 import pytest
+from fastmcp.exceptions import ToolError
 
 from backend import boards, common, lists, recordings
 from backend.common import ValidationError
@@ -165,3 +166,57 @@ async def test_an_agent_imports_a_plan(connect, made, http):
         await http.post(f"{base}?cmd=IMPORT_TODOS&project=Garage", json={"text": "- x"}, headers=ua)
     ).status_code == 400
     assert (await http.get(f"{base}?cmd=IMPORT_TODOS&project=Garage", headers=ua)).status_code == 405
+
+
+@pytest.mark.anyio
+async def test_an_agent_mirrors_a_card_and_takes_the_mirror_off(connect, made):
+    async with connect(link(made)) as c:
+        await call(c, "board_create", name="Kitchen")
+        await call(c, "board_create", name="Shop")
+        card = (await call(c, "card_create", project="Kitchen", title="Tile"))["card"]
+        out = await call(c, "card_move", id=card["id"], column="", project="Shop", mirror=True)
+        assert len(out["card"]["mirrors"]) == 1
+        shop = (await call(c, "board_get", project="Shop"))["project"]
+        assert shop["columns"][0]["mirrors"][0]["id"] == card["id"]
+        with pytest.raises(ToolError, match="mirror needs project"):
+            await call(c, "card_move", id=card["id"], column="", mirror=True)
+        with pytest.raises(ToolError, match="not copy"):
+            await call(c, "card_move", id=card["id"], column="", project="Shop", mirror=True, copy=True)
+        out = await call(c, "card_archive", id=card["id"], mirror_on="Shop")
+        assert out["card"]["mirrors"] == [] and out["card"]["status"] == "active"
+        out = await call(c, "card_archive", id=card["id"], mirror_on="Shop", restore=True)
+        assert len(out["card"]["mirrors"]) == 1
+        for args in ({"mirror_on": ""}, {"mirror_on": None}, {"mirror": "Shop"}):
+            with pytest.raises(ToolError):
+                await call(c, "card_archive", id=card["id"], **args)
+            assert boards.get_card(made["list_id"], card["id"])["status"] == "active"
+        with pytest.raises(ToolError):
+            await call(c, "card_move", id=card["id"], column="done", mirror="false")
+        assert not boards.get_card(made["list_id"], card["id"])["completed"]
+        assert (await call(c, "card_archive", id=card["id"]))["card"]["status"] == "archived"
+
+
+@pytest.mark.anyio
+async def test_mirror_commands(made, http):
+    L = made["list_id"]
+    home = boards.create_board(L, "Kitchen")["id"]
+    boards.create_board(L, "Shop")
+    card = boards.create_card(L, home, "Tile")
+    base, ua = f"/mcp/{made['agent_token']}", {"User-Agent": "Claude/1.0"}
+    url = f"{base}?cmd=MOVE_CARD&id={card['id']}"
+    out = await http.post(url, json={"project": "Shop", "mirror": True}, headers=ua)
+    assert out.json()["ok"] is True and len(out.json()["card"]["mirrors"]) == 1
+    for body in ({"mirror": True}, {"project": "Shop", "mirror": True, "copy": True}, {"column": "done", "mirror": ""}):
+        assert (await http.post(url, json=body, headers=ua)).status_code == 400
+    assert not boards.get_card(L, card["id"])["completed"]
+    assert (await http.get(url, headers=ua)).status_code == 405
+    out = await http.post(f"{base}?cmd=ARCHIVE_CARD&id={card['id']}", json={"mirror_on": "Shop"}, headers=ua)
+    assert out.json()["card"]["status"] == "active" and out.json()["card"]["mirrors"] == []
+    out = await http.post(f"{base}?cmd=RESTORE_CARD&id={card['id']}", json={"mirror_on": "Shop"}, headers=ua)
+    assert len(out.json()["card"]["mirrors"]) == 1
+    for body in ({"mirror_on": ""}, {"mirror_on": None}, {"mirror": "Shop"}):
+        out = await http.post(f"{base}?cmd=ARCHIVE_CARD&id={card['id']}", json=body, headers=ua)
+        assert out.status_code == 400
+        assert boards.get_card(L, card["id"])["status"] == "active"
+    out = await http.post(f"{base}?cmd=ARCHIVE_CARD&id={card['id']}", headers=ua)
+    assert out.json()["card"]["status"] == "archived"

@@ -136,6 +136,7 @@ APP_ROUTES = [
     ("GET", "projects"),
     ("GET", "areas"),
     ("GET", "todos/1"),
+    ("POST", "cards/1/mirror"),
     ("GET", "capture-link"),
     ("POST", "capture-link/rotate"),
     ("GET", "agent-link"),

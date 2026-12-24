@@ -251,6 +251,12 @@ class CardMove(BaseModel):
     version: int | None = None  # the card's version as last read; an older one is a 409
 
 
+class CardMirror(BaseModel):
+    project_id: int  # the other project to show the card on
+    column_id: int | None = None  # None: its Triage, every time
+    remove: bool = False
+
+
 class RuleCreate(BaseModel):
     kind: str = Field(max_length=MAX_SHORT_CHARS)  # rule, card_button or board_button
     name: str = Field(default="", max_length=MAX_SHORT_CHARS)
