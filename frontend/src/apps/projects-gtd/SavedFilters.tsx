@@ -60,7 +60,7 @@ export function SavedFilters({
     <>
       {saved.length > 0 && (
         <select
-          className="bc-input w-auto py-1.5 text-[14px]"
+          className="bc-input w-auto max-w-52 py-1.5 text-[14px]"
           aria-label="Saved filters"
           value={name}
           disabled={pending}
