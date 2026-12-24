@@ -150,6 +150,14 @@ describe('MirrorTools', () => {
     expect(host.textContent).toContain('The card now appears on both boards.');
     expect(host.querySelector<HTMLSelectElement>('[aria-label="Mirror on project"]')!.value).toBe('');
   });
+  it('calls a renamed Triage by its name', async () => {
+    const columns = SHOP.columns.map((c) => (c.kind === 'triage' ? { ...c, name: 'Ideas' } : c));
+    api.listBoards.mockResolvedValue([{ ...SHOP, columns }]);
+    await tools();
+    await choose('Mirror on project', '2');
+    const options = [...host.querySelectorAll('select[aria-label="Mirror column"] option')].map((o) => o.textContent);
+    expect(options).toEqual(['Ideas', 'Working']);
+  });
   it('places in a selected work column', async () => {
     await tools();
     await choose('Mirror on project', '2');

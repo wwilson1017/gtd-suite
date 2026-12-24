@@ -66,6 +66,8 @@ def test_what_a_mirror_refuses(L, B):
         boards.mirror_card(L, card["id"], B)
     with pytest.raises(ValidationError, match="can't sit in Done"):
         boards.mirror_card(L, card["id"], shop, "done")
+    with pytest.raises(ValidationError, match="id or name"):
+        boards.mirror_card(L, card["id"], True)
     with pytest.raises(NotFoundError, match="Column not found"):
         boards.mirror_card(L, card["id"], shop, column(L, third)["id"])
     with pytest.raises(NotFoundError, match="no mirror"):

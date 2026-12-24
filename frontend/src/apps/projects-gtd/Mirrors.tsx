@@ -145,7 +145,7 @@ export function MirrorTools({
             value={column}
             onChange={(e) => setColumn(e.target.value)}
           >
-            <option value="">Triage</option>
+            <option value="">{columns.find((c) => c.kind === 'triage')?.name ?? 'Triage'}</option>
             {columns
               .filter((c) => c.kind !== 'done' && c.kind !== 'triage')
               .map((c) => (

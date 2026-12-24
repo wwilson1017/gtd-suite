@@ -1256,6 +1256,8 @@ def mirror_card(
     """Show one card on another project's board too (Triage by default; never Done).
     Again moves the mirror; remove archives it; mirroring again brings it back to
     Triage unless a column is named. Fires no rules and leaves the card's version alone."""
+    if isinstance(board, bool):  # a command's JSON true is not project 1
+        raise ValidationError("Name the project by its id or name")
     with db.transaction() as conn:
         card = get_card(list_id, card_id)
         target = _board(conn, list_id, board)
