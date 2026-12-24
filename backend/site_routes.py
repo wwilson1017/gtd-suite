@@ -202,7 +202,7 @@ def clear_data(site_id: int, owner: int = Depends(active_owner)):
 
 @router.put("/sites/{site_id}/data/{record_id}")
 def update_record(site_id: int, record_id: int, body: SiteRecordUpdate, owner: int = Depends(active_owner)):
-    return _call(sites.update_record, owner, site_id, record_id, body.data, replace=body.replace)
+    return _call(sites.update_record, owner, site_id, record_id, body.data, replace=body.replace, browser=True)
 
 
 @router.delete("/sites/{site_id}/data/{record_id}")

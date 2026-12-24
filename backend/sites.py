@@ -1112,10 +1112,35 @@ def _add_record_in(conn, row, by: str, body: str, size: int, fields: list) -> di
     return {"ok": True, "id": rid, "at": at}
 
 
-def update_record(list_id: int, site_id, record_id, data, *, replace: bool = False) -> dict:
+def _keep_numbers(data, stored) -> None:
+    """Put back, in place, each stored number the new data holds an equal one for: a browser
+    sends a stored 1.0 back as 1, and the field index matches on the spelling."""
+    # simplification: list items are matched by position, so ones that shift take the browser's
+    # spelling. The index holds only top-level fields; match by value if nested spelling matters.
+    pairs = [(data, stored)]  # a stack, as a record may nest deeper than Python recurses
+    while pairs:
+        new, old = pairs.pop()
+        if isinstance(new, dict) and isinstance(old, dict):
+            keys = new.keys() & old.keys()
+        elif isinstance(new, list) and isinstance(old, list):
+            keys = range(min(len(new), len(old)))
+        else:
+            continue
+        for key in keys:
+            # type(), not isinstance: True == 1, and a boolean is not a number here
+            if type(new[key]) in (int, float) and type(old[key]) in (int, float):
+                if new[key] == old[key]:
+                    new[key] = old[key]
+            else:
+                pairs.append((new[key], old[key]))
+
+
+def update_record(list_id: int, site_id, record_id, data, *, replace: bool = False, browser: bool = False) -> dict:
     """Change one owner record in place: same id, same created_at. By default ``data``'s
     top-level keys are merged over the record's (a key cannot be removed that way).
     ``replace`` swaps the whole object. Visitor records stay as sent.
+    ``browser`` keeps the stored spelling of equal numbers (_keep_numbers); an AI tool's
+    1 for a stored 1.0 is taken as sent.
     """
     # simplification: no version check, the last write wins. Add a
     # version on site_data and refuse a stale one if two writers ever collide.
@@ -1131,6 +1156,8 @@ def update_record(list_id: int, site_id, record_id, data, *, replace: bool = Fal
             raise ValidationError(
                 "Only owner records can be updated: a visitor record stays as it was sent. Nothing was changed."
             )
+        if browser:
+            _keep_numbers(data, json.loads(rec["body"]))
         if not replace:
             data = {**json.loads(rec["body"]), **data}
         _, body, size, fields = _record(data)

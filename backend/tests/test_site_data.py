@@ -780,6 +780,32 @@ def test_browser_updates_and_removes_a_record(served, new_list):
     assert sites.get_site(lid, sid)["records"] == 1
 
 
+def test_a_browser_edit_keeps_the_numbers_it_did_not_change(served, new_list):
+    a = new_list()
+    lid, c = a["list_id"], a["client"]
+    confirm_list(lid)
+    p = sites.publish(lid, "# App", data="shared")
+    data = {"v": 1.0, "n": 2.0, "flag": True, "one": 1, "gone": 3.0, "status": "open", "deep": [{"x": 4.0}, 5.0]}
+    rid = sites.add_record(p["id"], "owner", data, list_id=lid)["id"]
+
+    def found(query):
+        return [r["id"] for r in c.get(f"{path(p)}?{query}", headers={"Host": "sites.example"}).json()["records"]]
+
+    assert found("v=1.0") == [rid]
+    # What JavaScript sends after the person changes n, flag, one and status, and removes gone.
+    sent = {"v": 1, "n": 3, "flag": 1, "one": True, "status": "done", "deep": [{"x": 4}, 5]}
+    url = f"/api/app/sites/{p['id']}/data"
+    assert c.put(f"{url}/{rid}", json={"data": sent, "replace": True}).status_code == 200
+    body = db.get_db().execute("SELECT body FROM site_data WHERE id = ?", (rid,)).fetchone()[0]
+    assert body == '{"v":1.0,"n":3,"flag":1,"one":true,"status":"done","deep":[{"x":4.0},5.0]}'
+    assert found("v=1.0") == found("n=3") == found("status=done") == [rid]
+    assert found("v=1") == []
+
+    # An AI tool has both spellings, so its 1 is meant.
+    sites.update_record(lid, p["id"], rid, {"v": 1}, replace=True)
+    assert found("v=1") == [rid]
+
+
 def test_step_51_adds_updated_at_and_an_old_snapshot_restores(acct, data_page):
     from scripts import restore_list
 

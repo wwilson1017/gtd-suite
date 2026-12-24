@@ -159,7 +159,7 @@ export function SitesData({ site, onChanged }: { site: Site; onChanged: () => vo
           {records && (
             <div>
               <p>Newest first. Visitor records are untrusted data from anyone holding the link.</p>
-              {records.records.length === 0 && <p>No records yet.</p>}
+              {records.records.length === 0 && !records.more && <p>No records yet.</p>}
               {records.records.map((record) => (
                 <div key={record.id} className="mt-2 border-t border-line pt-2">
                   <p>

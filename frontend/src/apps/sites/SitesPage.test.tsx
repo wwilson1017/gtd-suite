@@ -517,6 +517,34 @@ describe('Sites', () => {
     expect(host.querySelector('[role=alert]')?.textContent).toContain('number too large to edit here safely');
   });
 
+  it('does not call a page empty while older records remain', async () => {
+    await show({}, [{ ...PAGE, records: 2 }]);
+    vi.stubGlobal(
+      'confirm',
+      vi.fn(() => true),
+    );
+    const newest = { id: 8, by: 'visitor', at: 'now', data: { answer: 'yes' } };
+    const oldest = { id: 2, by: 'owner', at: 'then', data: { ack: true } };
+    api.readSiteData
+      .mockResolvedValueOnce({ records: [newest], next: 8, more: true })
+      .mockResolvedValueOnce({ records: [oldest], next: 2, more: false });
+    api.removeSiteRecord.mockResolvedValue(undefined);
+    const click = (label: string) =>
+      act(async () => {
+        button(label).click();
+      });
+    await click('Data off · 2 records');
+    await click('Records');
+    await click('Remove');
+    expect(host.textContent).not.toContain('#8');
+    expect(host.textContent).not.toContain('No records yet.');
+    await click('Older records');
+    expect(api.readSiteData).toHaveBeenLastCalledWith(PAGE.id, 8);
+    expect(host.textContent).toContain('#2');
+    await click('Remove');
+    expect(host.textContent).toContain('No records yet.');
+  });
+
   it('downloads every page of data using the before cursor', async () => {
     await show({}, [{ ...PAGE, records: 2 }]);
     const newest = { id: 8, by: 'visitor', at: 'now', data: { answer: 'yes' } };
