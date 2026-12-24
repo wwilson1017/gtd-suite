@@ -29,6 +29,7 @@ backend/
                  On Hold, soft card limit), cards with Trello's fields (assignees, labels, start/due,
                  cover; in Done = complete), labels; integer positions renumbered per move; a card
                  version refuses stale edits, and a move that names one (Todo's Undo of a card)
+                 Saved filters are a board setting (MAX_FILTERS).
   board_io.py    Card Table JSON and CSV downloads and atomic Trello JSON import into a new project
   board_routes.py  the board API under /api/app (same owner, X-List and no-store rules)
   board_links.py  a board's public link (/api/b/<token>, router.py): one board's open cards, add, done;

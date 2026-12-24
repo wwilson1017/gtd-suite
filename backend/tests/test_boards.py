@@ -5,7 +5,7 @@ import datetime
 
 import pytest
 
-from backend import boards, cleanup, common, db, lists, templates
+from backend import boards, cleanup, common, db, lists, recordings, sessions, templates
 from backend.common import ConflictError, NotFoundError, ValidationError
 from backend.tests.test_mcp import (  # noqa: F401 (fixtures)
     anyio_backend,
@@ -199,6 +199,16 @@ def test_cleanup_keeps_a_list_that_only_has_a_board(todo_db):
     assert lists.get_list(made[0]) is not None
 
 
+def test_existing_boards_gain_empty_saved_filters(L, B):
+    with db.transaction() as conn:
+        conn.execute("ALTER TABLE boards DROP COLUMN filters")
+    db.init_db()
+    assert boards.get_board(L, B)["filters"] == []
+    saved = boards.save_filter(L, B, "Soon", {"due": "week"})
+    db.init_db()
+    assert boards.get_board(L, B)["filters"] == saved
+
+
 def test_existing_boards_gain_an_empty_background(L, B):
     with db.transaction() as conn:
         conn.execute("ALTER TABLE boards DROP COLUMN background")
@@ -295,12 +305,15 @@ def test_projects_is_served_at_its_path_and_on_its_old_host(client, built, new_l
 async def test_an_agent_works_a_board_over_mcp(connect, made):
     async with connect(link(made)) as c:
         board = (await call(c, "board_create", name="Garage"))["project"]
+        assert "filters" not in board
+        boards.save_filter(made["list_id"], board["id"], "Private", {"text": "quotes"})
         card = (await call(c, "card_create", project="garage", title="Sort tools"))["card"]
         assert card["source"] == "agent" and card["column_name"] == "Triage"
         await call(c, "card_update", id=card["id"], append="Pegboard ordered")
         moved = (await call(c, "card_move", id=card["id"], column="Done"))["card"]
         assert moved["column_name"] == "Done"
         view = (await call(c, "board_get", project=str(board["id"])))["project"]
+        assert "filters" not in view
         assert view["columns"][-1]["cards"][0]["notes"].endswith(": Pegboard ordered")
         await call(c, "card_archive", id=card["id"])
         assert (await call(c, "board_list"))["projects"][0]["cards"] == 0
@@ -316,6 +329,7 @@ async def test_board_commands_read_by_get_and_write_by_post(http, made):
     res = await http.post(f"{base}?cmd=MOVE_CARD&id={card['id']}", json={"column": "In progress"})
     assert res.json()["card"]["column_name"] == "In progress"
     board = (await http.get(f"{base}?cmd=BOARD&project=trip")).json()["project"]
+    assert "filters" not in board
     assert [len(c["cards"]) for c in board["columns"]] == [0, 0, 1, 0]
     assert (await http.post(f"{base}?cmd=ARCHIVE_CARD&id={card['id']}")).json()["card"]["status"] == "archived"
 
@@ -345,6 +359,7 @@ def test_restoring_a_snapshot_with_boards_or_from_before_them(L, B):
         "DROP TABLE boosts; DROP TABLE bookmarks; DROP TABLE events; "
         "DROP TABLE recordings; DROP TABLE people; DROP TABLE labels; "
         "ALTER TABLE boards DROP COLUMN dock; ALTER TABLE boards DROP COLUMN pinned;"
+        "ALTER TABLE boards DROP COLUMN filters;"
     )
     # …and from before card tables had kinds: the old columns, the last one Done by place.
     old.executescript(
@@ -356,6 +371,7 @@ def test_restoring_a_snapshot_with_boards_or_from_before_them(L, B):
     restore_list.restore(snapshot, L, db.db_path())
     board = boards.get_board(L, B)
     assert titles(board)["To do"] == ["in the snapshot"]
+    assert board["filters"] == []
     assert kinds(board) == [
         ("Triage", "triage"),
         ("Not now", "not_now"),
@@ -369,3 +385,69 @@ def test_restoring_a_snapshot_with_boards_or_from_before_them(L, B):
     old.close()
     restore_list.restore(snapshot, L, db.db_path())
     assert boards.list_boards(L) == []
+
+
+def test_saved_filters_are_board_settings(L, B):
+    from backend.models import BoardFilter
+
+    first = BoardFilter(text="quotes").model_dump()
+    second = BoardFilter(due="week", done="open").model_dump()
+    before = boards.get_board(L, B)["updated_at"]
+    events = db.get_db().execute("SELECT COUNT(*) FROM events").fetchone()[0]
+    assert boards.save_filter(L, B, "Quotes", first) == [{"name": "Quotes", "filter": first}]
+    boards.save_filter(L, B, "Soon", second)
+    expected = [{"name": "QUOTES", "filter": second}, {"name": "Soon", "filter": second}]
+    assert boards.save_filter(L, B, "QUOTES", second) == expected
+    assert boards.get_board(L, B)["filters"] == expected
+    assert all("filters" not in board for board in boards.list_boards(L))
+    assert "filters" not in recordings.project(L, B)
+    assert "filters" not in boards.get_board(L, B, snippets=True)
+    assert boards.get_board(L, B)["updated_at"] == before
+    for i in range(boards.MAX_FILTERS - 2):
+        boards.save_filter(L, B, f"Filter {i}", first)
+    with pytest.raises(ValidationError, match="at most 20 saved filters"):
+        boards.save_filter(L, B, "Overflow", first)
+    assert len(boards.save_filter(L, B, "soon", first)) == boards.MAX_FILTERS
+    remaining = boards.remove_filter(L, B, "quotes")
+    assert len(remaining) == boards.MAX_FILTERS - 1
+    assert boards.remove_filter(L, B, "quotes") == remaining
+    for operation in (boards.save_filter, boards.remove_filter):
+        args = (first,) if operation is boards.save_filter else ()
+        with pytest.raises(ValidationError):
+            operation(L, B, "   ", *args)
+        with pytest.raises(NotFoundError):
+            operation(L + 999, B, "Other", *args)
+    assert boards.get_board(L, B)["updated_at"] == before
+    assert db.get_db().execute("SELECT COUNT(*) FROM events").fetchone()[0] == events
+
+
+def test_template_filters_stay_on_the_original_board(L, B):
+    boards.update_board(L, B, {"template": True})
+    boards.save_filter(L, B, "Soon", {"due": "week"})
+    assert templates.make_project(L, B, "Copy")["filters"] == []
+    assert "filters" not in templates.make_project(L, B, "Another", source="agent")
+
+
+def test_saved_filters_browser_api(new_list, client):
+    made = new_list()
+    c, api = made["client"], made["api"]
+    board = c.post(f"{api}/boards", json={"name": "Kitchen"}).json()
+    path = f"{api}/boards/{board['id']}/filters"
+    body = {"name": "Soon", "filter": {"due": "week"}}
+    saved = c.post(path, json=body)
+    assert saved.status_code == 200
+    assert saved.headers["cache-control"] == "no-store"
+    assert c.get(f"{api}/boards/{board['id']}").json()["filters"] == saved.json()["filters"]
+    with db.transaction() as conn:
+        client.cookies[sessions.COOKIE] = sessions.create_in(conn, made["list_id"])
+    client.headers["X-List"] = str(made["list_id"])
+    assert client.get(f"{api}/boards/{board['id']}").json()["filters"] == saved.json()["filters"]
+    assert c.post(path, json={"name": "Bad", "filter": {"due": "tomorrow"}}).status_code == 422
+    for endpoint in (path, f"{path}/remove"):
+        assert c.post(endpoint, json=body, headers={"X-List": "wrong"}).status_code == 409
+        assert c.post(endpoint, json=body, headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
+    removed = c.post(f"{path}/remove", json={"name": "SOON"})
+    assert removed.status_code == 200 and removed.json() == {"filters": []}
+    assert removed.headers["cache-control"] == "no-store"
+    assert c.post(f"{path}/remove", json={"name": "Soon"}).json() == {"filters": []}
+    assert c.get(f"{api}/boards/{board['id']}").json()["filters"] == []

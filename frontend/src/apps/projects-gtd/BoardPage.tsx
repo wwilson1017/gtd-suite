@@ -46,9 +46,10 @@ import { dropIndex, moveLocal } from './boardOps';
 import { CardSheet } from './CardSheet';
 import { LabelsEditor } from './LabelsEditor';
 import { AddWormhole, WormholeTarget } from './Wormholes';
+import { SavedFilters } from './SavedFilters';
 import { SelectionBar, toggleSelected } from './CardSelection';
 import { ProjectsShell, usePeople } from './ProjectsShell';
-import type { Board, Card, Column, Project } from './types';
+import type { Board, Card, Column, Filter, Project } from './types';
 import { AvatarStack, ColorPicker, day, dueTone, Menu, Perma, savedFirst, type MenuItem } from './ui';
 
 const AGED_DAYS = 21; // Trello's Card Aging: an untouched card fades
@@ -78,14 +79,6 @@ function useStored<T>(key: string, initial: T): [T, (v: T) => void] {
   return [value, set];
 }
 
-export interface Filter {
-  text: string;
-  person: string;
-  label: string;
-  due: '' | 'overdue' | 'week' | 'none';
-  /** Trello's "marked complete" filter; missing in a filter saved before it existed. */
-  done?: '' | 'open' | 'done';
-}
 const NO_FILTER: Filter = { text: '', person: '', label: '', due: '', done: '' };
 
 export function matches(card: Card, f: Filter, meId: number | undefined, today: string): boolean {
@@ -1077,6 +1070,11 @@ function BoardContent({ boardId }: { boardId: number }) {
             >
               <option value="">Anyone</option>
               <option value="me">My cards (q)</option>
+              {filter.person &&
+                filter.person !== 'me' &&
+                !people.some((p) => p.kind !== 'me' && String(p.id) === filter.person) && (
+                  <option value={filter.person}>Unavailable person</option>
+                )}
               {people
                 .filter((x) => x.kind !== 'me')
                 .map((x) => (
@@ -1085,7 +1083,7 @@ function BoardContent({ boardId }: { boardId: number }) {
                   </option>
                 ))}
             </select>
-            {(board.labels?.length ?? 0) > 0 && (
+            {(filter.label || (board.labels?.length ?? 0) > 0) && (
               <select
                 value={filter.label}
                 onChange={(e) => setFilter({ ...filter, label: e.target.value })}
@@ -1093,7 +1091,10 @@ function BoardContent({ boardId }: { boardId: number }) {
                 className="bc-input w-auto py-1.5 text-[14px]"
               >
                 <option value="">Any label</option>
-                {board.labels!.map((l) => (
+                {filter.label && !board.labels?.some((l) => String(l.id) === filter.label) && (
+                  <option value={filter.label}>Archived label</option>
+                )}
+                {board.labels?.map((l) => (
                   <option key={l.id} value={l.id}>
                     {l.name || l.color}
                   </option>
@@ -1127,6 +1128,14 @@ function BoardContent({ boardId }: { boardId: number }) {
               Clear (x)
             </button>
           )}
+          <SavedFilters
+            boardId={board.id}
+            saved={board.filters ?? []}
+            filter={filter}
+            onApply={setFilter}
+            onError={setError}
+            onSaved={(filters) => setBoard((b) => (b && b.id === board.id ? { ...b, filters } : b))}
+          />
           <span className="ml-auto">
             <Menu
               label="Board options"

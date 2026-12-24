@@ -141,7 +141,7 @@ def make_project(
                 conn, list_id, dict(row), board_id, None, actor, source, client, reset=True, shift=shift
             )
         boards._trail(conn, list_id, board_id, "started", source, client, detail=f"from {tpl['name']}")
-    return boards.get_board(list_id, board_id)
+    return boards.get_board(list_id, board_id, source=source)
 
 
 def templates(list_id: int) -> list[dict]:

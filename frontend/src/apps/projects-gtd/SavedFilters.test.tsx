@@ -1,0 +1,171 @@
+// @vitest-environment jsdom
+import { act, type ReactNode } from 'react';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
+import { createRoot } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { Filter, SavedFilter } from './types';
+
+const api = vi.hoisted(() => ({
+  saveFilter: vi.fn(),
+  removeFilter: vi.fn(),
+  getBoard: vi.fn(),
+  getProject: async () => null,
+  getRules: async () => [],
+}));
+vi.mock('./api', () => api);
+vi.mock('./ProjectsShell', () => ({
+  ProjectsShell: ({ children }: { children: ReactNode }) => children,
+  usePeople: () => ({ people: [] }),
+}));
+import { BoardPage } from './BoardPage';
+import { SavedFilters } from './SavedFilters';
+
+const filter: Filter = { text: 'quotes', person: '', label: '', due: '' };
+const saved = [
+  { name: 'Quotes', filter },
+  { name: 'Same', filter: { ...filter, done: '' as const } },
+];
+let host: HTMLDivElement;
+let root: ReturnType<typeof createRoot>;
+const onApply = vi.fn();
+const onSaved = vi.fn();
+const onError = vi.fn();
+
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.resetAllMocks();
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  vi.restoreAllMocks();
+});
+async function render(entries: SavedFilter[] = saved, current = filter) {
+  await act(async () =>
+    root.render(
+      <SavedFilters
+        boardId={7}
+        saved={entries}
+        filter={current}
+        onApply={onApply}
+        onSaved={onSaved}
+        onError={onError}
+      />,
+    ),
+  );
+}
+const button = () => host.querySelector('button')!;
+const remove = () => host.querySelector<HTMLButtonElement>('button[aria-label^="Remove saved filter"]');
+
+it('applies a saved filter and keeps the chosen name when two filters are equal', async () => {
+  await render();
+  const select = host.querySelector('select')!;
+  await act(async () => {
+    select.value = 'Same';
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(onApply).toHaveBeenCalledWith(saved[1].filter);
+  expect(select.value).toBe('Same');
+  expect(remove()?.getAttribute('aria-label')).toBe('Remove saved filter Same');
+  api.removeFilter.mockResolvedValue([saved[0]]);
+  await act(async () => remove()!.click());
+  expect(api.removeFilter).toHaveBeenCalledWith(7, 'Same');
+  expect(onSaved).toHaveBeenCalledWith([saved[0]]);
+});
+
+it('falls back to matching values and clears selection when the filter changes', async () => {
+  await render();
+  expect(host.querySelector('select')!.value).toBe('Quotes');
+  await render(saved, { ...filter, text: 'new' });
+  expect(host.querySelector('select')!.value).toBe('');
+  expect(remove()).toBeNull();
+  expect(button().textContent).toBe('Save filter');
+  await render([], { text: '', person: '', label: '', due: '' });
+  expect(host.querySelector('button')).toBeNull();
+  expect(host.querySelector('select')).toBeNull();
+});
+
+it.each(['Another', 'SAME'])('can save a matching filter under %s', async (name) => {
+  await render();
+  expect(button().textContent).toBe('Save filter');
+  expect(remove()).not.toBeNull();
+  vi.spyOn(window, 'prompt').mockReturnValue(name);
+  const next = [saved[0], { name, filter }];
+  api.saveFilter.mockResolvedValue(next);
+  await act(async () => button().click());
+  expect(api.saveFilter).toHaveBeenCalledWith(7, name, filter);
+  expect(onSaved).toHaveBeenCalledWith(next);
+  await render(next);
+  expect(host.querySelector('select')!.value).toBe(name);
+});
+
+it('keeps missing options visible when applying a saved filter on a board with no labels', async () => {
+  const router = createMemoryRouter([{ path: '/p/:id', Component: BoardPage }], { initialEntries: ['/p/7'] });
+  const entry = { name: 'Old', filter: { ...filter, person: '12', label: '34' } };
+  api.getBoard.mockResolvedValue({ id: 7, status: 'active', columns: [], labels: [], filters: [entry] });
+  const select = (label: string) => host.querySelector<HTMLSelectElement>(`select[aria-label="${label}"]`)!;
+  try {
+    await act(async () => root.render(<RouterProvider router={router} />));
+    expect(select('Label')).toBeNull();
+    await act(async () => {
+      select('Saved filters').value = 'Old';
+      select('Saved filters').dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(select('Assigned to').selectedOptions[0].textContent).toBe('Unavailable person');
+    expect(select('Label').selectedOptions[0].textContent).toBe('Archived label');
+    expect(JSON.parse(localStorage.getItem('bc-filter-7')!)).toEqual(entry.filter);
+  } finally {
+    router.dispose();
+    localStorage.removeItem('bc-filter-7');
+  }
+});
+
+it('saves the named current filter and disables writes until the answer arrives', async () => {
+  vi.spyOn(window, 'prompt').mockReturnValue('Quotes');
+  let finish!: (entries: SavedFilter[]) => void;
+  api.saveFilter.mockReturnValue(
+    new Promise<SavedFilter[]>((resolve) => {
+      finish = resolve;
+    }),
+  );
+  await render([]);
+  await act(async () => button().click());
+  expect(api.saveFilter).toHaveBeenCalledWith(7, 'Quotes', filter);
+  expect(button().disabled).toBe(true);
+  await act(async () => button().click());
+  expect(api.saveFilter).toHaveBeenCalledTimes(1);
+  await act(async () => finish(saved));
+  expect(onSaved).toHaveBeenCalledWith(saved);
+  expect(button().disabled).toBe(false);
+});
+
+it('disables Remove while pending and reports the server error', async () => {
+  let fail!: (reason: Error) => void;
+  api.removeFilter.mockReturnValue(
+    new Promise((_, reject) => {
+      fail = reject;
+    }),
+  );
+  await render();
+  await act(async () => remove()!.click());
+  expect(remove()!.disabled).toBe(true);
+  await act(async () => fail(new Error('Remove failed')));
+  expect(onError).toHaveBeenCalledWith('Remove failed');
+  expect(onSaved).not.toHaveBeenCalled();
+  expect(remove()!.disabled).toBe(false);
+});
+
+it('reports a failed save and lets the person cancel naming', async () => {
+  const prompt = vi.spyOn(window, 'prompt').mockReturnValue(null);
+  await render([]);
+  await act(async () => button().click());
+  expect(api.saveFilter).not.toHaveBeenCalled();
+  prompt.mockReturnValue('Quotes');
+  api.saveFilter.mockRejectedValue(new Error('Save failed'));
+  await act(async () => button().click());
+  expect(onError).toHaveBeenCalledWith('Save failed');
+  expect(button().disabled).toBe(false);
+});
