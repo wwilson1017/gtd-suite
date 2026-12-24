@@ -456,6 +456,11 @@ def test_republishing_the_old_data_snippet_keeps_a_legacy_page_on_its_path(hoste
     assert sites.publish(hosted, edited, site_id=page["id"])["address"] == old_url(page)
     assert row(page)["legacy_path"] == 1
     assert browser.get(old_url(page)).status_code == 200
+    assert sites.publish(hosted, "New", site_id=page["id"])["address"] == page["address"]
+    assert row(page)["legacy_path"] == 0
+    assert sites.restore(hosted, page["id"], 1)["address"] == old_url(page)
+    assert row(page)["legacy_path"] == 1
+    assert browser.get(old_url(page)).status_code == 200
 
 
 def test_hostless_page_keeps_its_path_address(hosted):

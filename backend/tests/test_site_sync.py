@@ -564,3 +564,97 @@ def test_restore_unpublishes_folder_sites_while_own_addresses_are_off(store, acc
     restore_list.restore(before, account, db.db_path())
     assert sites.get_site(account, page["id"])["status"] == "unpublished"
     assert "own page addresses are off" in capsys.readouterr().out
+
+
+def test_folder_history_starts_at_commit_and_restores_the_manifest(store, account, freeze):
+    freeze("2026-11-01T12:00:00")
+    data = {"index.html": b"first", "a.txt": b"other"}
+    first = sites.sync(account, manifest(data), client_ref="deck", source="agent", source_client="Starter")
+    assert first["status"] == "upload"
+    sid = first["site"]["id"]
+    freeze("2026-11-01T12:01:00")
+    page = publish(store, account, data, title="First", source="agent", source_client="Finisher")
+    assert page["id"] == sid and page["version"] == 1
+    assert page["updated_at"] != page["created_at"]
+    current = sites.history(account, sid)[0]
+    assert current["by"] == "Finisher" and current["at"] == page["updated_at"]
+    assert current["file_count"] == 2 and current["bytes"] == 10 and current["available"]
+    assert "files" not in current and "content" not in current
+    files = sites.get_version(account, sid, 1)["files"]
+    assert files == [{k: f[k] for k in ("path", "size", "sha256")} for f in reversed(manifest(data))]
+    assert publish(store, account, dict(reversed(data.items())))["version"] == 1
+    assert not db.get_db().execute("SELECT 1 FROM site_versions").fetchone()
+    changed = publish(store, account, {"index.html": b"second"}, title="Second")
+    assert changed["version"] == 2
+    old = sites.get_version(account, sid, 1)
+    assert old == {**current, "current": False, "files": files}
+    stored = db.get_db().execute("SELECT bytes, size, body FROM site_versions").fetchone()
+    assert stored["size"] == 10 and stored["bytes"] == len(stored["body"].encode())
+    sites.update(account, sid, status="unpublished")
+    used = storage.used(db.get_db(), account)
+    store.calls.clear()
+    restored = sites.restore(account, sid, 1)
+    assert restored["version"] == 3 and restored["title"] == "First" and restored["status"] == "unpublished"
+    assert sites.restore(account, sid, 1) == restored
+    assert sites.get_version(account, sid, 3)["files"] == files
+    assert storage.used(db.get_db(), account) == used and not store.calls
+    assert sites.update(account, sid, title="Renamed")["version"] == 4
+    assert sites.get_version(account, sid, 3)["files"] == files
+    assert sites.duplicate(account, sid)["version"] == 1
+
+
+def test_folder_history_loses_availability_when_files_are_swept(store, account, freeze):
+    freeze("2026-11-01T12:00:00")
+    sid = publish(store, account, {"index.html": b"old", "shared.txt": b"shared"})["id"]
+    publish(store, account, {"index.html": b"new", "shared.txt": b"shared"})
+    snapshot = backup.snapshot()
+    assert sites.sweep_blobs() == 0
+    assert all(v["available"] for v in sites.history(account, sid))
+    freeze("2026-12-02T12:00:00")
+    assert sites.sweep_blobs() == 1
+    for from_snapshot in (False, True):
+        if from_snapshot:
+            restore_list.restore(snapshot, account, db.db_path())
+        versions = sites.history(account, sid)
+        assert [v["available"] for v in versions] == [True, False]
+        old = sites.get_version(account, sid, 1)
+        assert len(old["files"]) == 2 and not old["available"]
+        current = sites.get_version(account, sid, 2)
+        with pytest.raises(ValidationError, match="30 days.*Nothing was changed"):
+            sites.restore(account, sid, 1)
+        assert sites.history(account, sid) == versions and sites.get_version(account, sid, 2) == current
+
+
+def test_file_and_body_restore_both_ways_and_expiry_stays(store, account, freeze):
+    freeze("2026-11-01T12:00:00")
+    sid = sites.publish(account, "# Body", expires="1h")["id"]
+    folder = publish(store, account, site_id=sid, title="Folder")
+    assert folder["version"] == 2
+    assert sites.restore(account, sid, 1)["layout"] == "body"
+    assert sites.get_site(account, sid)["content"] == "# Body"
+    assert not sites.file_manifest(db.get_db(), account, sid)
+    freeze("2026-11-01T13:00:00")
+    restored = sites.restore(account, sid, 2)
+    assert restored["version"] == 4 and restored["layout"] == "files" and restored["file_count"] == 1
+    assert restored["owner_expires_at"] == folder["owner_expires_at"]
+    assert db.get_db().execute("SELECT status FROM sites").fetchone()[0] == "unpublished"
+    assert sites.publish(account, "New body", site_id=sid)["version"] == 5
+    assert sites.restore(account, sid, 4)["layout"] == "files"
+    assert sites.restore(account, sid, 5)["layout"] == "body"
+    assert sites.get_site(account, sid)["content"] == "New body"
+
+
+def test_restore_restarts_file_retention_even_before_the_next_sweep(store, account, freeze):
+    freeze("2026-11-01T12:00:00")
+    sid = publish(store, account)["id"]
+    sites.publish(account, "Body", site_id=sid)
+    assert sites.sweep_blobs() == 0 and blob()["unref_since"]
+    freeze("2026-11-30T12:00:00")
+    sites.restore(account, sid, 1)
+    assert blob()["unref_since"] is None
+    sites.restore(account, sid, 2)
+    sites.sweep_blobs()
+    freeze("2026-12-30T12:00:00")
+    assert sites.sweep_blobs() == 0
+    freeze("2026-12-31T12:00:00")
+    assert sites.sweep_blobs() == 1

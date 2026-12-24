@@ -32,6 +32,7 @@ export interface Site {
   /** The folder it is filed in, or '' for none. */
   folder?: string;
   /** Pages only. */
+  version?: number;
   format?: 'markdown' | 'html' | '';
   layout?: 'body' | 'files';
   size?: number;
@@ -83,4 +84,19 @@ export interface SiteViews {
   in_range: number;
   total?: number;
   by_day: { day: string; views: number }[];
+}
+
+export interface SiteVersion {
+  version: number;
+  layout: 'body' | 'files';
+  title: string;
+  format: 'markdown' | 'html' | '';
+  bytes: number;
+  by: string;
+  at: string;
+  current: boolean;
+  available: boolean;
+  file_count?: number;
+  content?: string;
+  files?: { path: string; size: number; sha256: string }[];
 }

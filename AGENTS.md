@@ -69,7 +69,9 @@ backend/
                  (visitor/owner records, indexed fields, quota counters, read cursors and browser Clear);
                  templates others fill in (finish, fill_template: one transaction, one output per date);
                  optional owner expiry (owner_expires_at, expire_due each minute)
-  sites_agent.py Simple Sites on the agent link: site_*/link_create tools, SITES … REPUBLISH, COPY_SITE and SITE_SYNC commands
+                 and version history (site_versions holds replaced bodies or manifests, formats and titles)
+  sites_agent.py Simple Sites on the agent link: site_*/link_create tools, SITES … REPUBLISH,
+                 COPY_SITE, SITE_SYNC, SITE_HISTORY and RESTORE_SITE commands
                  meeting_guide (meeting_kit/: guide.md plus kit/, vendored from the skills repo at SOURCE by
                  scripts/sync-meeting-kit.sh), meeting_setup and meeting_enable_own_address
   meetings.py    morning meetings assembled from the kit (meeting_setup): create, refresh, add or revoke a
@@ -87,7 +89,8 @@ backend/
   plans/settings.py FREE_MAX (free_max: the suite is free)
   plans/admin.py comp (grants), the disable/delete check's undo, and admin level reports
   site_host.py   isolated content hosts: body pages, file manifests, text cache, password passes and takedowns
-  site_routes.py the Sites API under /api/app, with the own-address setting and browser-only deletion of pages and their records
+  site_routes.py the Sites API under /api/app, with history, restore, the own-address setting
+                 and browser-only deletion of pages and their records
   notes.py       Notes GTD: notes (markdown body, #hashtag tags derived from it, colour, pin); a
                  version refuses a stale rewrite; edit (exact string once) and append need none
   note_routes.py the notes API under /api/app (same rules as board_routes.py)
@@ -281,6 +284,10 @@ the call budget charged; every other request goes to FastMCP untouched.
   A site's zip downloads through a one-use, one-minute ticket from `POST /api/app/sites/{id}/zip-link`
   (`GET /api/zip/<ticket>`, in logscrub's token paths; a miss is a wrong link, never 401).
   Agents only unpublish pages and never delete records.
+  Changes to page content, format or title keep the replaced state in `site_versions`.
+  The write prunes earlier versions to `sites.HISTORY_KEEP` and `sites.HISTORY_MAX_BYTES`
+  per page, always keeping the newest. No tool, command or route deletes a single version.
+  Deleting a page takes its history with it.
   Simple Sites also deletes a whole unconfirmed site after it has been expired for 30 days,
   never one whose owner set an expiry (`owner_expires_at`).
   The daily deletion rechecks expiry and the unconfirmed
@@ -338,6 +345,8 @@ the call budget charged; every other request goes to FastMCP untouched.
   Sites blobs share Brain's storage pool, including pending and deleting rows. Hourly GC
   retains unreferenced active blobs for 30 days and honours every upload lease plus 60 seconds.
   It claims rows before deleting bytes outside the transaction, then removes inventory rows.
+  A folder version holds only a manifest and keeps no blobs alive. Restoring it requires
+  every hash to be active for the list and clears those blobs' `unref_since`.
   Daily ListObjectsV2 reconciliation deletes sites/ keys missing from inventory and older than
   24 hours, catching PUTs that finish after GC or admin delete. Restore keeps the live inventory
   and restores missing-blob sites unpublished; a page that still exists keeps its live code
@@ -359,7 +368,8 @@ the call budget charged; every other request goes to FastMCP untouched.
   to `/data` with `X-Owner-Key` is an owner write only when the key is the addressed page's
   current `owner_key`, checked in the insert's transaction; otherwise 403, never a visitor
   record. `/finish?new=1` (and `site_fill` with `new`) refuses a date that already has a page (409
-  `{exists}`), storing nothing. `owner_key` is never in `_COLUMNS`, and a restore clears `fills` and `owner_key`.
+  `{exists}`), storing nothing. `owner_key` is never in `_COLUMNS`, and a one-list snapshot restore
+  clears `fills` and `owner_key`. Restoring a page version leaves both alone.
 - **No admin web surface.** Administration is `scripts/admin.py`, run inside the container.
   It is a second process on the live database: its writes go through `db.transaction()`
   and rely on SQLite's own locking (`BEGIN IMMEDIATE` + busy timeout), not the in-process

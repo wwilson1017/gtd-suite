@@ -13,6 +13,9 @@ person decides); agents can only unpublish.
     PUT    /sites/{id}               content, format, title, status and/or expiry, all or nothing
     DELETE /sites/{id}               gone for good
     GET    /sites/{id}/views?days=30  daily views for the last 7, 30, 90 or 365 days
+    GET    /sites/{id}/versions       history without content
+    GET    /sites/{id}/versions/{version}          one version with content
+    POST   /sites/{id}/versions/{version}/restore  restore as one more version
     GET    /sites/{id}/data           records newest first, before cursor
     DELETE /sites/{id}/data           clear records (the browser only)
 """
@@ -196,6 +199,21 @@ def read_data(site_id: int, before: int | None = None, limit: int = 100, owner: 
 def clear_data(site_id: int, owner: int = Depends(active_owner)):
     _call(sites.clear_data, owner, site_id)
     return {"ok": True}
+
+
+@router.get("/sites/{site_id}/versions")
+def site_versions(site_id: int, owner: int = Depends(active_owner)):
+    return {"versions": _call(sites.history, owner, site_id)}
+
+
+@router.get("/sites/{site_id}/versions/{version}")
+def site_version(site_id: int, version: int, owner: int = Depends(active_owner)):
+    return _call(sites.get_version, owner, site_id, version)
+
+
+@router.post("/sites/{site_id}/versions/{version}/restore")
+def restore_version(site_id: int, version: int, owner: int = Depends(active_owner)):
+    return _call(sites.restore, owner, site_id, version)
 
 
 _zip_slot = threading.Lock()

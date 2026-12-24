@@ -50,7 +50,16 @@ APPS: dict[str, App] = {
         "Simple Sites",
         "Sites",
         "SITES_BASE_URL",
-        ("site_views", "template_outputs", "site_data_fields", "site_data", "site_files", "site_blobs", "sites"),
+        (
+            "site_versions",
+            "site_views",
+            "template_outputs",
+            "site_data_fields",
+            "site_data",
+            "site_files",
+            "site_blobs",
+            "sites",
+        ),
     ),
     "notes": App("Notes GTD", "Notes", "NOTES_BASE_URL", ("notes",)),
     "brain": App(
