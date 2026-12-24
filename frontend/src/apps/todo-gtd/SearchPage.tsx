@@ -6,8 +6,9 @@ import { ContextRename } from './components/ContextRename';
 import { TodoEditSheet } from './components/TodoEditSheet';
 import { TodoRow } from './components/TodoRow';
 import { useRowActions, useTodosChanged } from './hooks';
-import { toast } from './toast';
+import { toast } from '../../shared/toast/toast';
 import { EmptyState, LoadFailed, LoadingRows, TodoShell } from './TodoShell';
+import { useTodoSort } from './TodoSort';
 import type { Todo, TodoStatus } from './types';
 import { useTodoMeta } from './useTodoMeta';
 
@@ -25,6 +26,7 @@ export function SearchPage() {
   const [failed, setFailed] = useState(false);
   const [editTodo, setEditTodo] = useState<Todo | null>(null);
   const { projects, filters, refreshMeta } = useTodoMeta();
+  const { sorted, sortControl } = useTodoSort('contexts');
 
   const [loadSeq, setLoadSeq] = useState(0);
   const reload = useCallback(() => {
@@ -88,8 +90,8 @@ export function SearchPage() {
 
   return (
     <TodoShell active="search" onAdded={reload}>
-      <div className="mb-4 flex items-center justify-between gap-2">
-        <p className="text-sm text-muted">
+      <div className="mb-4 flex flex-wrap items-center gap-2 md:gap-3">
+        <p className="w-full text-sm text-muted md:mr-auto md:w-auto">
           {query ? (
             <>
               Results for <strong className="text-charcoal">“{query}”</strong>
@@ -101,7 +103,7 @@ export function SearchPage() {
         <select
           value={context}
           onChange={(e) => setContext(e.target.value)}
-          className="max-w-44 rounded-lg border border-line bg-cream px-2 py-1.5 text-sm text-charcoal focus:border-brand focus:outline-none"
+          className="min-w-0 flex-1 rounded-lg border border-line bg-cream px-2 py-2 text-sm text-charcoal focus:border-brand focus:outline-none md:max-w-44 md:flex-none"
           aria-label="Filter by context"
         >
           <option value="">All contexts</option>
@@ -111,6 +113,7 @@ export function SearchPage() {
             </option>
           ))}
         </select>
+        {sortControl}
       </div>
       {renameBesideFilter && (
         <div className="mb-4 flex flex-wrap items-center gap-2 text-sm text-muted">
@@ -133,11 +136,11 @@ export function SearchPage() {
               {!query && canRename(g.key) && <ContextRename context={g.key} onRenamed={(to) => renamed(g.key, to)} />}
             </div>
             <div className="space-y-2">
-              {g.items.map((t) => (
+              {sorted(g.items).map((t) => (
                 <TodoRow
                   key={t.id}
                   todo={t}
-                  showStatus={!!query}
+                  showStatus
                   onToggleDone={toggleDone}
                   onToggleStar={toggleStar}
                   onEdit={setEditTodo}

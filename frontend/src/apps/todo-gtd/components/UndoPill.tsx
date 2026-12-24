@@ -10,8 +10,9 @@
 // Mounted once by `TodoShell`, fed by the module-level queue in `undoQueue.ts` —
 // so it survives the shell's remount on every tab switch and a completion on
 // Today is still undoable after the user moves to Inbox.
+import { SwipeAway } from '../../../shared/swipe/SwipeAway';
 import { undoAll, undoOne } from '../hooks';
-import { useUndoQueue, type UndoKind } from '../undoQueue';
+import { takeAll, useUndoQueue, type UndoKind } from '../undoQueue';
 import { useTodoOwner } from '../useTodoMeta';
 
 // The one place the undoable actions are named. `row` labels the row, which
@@ -63,7 +64,9 @@ export function UndoPill({ inline = false }: { inline?: boolean }) {
   const heading = onlyKind ? `${entries.length} ${KIND[onlyKind].header}` : `${entries.length} recent changes`;
 
   return (
-    <div
+    <SwipeAway
+      // Swiping the block away only withdraws the offer: what was done stays done.
+      onDismiss={() => void takeAll()}
       // `role="status"` + polite: the action is worth announcing, but never
       // worth interrupting what the screen reader is already saying.
       role="status"
@@ -107,6 +110,6 @@ export function UndoPill({ inline = false }: { inline?: boolean }) {
           </li>
         ))}
       </ul>
-    </div>
+    </SwipeAway>
   );
 }

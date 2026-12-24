@@ -381,6 +381,23 @@ def test_zip_snapshot_body_cleanup_failures_and_slot(store, account, client, mon
     assert not list(db.db_path().parent.glob("site-zip-*"))
 
 
+def test_browser_cannot_replace_synced_files(store, account, client):
+    page = publish(store, account, {"index.html": b"hello", "style.css": b"body {}"})
+    query = "SELECT * FROM site_files WHERE site_id = ? ORDER BY path"
+    files_before = db.get_db().execute(query, (page["id"],)).fetchall()
+    assert len(files_before) == 2
+    with db.transaction() as conn:
+        cookie = sessions.create_in(conn, account)
+    response = client.put(
+        f"/api/app/sites/{page['id']}",
+        headers={"X-List": str(account), "Cookie": f"{sessions.COOKIE}={cookie}", "Sec-Fetch-Site": "same-origin"},
+        json={"content": "# replacement", "format": "markdown"},
+    )
+    assert response.status_code == 409 and response.headers["cache-control"] == "no-store"
+    assert sites.get_site(account, page["id"])["layout"] == "files"
+    assert db.get_db().execute(query, (page["id"],)).fetchall() == files_before
+
+
 def test_agents_sync_and_publish_layout_switches(store, account, client):
     from backend import mcp_server, sites_agent
 

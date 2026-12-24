@@ -440,6 +440,44 @@ button {
   .dark [class*='bc-c-'] {
     --c-fill: color-mix(in srgb, var(--c) 18%, var(--color-bc-canvas));
   }
+  /* Mix into the canvas so subtle text keeps WCAG AA contrast in both themes. */
+  [class*='bc-bg-'] {
+    --bg-mix: 30%;
+  }
+  .dark [class*='bc-bg-'] {
+    --bg-mix: 15%;
+  }
+  .bc-bg-fill {
+    background: color-mix(in srgb, var(--c) var(--bg-mix), var(--color-bc-canvas));
+  }
+  .bc-bg-sunset {
+    background: linear-gradient(
+      135deg,
+      color-mix(in srgb, #f58e02 var(--bg-mix), var(--color-bc-canvas)),
+      color-mix(in srgb, #ef63b8 var(--bg-mix), var(--color-bc-canvas))
+    );
+  }
+  .bc-bg-ocean {
+    background: linear-gradient(
+      135deg,
+      color-mix(in srgb, #42a3ff var(--bg-mix), var(--color-bc-canvas)),
+      color-mix(in srgb, #0db3c1 var(--bg-mix), var(--color-bc-canvas))
+    );
+  }
+  .bc-bg-meadow {
+    background: linear-gradient(
+      135deg,
+      color-mix(in srgb, #56b66f var(--bg-mix), var(--color-bc-canvas)),
+      color-mix(in srgb, #e9b60f var(--bg-mix), var(--color-bc-canvas))
+    );
+  }
+  .bc-bg-dusk {
+    background: linear-gradient(
+      135deg,
+      color-mix(in srgb, #ae80ff var(--bg-mix), var(--color-bc-canvas)),
+      color-mix(in srgb, #42a3ff var(--bg-mix), var(--color-bc-canvas))
+    );
+  }
 }
 
 /* Each app's colours. pages._shell stamps the app on <html data-app="…"> before the

@@ -102,6 +102,25 @@ describe('Connect your AI', () => {
       ]);
     });
 
+    it('shows old links in amber and current tools in green, including the overflow', async () => {
+      const old = { ...tool('Claude', 1), old_link: true };
+      expect(await lines(old, tool('Codex', 0), tool('Grok'), { ...old, name: 'Cursor' }, tool('Jobs'))).toEqual([
+        'Claude has the old link · last used yesterday. Add the new link to it.',
+        'Codex connected · last used today',
+        'Grok connected',
+        'Also connected: Jobs',
+        'Also on the old link: Cursor',
+      ]);
+      const rows = host.querySelectorAll('[role="status"] li');
+      expect(rows[0].classList.contains('text-amber-800')).toBe(true);
+      expect(rows[1].classList.contains('text-green-800')).toBe(true);
+      expect(rows[3].classList.contains('text-green-800')).toBe(true);
+      expect(rows[4].classList.contains('text-amber-800')).toBe(true);
+      expect(await lines({ ...tool(''), old_link: true })).toEqual([
+        'An AI tool has the old link. Add the new link to it.',
+      ]);
+    });
+
     it('gives the three latest callers a line each and the rest one line together', async () => {
       const many = ['Grok', 'ChatGPT', 'Cursor', 'vm-jobs'].map((name) => tool(name));
       expect(await lines(tool('Claude', 0), tool('Codex', 1), ...many)).toEqual([
@@ -134,7 +153,8 @@ describe('Connect your AI', () => {
   it('says when the link stopped for lack of use, until a new one is made', async () => {
     await show();
     expect(host.querySelector('[role="alert"]')).toBeNull();
-    await show({ enhanced_security: true, agent_link_expired: true });
+    await show({ enhanced_security: true, agent_link_expired: true, ai_tools: [tool('Claude', 0)] });
+    api.getAiTools.mockResolvedValue({ ai_tools: [{ ...tool('Claude', 0), old_link: true }], star_nudge: false });
     expect(host.querySelector('[role="alert"]')!.textContent).toContain('Your agent link stopped working');
     api.regenerateAgentLink.mockResolvedValue({ url: LINK + '2', token: 'TOKEN2' });
     vi.stubGlobal(
@@ -144,6 +164,8 @@ describe('Connect your AI', () => {
     const again = [...host.querySelectorAll('button')].find((b) => b.textContent === 'Make a new link…')!;
     await act(async () => again.click());
     vi.unstubAllGlobals();
+    expect(api.getAiTools).toHaveBeenCalledTimes(1);
+    expect(status()).toBe('Claude has the old link · last used today. Add the new link to it.');
     expect(host.querySelector('[role="alert"]')).toBeNull();
   });
 

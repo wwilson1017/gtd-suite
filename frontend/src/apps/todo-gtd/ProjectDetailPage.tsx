@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { createProjectLink, createTodo, listProjects, listTodos, updateProject } from './api';
 import { PROJECT_STATUSES } from './constants';
 import { useCrossAppHref } from './hop';
@@ -14,7 +14,7 @@ import { useRowActions, useTodosChanged } from './hooks';
 import { LoadFailed, LoadingRows, TodoShell } from './TodoShell';
 import type { Todo, TodoProject, TodoProjectStatus } from './types';
 import { withOwnArea } from './util';
-import { toast } from './toast';
+import { toast } from '../../shared/toast/toast';
 import { refreshMeta, useTodoMeta } from './useTodoMeta';
 import { InlineTitle } from '../../shared/inline-edit';
 import { apiErrorMessage } from '../../core/api/client';
@@ -69,6 +69,10 @@ export function ProjectDetailPage() {
   const prevId = neighbours?.prev;
   const nextId = neighbours?.next;
   const sheetOpen = editTodo !== null;
+  // Each project mounts this page afresh (Keyed), so the arrow that brought us here gets the
+  // keyboard focus back.
+  const arrivedBy = (useLocation().state as { arrow?: string } | null)?.arrow;
+  const focusArrow = useCallback((el: HTMLAnchorElement | null) => el?.focus(), []);
   useEffect(() => {
     if (prevId === undefined || nextId === undefined || sheetOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -119,7 +123,6 @@ export function ProjectDetailPage() {
   const link = links?.find((l) => l.project_id === projectId) ?? null;
   const projectsHref = useCrossAppHref('projects');
   const [givingHome, setGivingHome] = useState(false);
-  // Tagged with its project: the previous / next arrows keep this page mounted.
   const [homeRefused, setHomeRefused] = useState<{ project: number; why: string } | null>(null);
   const homeError = homeRefused?.project === projectId ? homeRefused.why : '';
   const giveHome = async () => {
@@ -191,6 +194,20 @@ export function ProjectDetailPage() {
     }
   };
 
+  /** A notes, purpose or outcome box: saved as typed (after a pause, on leaving, on Escape),
+   * through its own draft, which keeps a refused edit for the next open. The page takes in
+   * only the field written, for the reason `saveField` gives. */
+  const bodySource = (p: TodoProject, field: Exclude<Field, 'name'>) => ({
+    key: `project:${projectId}:${field}`,
+    record: p,
+    field,
+    write: (_: TodoProject, fields: Record<string, unknown>) => updateProject(projectId, fields),
+    onSaved: (saved: TodoProject) => {
+      setProject((cur) => (cur ? { ...cur, [field]: saved[field], updated_at: saved.updated_at } : saved));
+      void refreshMeta();
+    },
+  });
+
   /** The area is a pick, not typed text: write it, then reload the row (its `area_name`
    * and every todo that inherits the area come back with it). */
   const setArea = async (value: string) => {
@@ -230,6 +247,8 @@ export function ProjectDetailPage() {
               <Link
                 key={label}
                 to={todoPath(`/projects/${to}`)}
+                state={{ arrow: label }}
+                ref={label === arrivedBy ? focusArrow : undefined}
                 aria-label={label}
                 title={label}
                 className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-line bg-cream text-muted hover:bg-sand hover:text-charcoal focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand"
@@ -288,8 +307,8 @@ export function ProjectDetailPage() {
                 label="Project notes"
                 variant="body"
                 placeholder="Add notes…"
-                onSave={(notes) => saveField('notes', notes)}
-                onCancel={() => clearErrorFor('notes')}
+                source={bodySource(project, 'notes')}
+                pauseSaves
                 className="-ml-1 mt-0.5 whitespace-pre-wrap text-sm text-muted"
               />
             </div>
@@ -352,8 +371,8 @@ export function ProjectDetailPage() {
                   label={`Project ${field}`}
                   variant="body"
                   placeholder={placeholder}
-                  onSave={(value) => saveField(field, value)}
-                  onCancel={() => clearErrorFor(field)}
+                  source={bodySource(project, field)}
+                  pauseSaves
                   className="-ml-1 mt-0.5 whitespace-pre-wrap text-sm text-charcoal"
                 />
               </div>

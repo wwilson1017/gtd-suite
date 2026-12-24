@@ -19,12 +19,14 @@ const { updateTodoMock, createProjectMock, updateProjectMock } = vi.hoisted(() =
 }));
 vi.mock('../api', () => ({
   updateTodo: updateTodoMock,
+  createTodo: vi.fn(),
   createProject: createProjectMock,
   updateProject: updateProjectMock,
 }));
 
 import { TriageCard } from './TriageCard';
-import { toast } from '../toast';
+import { TodoEditSheet } from './TodoEditSheet';
+import { toast } from '../../../shared/toast/toast';
 import { resetUndoQueue, takeAll } from '../undoQueue';
 import { saveTriageLayout } from '../triageLayout';
 import type { Todo, TodoProject } from '../types';
@@ -53,13 +55,20 @@ let root: Root;
 let onProcessed: Mock<() => void>;
 let onChanged: Mock<() => void>;
 let onEdit: Mock<(t: Todo) => void>;
+/** The row as the server holds it: the last one rendered, with every write since on top. The
+ * card keeps a write's answer as the todo's latest row, so the answer has to be this row. */
+let stored: Todo;
 
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  updateTodoMock.mockReset().mockResolvedValue(TODO);
+  stored = TODO;
+  updateTodoMock.mockReset().mockImplementation(async (_id: number, fields: Partial<Todo>) => {
+    stored = { ...stored, ...fields };
+    return stored;
+  });
   createProjectMock.mockReset().mockResolvedValue({ ...PROJECT, id: 9, name: 'Garage' });
   updateProjectMock.mockReset().mockResolvedValue(PROJECT);
   onProcessed = vi.fn();
@@ -88,20 +97,40 @@ const PROJECT: TodoProject = {
   updated_at: '2026-08-06T12:00:00Z',
 };
 
+/** The card as last rendered, so the Edit sheet can be opened beside it. */
+let card = <></>;
+
 function render(todo: Partial<Todo> = {}, contexts = ['@calls', '@errands'], projects = [PROJECT]) {
+  stored = { ...TODO, ...todo };
+  card = (
+    <TriageCard
+      todo={{ ...TODO, ...todo }}
+      projects={projects}
+      contexts={contexts}
+      onProcessed={onProcessed}
+      onChanged={onChanged}
+      onEdit={onEdit}
+    />
+  );
+  act(() => {
+    root.render(card);
+  });
+}
+
+/** Opens the Edit sheet on the row Edit handed over, beside the card, as InboxPage does. It
+ * shares the card's draft, so it shows what is on the card, saved or not. */
+function openSheet() {
+  const opened = onEdit.mock.calls.at(-1)![0];
   act(() => {
     root.render(
-      <TriageCard
-        todo={{ ...TODO, ...todo }}
-        projects={projects}
-        contexts={contexts}
-        onProcessed={onProcessed}
-        onChanged={onChanged}
-        onEdit={onEdit}
-      />,
+      <>
+        {card}
+        <TodoEditSheet todo={opened} projects={[PROJECT]} contexts={[]} onClose={() => {}} onSaved={() => {}} />
+      </>,
     );
   });
 }
+const sheetField = (id: string) => container.querySelector<HTMLInputElement>(`#${id}`)!.value;
 
 /** React tracks the value it last rendered, so a plain `el.value = x` is invisible
  * to it — go through the prototype setter the way React's own tracker does. */
@@ -247,8 +276,78 @@ describe('tags typed just before filing', () => {
   });
 });
 
+describe('tags typed while a save is out', () => {
+  const blur = (el: Element) =>
+    act(() => {
+      el.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+  const tagsBox = () => container.querySelector<HTMLInputElement>('input[aria-label="Tags"]')!;
+  const later = '2026-08-06T12:05:00Z';
+
+  it('stay when the saved list comes back', async () => {
+    render();
+    setValue(tagsBox(), 'a');
+    blur(tagsBox());
+    setValue(tagsBox(), 'a, b');
+    await act(async () => {});
+    render({ tags: ['a'], updated_at: later });
+    expect(tagsBox().value).toBe('a, b');
+  });
+
+  it('stay when changed back to the old list during the save', async () => {
+    let land!: () => void;
+    updateTodoMock.mockImplementationOnce(
+      (_id: number, fields: Partial<Todo>) =>
+        new Promise((r) => {
+          land = () => r((stored = { ...stored, ...fields }));
+        }),
+    );
+    render({ tags: ['x'] });
+    setValue(tagsBox(), 'a');
+    blur(tagsBox());
+    await act(async () => {}); // the write of "a" is out
+    setValue(tagsBox(), 'x');
+    render({ tags: ['a'], updated_at: later }); // ignored while a write is out
+    await act(async () => land());
+    expect(tagsBox().value).toBe('x');
+    blur(tagsBox());
+    await act(async () => {});
+    expect(updateTodoMock.mock.calls.map((c) => c[1])).toEqual([{ tags: ['a'] }, { tags: ['x'] }]);
+  });
+
+  it('follow the saved list when untouched', () => {
+    render();
+    render({ tags: ['z'], updated_at: later });
+    expect(tagsBox().value).toBe('z');
+  });
+
+  it('keep the same list spelled differently, sending nothing', () => {
+    // The screen is not exactly the record, so a newer copy waits until it is (the draft's rule
+    // for every field: what is on screen is never replaced under the person).
+    render({ tags: ['a', 'b'] });
+    setValue(tagsBox(), 'a,b,');
+    blur(tagsBox());
+    expect(updateTodoMock).not.toHaveBeenCalled();
+    render({ tags: ['z'], updated_at: later });
+    expect(tagsBox().value).toBe('a,b,');
+  });
+
+  it('people work the same way', async () => {
+    render();
+    const people = () => container.querySelector<HTMLInputElement>('input[aria-label="People"]')!;
+    setValue(people(), 'Sam');
+    blur(people());
+    setValue(people(), 'Sam, Ann');
+    await act(async () => {});
+    render({ people: ['Sam'], updated_at: later });
+    expect(people().value).toBe('Sam, Ann');
+  });
+});
+
 describe('tags typed just before Edit', () => {
-  it('are saved before the edit sheet opens', async () => {
+  it('are saved once, and the edit sheet opens at once', async () => {
+    // The sheet shares this card's draft (todoDraft), so it shows the tags whether or not the
+    // write has answered, and waits its turn behind it.
     let answer!: (v: unknown) => void;
     updateTodoMock.mockImplementationOnce(
       () =>
@@ -264,12 +363,11 @@ describe('tags typed just before Edit', () => {
     });
     click(button('Edit'));
     await act(async () => {});
-    expect(onEdit).not.toHaveBeenCalled();
-    await act(async () => {
-      answer(TODO);
-    });
     expect(onEdit).toHaveBeenCalledTimes(1);
-    expect(onEdit.mock.calls[0][0].tags).toEqual(['errand']);
+    await act(async () => {
+      answer({ ...TODO, tags: ['errand'] });
+    });
+    expect(updateTodoMock.mock.calls).toEqual([[7, { tags: ['errand'] }]]);
   });
 });
 
@@ -669,10 +767,9 @@ describe('inline title editing', () => {
     const stillOpen = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Todo title"]');
     expect(stillOpen).toBeTruthy();
     expect(stillOpen!.value).toBe('call the dentist');
-    expect(container.textContent).toContain('offline');
+    expect(container.textContent).toContain('Could not reach the server.');
 
     // …and retrying from that same editor works.
-    updateTodoMock.mockResolvedValue(TODO);
     press(stillOpen!, 'Enter');
     await act(async () => {});
     expect(updateTodoMock).toHaveBeenLastCalledWith(7, { title: 'call the dentist' });
@@ -709,9 +806,8 @@ describe('inline title editing', () => {
 
   it('hands the Edit sheet the renamed title, not the stale prop', async () => {
     // Clicking Edit is what blurs the editor, so one gesture both STARTS the
-    // rename and opens the sheet. TodoEditSheet snapshots the title it is given
-    // and writes it back on its next full-field save — so passing the stale
-    // prop here silently reverts the rename the user just made.
+    // rename and opens the sheet. The sheet shares the card's draft, so it shows the
+    // rename whether or not its write has answered, and never sends the old title back.
     render();
     const editor = openEditor();
     setValue(editor, 'call the dentist');
@@ -722,14 +818,15 @@ describe('inline title editing', () => {
     await act(async () => {});
 
     expect(onEdit).toHaveBeenCalledTimes(1);
-    expect(onEdit.mock.calls[0][0].title).toBe('call the dentist');
+    openSheet();
+    expect(sheetField('tgtd-title')).toBe('call the dentist');
+    expect(updateTodoMock.mock.calls).toEqual([[7, { title: 'call the dentist' }]]);
   });
 
   it('names the undo row by the renamed title, not the stale prop', async () => {
     // The same lag as the Edit sheet above: until the parent's refetch lands the
     // `todo` prop still carries the old title, and an item filed or finished in that
     // window used to offer its undo under the name the user had just replaced.
-    updateTodoMock.mockResolvedValueOnce({ ...TODO, title: 'call the dentist', updated_at: '2026-08-06T12:05:00Z' });
     render();
     const editor = openEditor();
     setValue(editor, 'call the dentist');
@@ -769,7 +866,7 @@ describe('inline title editing', () => {
     updateTodoMock.mockImplementationOnce(
       () =>
         new Promise<Todo>((r) => {
-          release = r;
+          release = (t) => r((stored = t));
         }),
     );
     render();
@@ -795,7 +892,7 @@ describe('inline title editing', () => {
     updateTodoMock.mockImplementationOnce(
       () =>
         new Promise<Todo>((r) => {
-          release = r;
+          release = (t) => r((stored = t));
         }),
     );
     render();
@@ -803,6 +900,7 @@ describe('inline title editing', () => {
     setValue(editor, 'call the dentist');
     blur(editor);
     click(button('2 min — Done ✓'));
+    await act(async () => {}); // the rename is out
     await act(async () => {
       release({ ...TODO, title: 'call the dentist' });
     }); // same updated_at
@@ -1012,9 +1110,9 @@ describe('step 2 — the due-date cue', () => {
     expect(cue()).toBeUndefined();
   });
 
-  it('drops the optimistic date when the write fails', async () => {
-    // Same rule as `pendingTitle`: nothing was written, so the field must not go on
-    // showing a date the server never took.
+  it('keeps a date whose save failed on screen, says so, and toasts if the card goes', async () => {
+    // A failure with no answer may or may not have landed, so the date stays where the person
+    // can try again (Try again, or filing the item), and leaving the card says it wasn't saved.
     const toastError = vi.spyOn(toast, 'error').mockImplementation(() => {});
     updateTodoMock.mockRejectedValueOnce(new Error('offline'));
     render();
@@ -1022,23 +1120,28 @@ describe('step 2 — the due-date cue', () => {
     unfocus(dueInput());
     await act(async () => {});
 
-    expect(dueInput().value).toBe('');
-    expect(cue()).toBeTruthy();
-    expect(container.textContent).toContain('offline');
-    // A toast as well: the blur that commits can be the click that swaps this card away.
-    expect(toastError).toHaveBeenCalledTimes(1);
+    expect(dueInput().value).toBe('2026-09-01');
+    expect(container.textContent).toContain('Could not reach the server.');
+    expect(toastError).not.toHaveBeenCalled();
+
+    act(() => {
+      root.render(<div />);
+    });
+    await act(async () => {});
+    expect(toastError).toHaveBeenCalledWith('“dentist” wasn’t saved. Open it again to finish.');
   });
 
   it('hands the Edit sheet the date on screen, not the stale prop', async () => {
-    // Same trap as the title and the notes: during the write-to-refetch gap the prop still
-    // holds the OLD date, and the sheet writes back every field it was handed.
+    // During the write-to-refetch gap the prop still holds the OLD date; the sheet shares the
+    // card's draft, so it shows the new one.
     render();
     setValue(dueInput(), '2026-09-01');
     await act(async () => {});
     click(button('Edit'));
     await act(async () => {});
+    openSheet();
 
-    expect(onEdit).toHaveBeenCalledWith(expect.objectContaining({ due_date: '2026-09-01' }));
+    expect(sheetField('tgtd-due')).toBe('2026-09-01');
   });
 
   it('keeps notes typed while the date write was still in flight', async () => {
@@ -1066,9 +1169,9 @@ describe('step 2 — the due-date cue', () => {
     expect(dueInput().value).toBe('2026-09-01');
   });
 
-  it('waits for the date write before opening the Edit sheet', async () => {
-    // Clicking Edit is what blurs the field, and the sheet writes `due_date` too — so the
-    // card's own PUT has to answer first, or it can land after the sheet's and overwrite it.
+  it('opens the Edit sheet at once while the date write is out', async () => {
+    // Clicking Edit is what blurs the field. The sheet shares the draft and its writes wait
+    // their turn behind the card's, so nothing is overwritten and nothing waits on screen.
     let land!: (t: Todo) => void;
     updateTodoMock.mockReturnValueOnce(
       new Promise<Todo>((r) => {
@@ -1080,19 +1183,19 @@ describe('step 2 — the due-date cue', () => {
     unfocus(dueInput());
     click(button('Edit'));
     await act(async () => {});
-    expect(onEdit).not.toHaveBeenCalled(); // the write is still in flight
+    expect(onEdit).toHaveBeenCalledTimes(1);
+    openSheet();
+    expect(sheetField('tgtd-due')).toBe('2026-09-01');
 
     await act(async () => {
       land({ ...TODO, due_date: '2026-09-01', updated_at: '2026-08-06T12:05:00Z' });
     });
     expect(updateTodoMock).toHaveBeenCalledTimes(1);
-    expect(onEdit).toHaveBeenCalledWith(expect.objectContaining({ due_date: '2026-09-01' }));
   });
 
-  it('locks the card while Edit waits on its writes', async () => {
-    // Only the Edit button used to be disabled during that wait, so a star or project change
-    // made in it started a write the sheet never saw: the sheet opened on the old value, and
-    // its full-field save put it back.
+  it('sends a star picked during the date write after it, in turn', async () => {
+    // The card stays usable while a write is out; a second write waits for the first, so
+    // the two never race.
     let land!: (t: Todo) => void;
     updateTodoMock.mockReturnValueOnce(
       new Promise<Todo>((r) => {
@@ -1102,41 +1205,24 @@ describe('step 2 — the due-date cue', () => {
     render();
     setValue(dueInput(), '2026-09-01');
     unfocus(dueInput());
-    click(button('Edit')); // waits on the date write
-    expect(button('★').disabled).toBe(true);
-    click(button('★'));
-    expect(updateTodoMock).toHaveBeenCalledTimes(1); // the date write, and no other
-
-    await act(async () => {
-      land({ ...TODO, due_date: '2026-09-01', updated_at: '2026-08-06T12:05:00Z' });
-    });
-    expect(onEdit).toHaveBeenCalledTimes(1);
+    await act(async () => {});
     expect(button('★').disabled).toBe(false);
-  });
-
-  it('hands the Edit sheet what was typed while it waited on the date write', async () => {
-    // The card is locked during that wait (the test above), but its writes still answer into
-    // it, and the sheet writes back every field it is handed. It must get the card as it is
-    // when it opens, not as it was at the click. Typed straight into the DOM here, past the
-    // lock, to stand for any change that lands in the wait.
-    let land!: (t: Todo) => void;
-    updateTodoMock.mockReturnValueOnce(
-      new Promise<Todo>((r) => {
-        land = r;
-      }),
-    );
-    render();
-    setValue(dueInput(), '2026-09-01');
-    unfocus(dueInput());
-    click(button('Edit')); // waits on the date write
-    setValue(container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Notes"]')!, 'typed while waiting');
+    click(button('★'));
+    await act(async () => {});
+    expect(updateTodoMock).toHaveBeenCalledTimes(1); // the date write, and no other yet
 
     await act(async () => {
-      land({ ...TODO, due_date: '2026-09-01', updated_at: '2026-08-06T12:05:00Z' });
+      land((stored = { ...TODO, due_date: '2026-09-01', updated_at: '2026-08-06T12:05:00Z' }));
     });
-    expect(onEdit).toHaveBeenCalledWith(
-      expect.objectContaining({ notes: 'typed while waiting', due_date: '2026-09-01' }),
-    );
+    expect(updateTodoMock.mock.calls.map((c) => c[1])).toEqual([{ due_date: '2026-09-01' }, { star: true }]);
+  });
+
+  it('shows the sheet what is typed on the card after it opens', async () => {
+    render();
+    click(button('Edit'));
+    openSheet();
+    setValue(container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Notes"]')!, 'typed on the card');
+    expect(sheetField('tgtd-notes')).toBe('typed on the card');
   });
 
   it('lets a newer row keep its date when this write answers late', async () => {
@@ -1153,11 +1239,15 @@ describe('step 2 — the due-date cue', () => {
     render();
     setValue(dueInput(), '2026-09-01');
     unfocus(dueInput());
-    render({ due_date: '2026-09-20', updated_at: '2026-08-06T12:09:00Z' });
+    await act(async () => {}); // the write is out
+    render({ due_date: '2026-09-20', updated_at: '2026-08-06T12:09:00Z' }); // set aside meanwhile
 
     await act(async () => {
       land({ ...TODO, due_date: '2026-09-01', updated_at: '2026-08-06T12:05:00Z' });
     });
+    // The answer tells the parent to reload, and the reload's newer row is taken.
+    expect(onChanged).toHaveBeenCalled();
+    render({ due_date: '2026-09-20', updated_at: '2026-08-06T12:09:00Z' });
     expect(dueInput().value).toBe('2026-09-20');
   });
 
@@ -1247,8 +1337,10 @@ describe('step 2 — the due-date cue', () => {
     render();
     setValue(dueInput(), '2026-09-01');
     unfocus(dueInput());
+    await act(async () => {}); // the first write is out
     setValue(dueInput(), '2026-09-10');
     unfocus(dueInput()); // a second commit while the first write is still in flight
+    await act(async () => {});
     expect(updateTodoMock).toHaveBeenCalledTimes(1);
 
     await act(async () => {
@@ -1396,20 +1488,20 @@ describe('step 2 — notes without leaving triage', () => {
   });
 
   it('keeps the typed notes, and hands them to the Edit sheet, when the save fails', async () => {
-    // A paragraph of notes is the work, not a keystroke — unlike a failed title save,
-    // which reverts, this one must leave the text where the user can still rescue it.
+    // A paragraph of notes is the work, not a keystroke: it stays where the user can still
+    // rescue it, and the sheet opened by Edit shows it too.
     updateTodoMock.mockRejectedValueOnce(new Error('offline'));
     render();
     setValue(notesBox(), 'the part number is 44-B');
     unfocus(notesBox());
     await act(async () => {});
 
-    expect(container.textContent).toContain('offline');
+    expect(container.textContent).toContain('Could not reach the server.');
     expect(notesBox().value).toBe('the part number is 44-B');
 
     click(button('Edit'));
-    await act(async () => {});
-    expect(onEdit).toHaveBeenCalledWith(expect.objectContaining({ notes: 'the part number is 44-B' }));
+    openSheet();
+    expect(sheetField('tgtd-notes')).toBe('the part number is 44-B');
   });
 
   it('adopts notes the Edit sheet wrote — a same-id reload does not remount this card', () => {
@@ -1458,12 +1550,10 @@ describe('step 2 — notes without leaving triage', () => {
     expect(notesBox().value).toBe('half a thoug');
   });
 
-  it('knows its notes are still unsaved when a newer row arrived before its own answer', async () => {
+  it('takes a newer row that arrived before its own answer once the answer is in', async () => {
     // Another client changed the notes after this save committed, and that row reached the
-    // card first. The late answer is rightly set aside as stale — and must not then file the
-    // text it carried under the newer row's version: the card would believe the server holds
-    // it, and no reload could say otherwise. The typed text stays in the box, unsaved, and
-    // the next blur sends it.
+    // card while the write was out: set aside then. The answer tells the parent to reload, and
+    // the reload's newer row is what the box shows, with nothing sent over it.
     let land!: (t: Todo) => void;
     updateTodoMock.mockReturnValueOnce(
       new Promise<Todo>((r) => {
@@ -1473,19 +1563,20 @@ describe('step 2 — notes without leaving triage', () => {
     render({ notes: '' });
     setValue(notesBox(), 'mine');
     unfocus(notesBox());
+    await act(async () => {}); // the write is out
     render({ notes: 'theirs', updated_at: '2026-08-06T12:09:00Z' });
+    expect(notesBox().value).toBe('mine');
 
     await act(async () => {
       land({ ...TODO, notes: 'mine', updated_at: '2026-08-06T12:05:00Z' });
     });
-    expect(notesBox().value).toBe('mine');
+    expect(onChanged).toHaveBeenCalled();
+    render({ notes: 'theirs', updated_at: '2026-08-06T12:09:00Z' });
+    expect(notesBox().value).toBe('theirs');
 
     unfocus(notesBox());
     await act(async () => {});
-    expect(updateTodoMock.mock.calls).toEqual([
-      [7, { notes: 'mine' }],
-      [7, { notes: 'mine' }],
-    ]);
+    expect(updateTodoMock.mock.calls).toEqual([[7, { notes: 'mine' }]]);
   });
 
   it('follows the server again once the write lands', async () => {
@@ -1532,8 +1623,10 @@ describe('step 2 — notes without leaving triage', () => {
     render({ notes: '' });
     setValue(notesBox(), 'first pass');
     unfocus(notesBox());
+    await act(async () => {}); // the first write is out
     setValue(notesBox(), 'first pass, plus more');
     unfocus(notesBox()); // a second commit while the first write is still in flight
+    await act(async () => {});
 
     expect(updateTodoMock).toHaveBeenCalledTimes(1); // NOT two concurrent writes
 
@@ -1545,18 +1638,22 @@ describe('step 2 — notes without leaving triage', () => {
     expect(updateTodoMock).toHaveBeenLastCalledWith(7, { notes: 'first pass, plus more' });
   });
 
-  it('toasts a failed save, because this card can unmount before the message is read', async () => {
+  it('toasts a failed save when the card goes, because its message goes with it', async () => {
     // A resolving click swaps the head item and InboxPage keys the card by todo id, so the
-    // inline error can land on a dead component — exactly the case createAndAssign toasts for.
-    const toastError = vi.spyOn(toast, 'error');
+    // inline message can vanish before it is read.
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => {});
     updateTodoMock.mockRejectedValueOnce(new Error('offline'));
     render();
     setValue(notesBox(), 'the part number is 44-B');
     unfocus(notesBox());
     await act(async () => {});
+    expect(toastError).not.toHaveBeenCalled(); // the card says so while it is up
 
-    expect(toastError).toHaveBeenCalledTimes(1);
-    expect(toastError.mock.calls[0][0]).toContain('offline');
+    act(() => {
+      root.render(<div />);
+    });
+    await act(async () => {});
+    expect(toastError).toHaveBeenCalledWith('“dentist” wasn’t saved. Open it again to finish.');
   });
 
   it('keeps the saved text on screen while the reload is still in flight', async () => {
@@ -1622,23 +1719,23 @@ describe('step 2 — notes without leaving triage', () => {
     expect(notesBox().value).toBe('newer');
   });
 
-  it('flushes the notes chain before opening the Edit sheet', async () => {
-    // The sheet writes `notes` too. Clicking Edit is what blurs the textarea, so without the
-    // flush the card's own PUT is still in flight when the sheet opens — and can land after
-    // the sheet's save and overwrite it.
+  it('opens the Edit sheet on notes not yet saved', async () => {
+    // The sheet writes notes too. It shares the card's draft, so the text comes with it and is
+    // saved once, by whichever editor saves first; neither can write the other's text back.
     render({ notes: '' });
     setValue(notesBox(), 'typed on the card');
     click(button('Edit'));
     await act(async () => {});
-
-    expect(updateTodoMock).toHaveBeenCalledWith(7, { notes: 'typed on the card' });
     expect(onEdit).toHaveBeenCalledTimes(1);
+    openSheet();
+
+    expect(sheetField('tgtd-notes')).toBe('typed on the card');
   });
 
   it('sends a queued notes edit when the PARENT swaps this card away', async () => {
-    // InboxPage keys the card by todo id, so promoting another queue row unmounts it — and
-    // `useAutoSave` abandons a queued trailing run at unmount. Neither the resolving-write
-    // flush nor the Edit flush covers this door, and it is the one triage uses most.
+    // InboxPage keys the card by todo id, so promoting another queue row unmounts it while a
+    // save is still out. Neither the resolving-write flush nor the Edit flush covers this
+    // door, and it is the one triage uses most.
     let land!: (t: Todo) => void;
     updateTodoMock.mockReturnValueOnce(
       new Promise<Todo>((r) => {
@@ -1675,12 +1772,14 @@ describe('step 2 — notes without leaving triage', () => {
     render({ notes: '' });
     setValue(notesBox(), 'first');
     unfocus(notesBox());
+    await act(async () => {}); // the first write is out
     setValue(notesBox(), 'first and second');
     unfocus(notesBox());
 
     act(() => {
       root.render(<div />);
     });
+    await act(async () => {});
     expect(updateTodoMock).toHaveBeenCalledTimes(1); // nothing sent alongside the live request
 
     await act(async () => {
@@ -1715,9 +1814,10 @@ describe('step 2 — notes without leaving triage', () => {
     expect(updateTodoMock.mock.calls.filter((c) => 'notes' in (c[1] as object))).toHaveLength(1);
   });
 
-  it('retries a note whose save FAILED when the card is swapped away', async () => {
-    // The in-flight guard must not swallow a failed attempt: nothing reached the server, so
-    // this is the one case where the parting write is the last chance the text has.
+  it('keeps a note whose save FAILED for the next time the card opens', async () => {
+    // The failure had no answer, so the note may have landed: leaving does not send it blind.
+    // It says so, and the text is still there when the item comes round again, with Try again.
+    const toastError = vi.spyOn(toast, 'error').mockImplementation(() => {});
     updateTodoMock.mockRejectedValueOnce(new Error('offline'));
     render({ notes: '' });
     setValue(notesBox(), 'rescue me');
@@ -1729,14 +1829,20 @@ describe('step 2 — notes without leaving triage', () => {
       root.render(<div />);
     });
     await act(async () => {});
+    expect(updateTodoMock).not.toHaveBeenCalled();
+    expect(toastError).toHaveBeenCalledTimes(1);
 
+    render({ notes: '' });
+    expect(notesBox().value).toBe('rescue me');
+    click(button('Try again'));
+    await act(async () => {});
     expect(updateTodoMock).toHaveBeenCalledWith(7, { notes: 'rescue me' });
   });
 
-  it('tells the parent to reload after a parting write', async () => {
-    // Without this the page's cached list still holds the pre-rescue notes: promote back to
-    // this item and the box seeds from that stale copy, and the next edit overwrites the very
-    // text the parting write just saved.
+  it('shows the saved note when the card comes back on a list not yet reloaded', async () => {
+    // The page's cached list still holds the pre-rescue notes: promoted back to this item,
+    // the card must not seed from that stale copy, or the next edit overwrites the very text
+    // the parting write just saved.
     render({ notes: '' });
     setValue(notesBox(), 'typed then swapped away');
 
@@ -1744,9 +1850,10 @@ describe('step 2 — notes without leaving triage', () => {
       root.render(<div />);
     });
     await act(async () => {});
-
     expect(updateTodoMock).toHaveBeenCalledWith(7, { notes: 'typed then swapped away' });
-    expect(onChanged).toHaveBeenCalled();
+
+    render({ notes: '' });
+    expect(notesBox().value).toBe('typed then swapped away');
   });
 
   it("does not clobber an outside note that arrived on another write's response", async () => {
@@ -1896,7 +2003,7 @@ describe('step 2 — project fields appear only with a project', () => {
     expect(purpose().value).toBe('A kitchen we like');
     expect(outcome().value).toBe('Done by spring');
 
-    render({ project_id: null }, undefined, [project]); // deselected
+    render({ project_id: null, updated_at: '2026-08-06T12:05:00Z' }, undefined, [project]); // deselected
     expect(fields()).toBeNull();
   });
 

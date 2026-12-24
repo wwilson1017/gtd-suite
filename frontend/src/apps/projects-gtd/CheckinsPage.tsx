@@ -4,10 +4,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { apiErrorMessage } from '../../core/api/client';
+import { SaveStatus } from '../../shared/autosave/SaveStatus';
+import { useDraft } from '../../shared/autosave/useDraft';
 import { todayStr } from '../todo-gtd/util';
 import { createItem, getLineup, getProject, listItems, updateBoard, type LineupProject } from './api';
 import { ProjectsShell, usePeople } from './ProjectsShell';
-import type { Item, Project } from './types';
+import type { Board, Item, Project } from './types';
 import { AvatarStack, Crumbs, EmptyState, Perma, day, parseYmd as parse, ymd } from './ui';
 
 const WEEKDAY_LETTERS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
@@ -303,25 +305,34 @@ export function LineupPage() {
 }
 
 /** Set a project's dates (Lineup), from its ••• menu. */
+type Dated = Pick<Project, 'id' | 'starts_on' | 'ends_on' | 'updated_at'>;
+
 export function DatesEditor({ project, onDone }: { project: Project; onDone: () => void }) {
-  const [starts, setStarts] = useState(project.starts_on ?? '');
-  const [ends, setEnds] = useState(project.ends_on ?? '');
-  const [error, setError] = useState('');
+  // One key: the start and end always travel together, so the server judges the pair.
+  const d = useDraft<Dated, { dates: { starts_on: string; ends_on: string } }>(`dates:${project.id}`, {
+    record: project,
+    open: (r) => ({ dates: { starts_on: r.starts_on ?? '', ends_on: r.ends_on ?? '' } }),
+    payload: (f) => ({ dates: { starts_on: f.dates.starts_on || null, ends_on: f.dates.ends_on || null } }),
+    write: (fields, latest) =>
+      updateBoard(latest.id, fields.dates as { starts_on: string | null; ends_on: string | null }) as Promise<
+        Board & Dated
+      >,
+  });
+  const { starts_on: starts, ends_on: ends } = d.draft.dates;
   return (
     <form
       className="mx-auto mt-4 flex max-w-xl flex-wrap items-center gap-2 rounded-lg bg-bc-wash p-3"
       onSubmit={(e) => {
         e.preventDefault();
-        void updateBoard(project.id, { starts_on: starts || null, ends_on: ends || null }).then(onDone, (err) =>
-          setError(apiErrorMessage(err, 'Could not save the dates.')),
-        );
+        void d.close().then((r) => r && onDone());
       }}
     >
       <span className="font-semibold">Project dates</span>
       <input
         type="date"
         value={starts}
-        onChange={(e) => setStarts(e.target.value)}
+        onChange={(e) => d.edit({ dates: { starts_on: e.target.value, ends_on: ends } })}
+        onBlur={(e) => d.leave(e, 'dates')}
         aria-label="Starts"
         className="bc-input w-auto py-1"
       />
@@ -330,21 +341,25 @@ export function DatesEditor({ project, onDone }: { project: Project; onDone: () 
         type="date"
         value={ends}
         min={starts}
-        onChange={(e) => setEnds(e.target.value)}
+        onChange={(e) => d.edit({ dates: { starts_on: starts, ends_on: e.target.value } })}
+        onBlur={(e) => d.leave(e, 'dates')}
         aria-label="Ends"
         className="bc-input w-auto py-1"
       />
       <button type="submit" className="bc-btn bc-btn-primary bc-btn-sm">
-        Save
+        Close
       </button>
-      <button type="button" className="bc-btn bc-btn-sm" onClick={onDone}>
-        Cancel
-      </button>
-      {error && (
-        <p role="alert" className="w-full text-sm text-bc-unread">
-          {error}
-        </p>
-      )}
+      {/* An end before its start: the server's own message, kept until the dates are fixed. */}
+      <SaveStatus
+        status={d.status}
+        errorMessage={d.error}
+        className="w-full"
+        onRetry={d.retry ? () => void d.save() : undefined}
+        onDiscard={() => {
+          d.discard();
+          onDone();
+        }}
+      />
     </form>
   );
 }

@@ -1,7 +1,7 @@
-// Todo GTD — minimal transient toasts (module pub/sub, same pattern as
-// useTodoMeta's listeners). Rendered by <Toasts/> in TodoShell; used for
-// failures on one-click row actions (which have no inline error surface)
-// and the reopen-a-repeat notice.
+// Minimal transient toasts (module pub/sub, same pattern as useTodoMeta's
+// listeners). Rendered by <Toasts/> in every app shell; used for failures on
+// one-click row actions (which have no inline error surface), the
+// reopen-a-repeat notice and an edit that could not be saved on the way out.
 import { useEffect, useState } from 'react';
 
 export interface ToastMsg {
@@ -15,17 +15,21 @@ let current: ToastMsg[] = [];
 const timers = new Map<number, ReturnType<typeof setTimeout>>();
 const listeners = new Set<(t: ToastMsg[]) => void>();
 
+/** Take one toast off the screen: its time is up, or it was swiped away. */
+export function dismissToast(id: number) {
+  clearTimeout(timers.get(id));
+  timers.delete(id);
+  current = current.filter((t) => t.id !== id);
+  listeners.forEach((l) => l(current));
+}
+
 function push(kind: ToastMsg['kind'], text: string) {
   const msg = { id: nextId++, kind, text };
   current = [...current, msg];
   listeners.forEach((l) => l(current));
   timers.set(
     msg.id,
-    setTimeout(() => {
-      timers.delete(msg.id);
-      current = current.filter((t) => t.id !== msg.id);
-      listeners.forEach((l) => l(current));
-    }, 5000),
+    setTimeout(() => dismissToast(msg.id), 5000),
   );
 }
 

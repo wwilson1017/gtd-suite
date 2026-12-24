@@ -4,14 +4,20 @@ A page is HTML or Markdown an agent (or the person) published; a short link
 redirects to any web address. Each lives at <SITES_BASE_URL>/<code>, or
 <SITES_BASE_URL>/<name>-<code> with an optional name of up to 20 characters. The
 code is 10 random letters and digits and the name is fixed when the page is
-made, so an address never changes: publishing again with the page's id replaces
-its content in place.
+made: publishing again with the page's id replaces its content at the same
+address. Only new_address_in gives a page another one (a meeting's Store, when a
+host is revoked), so a restore keeps a page's live code, as it does its host.
 
 Every lookup and write is scoped by the list and by kind, so another list's id,
 or a link's id given to a page operation, is the same "not found" as a missing
 one. Unpublishing takes a page down and keeps it; the person can delete one in
 the browser (the one delete in the app outside cleanup), and
 nothing an agent reaches deletes.
+
+An owner expiry (owner_expires_at) stops serving immediately and expire_due marks
+the site unpublished each minute. Only the separate unconfirmed lifetime (expires_at)
+can lead to deletion by expire_sites, and never for a site whose owner set an expiry:
+that one is kept, unpublished. The earlier deadline controls public access.
 
 Pages use their own origin when SITES_CONTENT_DOMAIN is enabled for the account.
 Otherwise pages.py serves them sandboxed on the app or short host. Existing data
@@ -30,13 +36,13 @@ import sqlite3
 import string
 import threading
 import unicodedata
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import unquote, urlsplit
 
 from backend.plans import caps as plan_caps
 from backend.plans import plans
 from backend import apps, common, db, lists, settings, objectstore, storage
-from backend.common import NotFoundError, ValidationError
+from backend.common import ConflictError, NotFoundError, ValidationError
 
 CODE_LENGTH = 10
 FORMATS = ("markdown", "html")
@@ -51,8 +57,8 @@ ADDRESS_RE = re.compile(r"(?:([a-z0-9-]{1,20})-)?([A-Za-z0-9]{10})")
 _ASCII_LOWER = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)  # keeps offsets
 _COLUMNS = (
     "id, kind, code, name, title, format, target, bytes, status, source, source_client, "
-    "created_at, updated_at, views, password_hash, note, folder, data, data_records, layout, size, expires_at, short_name, short_grace_until, "
-    "fills"
+    "created_at, updated_at, views, password_hash, note, folder, data, data_records, layout, size, expires_at, "
+    "owner_expires_at, short_name, short_grace_until, fills"
 )  # never owner_key: only the keyed handlers select it
 
 
@@ -63,6 +69,10 @@ def _host_label(name: str) -> str:
 
 def _host_code() -> str:
     return "".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(12))
+
+
+def _new_code() -> str:
+    return "".join(secrets.choice(lists._TOKEN_ALPHABET) for _ in range(CODE_LENGTH))
 
 
 def _new_host(name: str) -> str:
@@ -104,10 +114,16 @@ def address(row) -> str:
     return host_url(row) if hosted(row) else _path_address(row)
 
 
+def _owner_expired(row, now: str) -> bool:
+    return row["owner_expires_at"] is not None and row["owner_expires_at"] <= now
+
+
 def _view(row, views: bool, content: bool = False) -> dict:
     """A page or link for the API and the agent link. ``views`` only where the account
     may see them (_shows_views): left out of the answer, not hidden by the page."""
     out = {k: row[k] for k in _COLUMNS.split(", ")}
+    if _owner_expired(row, common.now_iso()):
+        out["status"] = "unpublished"  # also before the minute tick
     out["locked"] = bool(out.pop("password_hash"))  # the hash itself never leaves
     if not views:
         del out["views"]
@@ -233,6 +249,38 @@ def _folder(folder) -> str:
     return folder
 
 
+_DURATION_RE = re.compile(r"(\d{1,6})([mhd])")
+_UNITS = {"m": "minutes", "h": "hours", "d": "days"}
+_EXPIRES_HELP = (
+    "expires is '' (never), a time from now like 30m, 12h or 7d, or an ISO 8601 date or "
+    "date-time (UTC unless it carries an offset) in the future. Nothing was changed."
+)
+
+
+def _expires(value) -> str | None:
+    """The owner's deadline at stored millisecond precision, in UTC."""
+    if not isinstance(value, str) or len(value) > 40:
+        raise ValidationError(_EXPIRES_HELP)
+    text = value.strip()
+    if not text:
+        return None
+    now = common.utcnow()
+    found = _DURATION_RE.fullmatch(text.lower())
+    try:
+        if found:
+            at = now + timedelta(**{_UNITS[found.group(2)]: int(found.group(1))})
+        else:
+            at = datetime.fromisoformat(text)
+            if at.tzinfo is None:
+                at = at.replace(tzinfo=timezone.utc)
+        stored = common.to_iso(at)
+        if at.astimezone(timezone.utc).year < 1000 or stored <= common.to_iso(now):
+            raise ValueError
+        return stored
+    except (ValueError, OverflowError):
+        raise ValidationError(_EXPIRES_HELP) from None
+
+
 def _title(title, content: str = "", fmt: str = "") -> str:
     """The title given, else the Markdown's first # heading or the HTML's <title>,
     from the first 64 KB. Plain string scans, never a regex: a page is attacker-sized,
@@ -313,7 +361,7 @@ def _insert(conn, list_id: int, **fields) -> int:
         if row and not row["email_verified_at"] and plans.of(row) is None:
             fields["expires_at"] = common.to_iso(common.utcnow() + timedelta(days=7))
     for attempt in range(5):
-        code = "".join(secrets.choice(lists._TOKEN_ALPHABET) for _ in range(CODE_LENGTH))
+        code = _new_code()
         fields["host"] = _new_host(fields["name"]) if fields["kind"] == "page" else None
         try:
             return conn.execute(
@@ -327,6 +375,13 @@ def _insert(conn, list_id: int, **fields) -> int:
             if not any(column in str(e) for column in ("sites.code", "sites.host")) or attempt == 4:
                 raise
     raise AssertionError("unreachable")
+
+
+def new_address_in(conn, list_id: int, site_id) -> None:
+    """Give a page a new code and host, inside the caller's transaction: the old address stops
+    answering everywhere, and its records and settings stay."""
+    row = _row(conn, list_id, site_id, "page")
+    conn.execute("UPDATE sites SET code = ?, host = ? WHERE id = ?", (_new_code(), _new_host(row["name"]), row["id"]))
 
 
 def _row(conn, list_id: int, site_id, kind: str | None = None):
@@ -351,6 +406,7 @@ def publish(
     note=None,
     folder=None,
     data=None,
+    expires=None,
     source: str = "ui",
     source_client: str | None = None,
 ) -> dict:
@@ -365,17 +421,43 @@ def publish(
                 "A page's name is fixed when it is made: publish a new page for a new address. Nothing was changed."
             )
         return update(
-            list_id, site_id, content=content, fmt=fmt, title=title, note=note, folder=folder, data=data, kind="page"
+            list_id,
+            site_id,
+            content=content,
+            fmt=fmt,
+            title=title,
+            note=note,
+            folder=folder,
+            data=data,
+            expires=expires,
+            kind="page",
         )
     content, size = _content(content, _page_bytes(db.get_db(), list_id))
     fmt = _format(fmt or "markdown")
     name, title = _name(name), _title(title, content, fmt)  # before the write lock
     note, folder = _note(note or ""), _folder(folder or "")
+    owner_expires_at = None if expires is None else _expires(expires)
     with db.transaction() as conn:
-        return _publish_in(conn, list_id, content, size, fmt, name, title, note, folder, data, source, source_client)
+        return _publish_in(
+            conn,
+            list_id,
+            content,
+            size,
+            fmt,
+            name,
+            title,
+            note,
+            folder,
+            data,
+            source,
+            source_client,
+            expires=owner_expires_at,
+        )
 
 
-def _publish_in(conn, list_id, content, size, fmt, name, title, note, folder, data, source, source_client) -> dict:
+def _publish_in(
+    conn, list_id, content, size, fmt, name, title, note, folder, data, source, source_client, *, expires=None
+) -> dict:
     """A new page from checked values, inside the caller's transaction."""
     _fits(size, _page_bytes(conn, list_id))  # again: the level may have changed since
     _check_cap(conn, list_id, "page")
@@ -393,6 +475,7 @@ def _publish_in(conn, list_id, content, size, fmt, name, title, note, folder, da
         size=size,
         note=note,
         folder=folder,
+        owner_expires_at=expires,
         source=source,
         source_client=source_client,
     )
@@ -408,12 +491,14 @@ def shorten(
     short_name=None,
     note=None,
     folder=None,
+    expires=None,
     source: str = "ui",
     source_client: str | None = None,
 ) -> dict:
     """A new short link to ``url``."""
     target, name, title = _target(url), _name(name), _title(title)
     note, folder = _note(note or ""), _folder(folder or "")
+    owner_expires_at = None if expires is None else _expires(expires)
     with db.transaction() as conn:
         _check_cap(conn, list_id, "link")
         short_name = _short_name_in(conn, list_id, short_name)
@@ -427,6 +512,7 @@ def shorten(
             target=target,
             note=note,
             folder=folder,
+            owner_expires_at=owner_expires_at,
             source=source,
             source_client=source_client,
         )
@@ -445,12 +531,15 @@ def update(
     note=None,
     folder=None,
     data=None,
+    expires=None,
     kind: str | None = None,
     short_name=None,
+    body_only: bool = False,
 ) -> dict:
     """The one way a page or link changes, all or nothing: a field left as None
     stays as it is. A link has no content or format, and content is never empty.
     ``password`` locks a page ('' unlocks it): the level gate applies to locking, unlocking always.
+    ``expires`` sets the owner deadline ('' clears it). Republishing clears a passed deadline.
     ``short_name`` claims a Super Short URL: a name, ``GENERATE`` for a made-up one (kept if it has one), '' frees it."""
     hashed = None
     if password:
@@ -472,8 +561,10 @@ def update(
             note=note,
             folder=folder,
             data=data,
+            expires=expires,
             kind=kind,
             short_name=short_name,
+            body_only=body_only,
         )
 
 
@@ -491,11 +582,18 @@ def _update_in(
     note=None,
     folder=None,
     data=None,
+    expires=None,
     kind: str | None = None,
     short_name=None,
+    body_only: bool = False,
 ) -> dict:
     """update's change, inside the caller's transaction; ``hashed`` is the new password's hash."""
     row = _row(conn, list_id, site_id, kind)
+    if body_only and content is not None and row["layout"] == "files":
+        raise ConflictError(
+            "This page is now a folder of files. Replacing its content would remove them. "
+            "Nothing was changed. Reload to see the folder."
+        )
     fields: dict = {}
     if short_name == "":
         fields["short_name"] = fields["short_grace_until"] = None
@@ -554,14 +652,20 @@ def _update_in(
             own = conn.execute("SELECT sites_own_host FROM lists WHERE id = ?", (list_id,)).fetchone()
             if not own[0]:
                 raise ValidationError(_needs_own_host())
+    now = common.now_iso()
+    # Filing, noting and a Super Short URL are not a change of the page; nor are the expiry
+    # fields added below.
+    if set(fields) - {"note", "folder", "short_name", "short_grace_until"}:
+        fields["updated_at"] = now
+    if expires is not None:
+        fields["owner_expires_at"] = _expires(expires)
+    if _owner_expired(row, now):
+        if status == "published" and expires is None:
+            fields["owner_expires_at"] = None
+        elif status is None and row["status"] == "published":
+            # An edit before the tick must never bring an expired site back up.
+            fields["status"] = "unpublished"
     if fields:
-        if set(fields) - {
-            "note",
-            "folder",
-            "short_name",
-            "short_grace_until",
-        }:  # filing and noting are not a change of the page
-            fields["updated_at"] = common.now_iso()
         conn.execute(
             f"UPDATE sites SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?", (*fields.values(), row["id"])
         )
@@ -647,6 +751,56 @@ def _delete_site_in(conn, list_id: int, site_id: int) -> None:
     conn.execute("DELETE FROM sites WHERE id = ? AND list_id = ?", (site_id, list_id))
 
 
+def duplicate(
+    list_id: int, site_id: int, *, name=None, title=None, source: str = "ui", source_client: str | None = None
+) -> dict:
+    """Copy a page verbatim to a new address, keeping its status and lock.
+    Embedded data URLs and owner keys still refer to the original page."""
+    name = _name(name) if name is not None else None
+    title = _title(title) if title is not None else None
+    with db.transaction() as conn:
+        row = _row(conn, list_id, site_id, "page")
+        if row["suspended_at"] is not None:
+            raise ValidationError("A page taken down by the operator cannot be copied.")
+        _check_cap(conn, list_id, "page")
+        if row["password_hash"]:  # a copy is a new locked page: the same gate as locking one
+            _may_lock(conn, list_id, row)
+        if row["layout"] == "files":
+            _sync_ready_in(conn, list_id, row["size"])
+            manifest = file_manifest(conn, list_id, site_id)
+            if not manifest or any(not entry["object_key"] for entry in manifest):
+                raise ValidationError("Some files are missing. Sync the folder again before copying it.")
+        else:
+            _fits(row["size"], _page_bytes(conn, list_id))
+        new_id = _insert(
+            conn,
+            list_id,
+            kind="page",
+            name=row["name"] if name is None else name,
+            title=row["title"] if title is None else title,
+            format=row["format"],
+            body=row["body"],
+            layout=row["layout"],
+            size=row["size"],
+            bytes=row["bytes"],
+            legacy_path=row["legacy_path"],
+            note=row["note"],
+            folder=row["folder"],
+            status=row["status"],
+            password_hash=row["password_hash"],
+            data=row["data"] if row["data"] and _data_caps(conn, list_id)[0] else "",
+            source=source,
+            source_client=source_client,
+        )
+        if row["layout"] == "files":
+            conn.execute(
+                "INSERT INTO site_files (site_id, list_id, path, sha256, bytes, content_type) "
+                "SELECT ?, list_id, path, sha256, bytes, content_type FROM site_files WHERE list_id = ? AND site_id = ?",
+                (new_id, list_id, site_id),
+            )
+        return _view(_row(conn, list_id, new_id), _shows_views(conn, list_id))
+
+
 def delete_site(list_id: int, site_id: int) -> None:
     """The browser's delete: the row is gone, and its place under the cap is free."""
     with db.transaction() as conn:
@@ -654,16 +808,21 @@ def delete_site(list_id: int, site_id: int) -> None:
 
 
 def expire_sites() -> int:
-    """Delete whole sites 30 days after expiry, unless confirmation kept them meanwhile."""
+    """Delete whole sites 30 days after expiry, unless confirmation kept them meanwhile.
+    A site with an owner expiry is never deleted: its owner chose to keep it."""
     if not settings.open_signup():
         return 0
     cutoff = common.to_iso(common.utcnow() - timedelta(days=30))
-    candidates = db.get_db().execute("SELECT id, list_id FROM sites WHERE expires_at < ?", (cutoff,)).fetchall()
+    candidates = (
+        db.get_db()
+        .execute("SELECT id, list_id FROM sites WHERE expires_at < ? AND owner_expires_at IS NULL", (cutoff,))
+        .fetchall()
+    )
     deleted = 0
     for site in candidates:
         with db.transaction() as conn:
             if conn.execute(
-                "SELECT 1 FROM sites WHERE id = ? AND list_id = ? AND expires_at < ? "
+                "SELECT 1 FROM sites WHERE id = ? AND list_id = ? AND expires_at < ? AND owner_expires_at IS NULL "
                 "AND list_id IN (SELECT id FROM lists WHERE email_verified_at IS NULL)",
                 (site["id"], site["list_id"], cutoff),
             ).fetchone():
@@ -996,15 +1155,15 @@ def page_data(path: str, pairs) -> dict:
                 raise ValidationError("Use at most 5 field filters, valid keys and values up to 200 characters")
             filters.append((key, value))
     # The page's live state is re-checked in the same statement, so a page unpublished, locked,
-    # switched off or to collect, or a list put away, after the lookup above shows nothing more.
+    # switched off, moved or to collect, or a list put away, after the lookup above shows nothing more.
     servable, live_params = _servable_sql("s.")
     sql = (
         "SELECT * FROM site_data WHERE site_id = ? AND EXISTS (SELECT 1 FROM sites s WHERE "
-        "s.id = site_data.site_id AND s.data != '' AND s.password_hash = '' "
+        "s.id = site_data.site_id AND s.code = ? AND s.data != '' AND s.password_hash = '' "
         "AND (site_data.by = 'owner' OR s.data = 'shared') "
         f"AND {servable})"
     )
-    params = [row["id"], *live_params]
+    params = [row["id"], row["code"], *live_params]
     if row["data"] in ("collect", "owner"):
         by = "owner"
     if by is not None:
@@ -1082,6 +1241,10 @@ class FillConflict(ValidationError):
     """The pages' state refuses the fill: an unlinked builder, or an output taken down (409)."""
 
 
+class FillExists(FillConflict):
+    """The date already has a page, and the caller asked for a new one only (409)."""
+
+
 class FillTooSoon(ValidationError):
     """The template was filled less than a minute ago (429)."""
 
@@ -1091,11 +1254,16 @@ def link_template(list_id: int, builder_id, template_id) -> dict:
     if template_id is not None and type(template_id) is not int:
         raise ValidationError("template must be a page id, or null to unlink")
     with db.transaction() as conn:
-        _row(conn, list_id, builder_id, "page")
-        if template_id is not None:
-            _row(conn, list_id, template_id, "page")
-        conn.execute("UPDATE sites SET fills = ? WHERE id = ?", (template_id, builder_id))
+        link_template_in(conn, list_id, builder_id, template_id)
         return _view(_row(conn, list_id, builder_id), _shows_views(conn, list_id))
+
+
+def link_template_in(conn, list_id: int, builder_id, template_id) -> None:
+    """link_template's change, inside the caller's transaction."""
+    _row(conn, list_id, builder_id, "page")
+    if template_id is not None:
+        _row(conn, list_id, template_id, "page")
+    conn.execute("UPDATE sites SET fills = ? WHERE id = ?", (template_id, builder_id))
 
 
 def owner_key(list_id: int, site_id, action) -> dict:
@@ -1103,16 +1271,22 @@ def owner_key(list_id: int, site_id, action) -> dict:
     if action not in ("get", "rotate", "off"):
         raise ValidationError("action must be 'get', 'rotate' or 'off'")
     with db.transaction() as conn:
-        key = _row(conn, list_id, site_id, "page")["owner_key"]
-        if action != "get":
-            key = secrets.token_urlsafe(32) if action == "rotate" else None
-            conn.execute("UPDATE sites SET owner_key = ? WHERE id = ?", (key, site_id))
-    return {"owner_key": key}
+        return {"owner_key": owner_key_in(conn, list_id, site_id, action)}
 
 
-def _fill_in(conn, list_id: int, template_id, record: dict, source: str, source_client) -> dict:
+def owner_key_in(conn, list_id: int, site_id, action) -> str | None:
+    """owner_key's change, inside the caller's transaction."""
+    key = _row(conn, list_id, site_id, "page")["owner_key"]
+    if action != "get":
+        key = secrets.token_urlsafe(32) if action == "rotate" else None
+        conn.execute("UPDATE sites SET owner_key = ? WHERE id = ?", (key, site_id))
+    return key
+
+
+def _fill_in(conn, list_id: int, template_id, record: dict, source: str, source_client, new: bool = False) -> dict:
     """Publish ``record`` into the template as its date's output page (the same page again
-    for the same date), inside the caller's transaction: any refusal rolls all of it back."""
+    for the same date, unless `new`: then FillExists), inside the caller's transaction: any
+    refusal rolls all of it back."""
     template = _row(conn, list_id, template_id, "page")
     servable, params = _servable_sql()
     if (
@@ -1128,6 +1302,11 @@ def _fill_in(conn, list_id: int, template_id, record: dict, source: str, source_
         date.fromisoformat(out_date if isinstance(out_date, str) and len(out_date) == 10 else "")
     except ValueError:
         raise ValidationError("record.date must be a YYYY-MM-DD date. Nothing was stored.") from None
+    mapped = conn.execute(
+        "SELECT site_id FROM template_outputs WHERE template_id = ? AND out_date = ?", (template["id"], out_date)
+    ).fetchone()
+    if mapped and new:
+        raise FillExists(f"{out_date} already has a deck, and publishing again would replace it. Nothing was stored.")
     now = common.utcnow()
     if template["last_fill_at"] and template["last_fill_at"] > common.to_iso(now - timedelta(seconds=FILL_SECONDS)):
         raise FillTooSoon("This template was published less than a minute ago. Wait a minute and try again.")
@@ -1136,11 +1315,9 @@ def _fill_in(conn, list_id: int, template_id, record: dict, source: str, source_
     embedded = json.dumps(record).replace("<", "\\u003c")
     output = template["body"].replace(RECORD_SLOT, RECORD_SLOT.replace("><", f">{embedded}<"), 1)
     title = record.get("title") if isinstance(record.get("title"), str) else None
-    mapped = conn.execute(
-        "SELECT site_id FROM template_outputs WHERE template_id = ? AND out_date = ?", (template["id"], out_date)
-    ).fetchone()
     if mapped:
-        if _row(conn, list_id, mapped[0], "page")["status"] != "published":
+        existing = _row(conn, list_id, mapped[0], "page")
+        if existing["status"] != "published" or _owner_expired(existing, common.to_iso(now)):
             raise FillConflict("The owner took this meeting down. Nothing was stored.")
         return _update_in(conn, list_id, mapped[0], content=output, title=title or None)
     content, size = _content(output, _page_bytes(conn, list_id))
@@ -1154,24 +1331,27 @@ def _fill_in(conn, list_id: int, template_id, record: dict, source: str, source_
     return page
 
 
-def fill_template(list_id: int, template_id, record, *, source_client: str | None = None) -> dict:
-    """The chat path: fill the template with ``record``, storing no record."""
+def fill_template(list_id: int, template_id, record, *, source_client: str | None = None, new=False) -> dict:
+    """The chat path: fill the template with ``record``, storing no record. ``new``
+    refuses a date that already has a page."""
+    if type(new) is not bool:
+        raise ValidationError("new must be true or false")
     record = _record_body(record)[0]
     with db.transaction() as conn:
-        page = _fill_in(conn, list_id, template_id, record, "agent", source_client)
+        page = _fill_in(conn, list_id, template_id, record, "agent", source_client, new)
     return {"url": page["address"], "site_id": page["id"]}
 
 
-def finish(path: str, data) -> dict:
+def finish(path: str, data, new: bool = False) -> dict:
     """A builder's Finish: its record stored (visitor) and published through its template,
-    in one transaction."""
+    in one transaction. ``new`` (?new=1) refuses a date that already has a page."""
     record, body, size, fields = _record(data)
     with db.transaction() as conn:
         builder = _data_page(path, conn=conn)
         if not builder["fills"]:
             raise FillConflict("This page isn't linked to a meeting template. Nothing was stored.")
         saved = _add_record_in(conn, builder, "visitor", body, size, fields)
-        page = _fill_in(conn, builder["list_id"], builder["fills"], record, "builder", None)
+        page = _fill_in(conn, builder["list_id"], builder["fills"], record, "builder", None, new)
     return {"ok": True, "record_id": saved["id"], "url": page["address"]}
 
 
@@ -1262,6 +1442,18 @@ def count_view(site_id: int) -> None:
         _views[site_id] += 1
 
 
+_DUE = (
+    "UPDATE sites SET status = 'unpublished' WHERE status = 'published' "
+    "AND owner_expires_at IS NOT NULL AND owner_expires_at <= ?"
+)
+
+
+def expire_due() -> int:
+    """Take down sites due by owner request, retaining their deadline and content."""
+    with db.transaction() as conn:
+        return conn.execute(_DUE, (common.now_iso(),)).rowcount
+
+
 def flush_views() -> int:
     """Write the counted views: swap the counter for an empty one, add each count in
     one transaction, and put them back if the write fails. Returns how many."""
@@ -1275,6 +1467,7 @@ def flush_views() -> int:
             conn.executemany(
                 "UPDATE sites SET views = views + ? WHERE id = ?", [(n, site_id) for site_id, n in pending.items()]
             )
+            _add_days_in(conn, pending)
     except Exception:
         with _views_lock:
             _views.update(pending)
@@ -1282,14 +1475,77 @@ def flush_views() -> int:
     return sum(pending.values())
 
 
+VIEW_RANGES = (7, 30, 90, 365)
+
+
+def _add_days_in(conn, pending: dict[int, int]) -> None:
+    """Add each site's minute of views to the day on its list's calendar."""
+    # simplification: counting at flush time can shift up to a minute of views past
+    # local midnight. Key the in-memory counter by day too for finer precision.
+    today: dict[str, str] = {}
+    for site_id, n in pending.items():
+        row = conn.execute(
+            "SELECT s.list_id, l.tz FROM sites s JOIN lists l ON l.id = s.list_id WHERE s.id = ?", (site_id,)
+        ).fetchone()
+        if row is None:  # deleted since the view
+            continue
+        tz = row["tz"]
+        if tz not in today:
+            today[tz] = common.business_today(tz).isoformat()
+        conn.execute(
+            "INSERT INTO site_views (site_id, list_id, day, views) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(site_id, day) DO UPDATE SET views = views + excluded.views",
+            (site_id, row["list_id"], today[tz], n),
+        )
+
+
+def views_by_day(list_id: int, site_id, days: int = 30) -> dict:
+    """Daily opens or follows, oldest first through today on the list's calendar."""
+    if days not in VIEW_RANGES:
+        raise ValidationError(f"days is one of {', '.join(map(str, VIEW_RANGES))}.")
+    conn = db.get_db()
+    row = _row(conn, list_id, site_id)
+    shown = _shows_views(conn, list_id)
+    ranges = list(VIEW_RANGES if shown else VIEW_RANGES[:-1])
+    if days not in ranges:
+        raise ValidationError(plans.views_year_refusal())
+    tz = conn.execute("SELECT tz FROM lists WHERE id = ?", (list_id,)).fetchone()["tz"]
+    today = common.business_today(tz)
+    start = today - timedelta(days=days - 1)
+    # simplification: days before daily counting began (this upgrade) read as zero; the
+    # all-time total shows the difference. Stamp when it began to mark earlier days unknown.
+    # The total and the days come from one statement, so a flush between can't split them.
+    rows = conn.execute(
+        "SELECT (SELECT views FROM sites WHERE id = ?) AS total, day, views FROM site_views "
+        "WHERE site_id = ? AND day BETWEEN ? AND ?",
+        (site_id, site_id, start.isoformat(), today.isoformat()),
+    ).fetchall()
+    counts = {r["day"]: r["views"] for r in rows}
+    dates = ((start + timedelta(days=i)).isoformat() for i in range(days))
+    by_day = [{"day": d, "views": counts.get(d, 0)} for d in dates]
+    result = {"days": days, "ranges": ranges, "in_range": sum(counts.values()), "by_day": by_day}
+    if shown:
+        result["total"] = rows[0]["total"] if rows else row["views"]
+    return result
+
+
+def prune_view_days() -> int:
+    """Drop derived counts older than 400 days, leaving all-time totals intact."""
+    cutoff = common.utcnow().date() - timedelta(days=400)
+    with db.transaction() as conn:
+        return conn.execute("DELETE FROM site_views WHERE day < ?", (cutoff.isoformat(),)).rowcount
+
+
 def _servable_sql(prefix: str = "") -> tuple[str, list]:
     """One eligibility check for old paths, content hosts and visitor data."""
+    now = common.now_iso()
     live, params = lists.live_where()
     return (
         f"{prefix}status = 'published' AND {prefix}suspended_at IS NULL "
         f"AND ({prefix}expires_at IS NULL OR {prefix}expires_at > ?) "
+        f"AND ({prefix}owner_expires_at IS NULL OR {prefix}owner_expires_at > ?) "
         f"AND {prefix}list_id IN (SELECT id FROM lists WHERE {live})",
-        [common.now_iso(), *params],
+        [now, now, *params],
     )
 
 
@@ -1306,7 +1562,11 @@ def lookup_host(host: str):
 def host_taken_down(host: str) -> bool:
     """Only known, activated hosts ask a browser to discard its stored content."""
     row = db.get_db().execute("SELECT * FROM sites WHERE host = ?", (host,)).fetchone()
-    return bool(row is not None and hosted(row) and (row["status"] != "published" or row["suspended_at"]))
+    return bool(
+        row is not None
+        and hosted(row)
+        and (row["status"] != "published" or row["suspended_at"] or _owner_expired(row, common.now_iso()))
+    )
 
 
 def lookup(path: str, *, conn=None):
@@ -1638,6 +1898,8 @@ def sync(
         }
         if row["suspended_at"] is None:
             fields["status"] = "published"
+            if _owner_expired(row, at):
+                fields["owner_expires_at"] = None
         conn.execute(
             f"UPDATE sites SET {', '.join(f'{k} = ?' for k in fields)} WHERE id = ?", (*fields.values(), site_id)
         )

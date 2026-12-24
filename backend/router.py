@@ -11,7 +11,7 @@ else is reached by a token in the path, where an unknown or rotated token is a
                                   list, make, revoke), name, time zone, and the
                                   account routes (email, sign-in link, apps on/off,
                                   restore, sign out)
-    POST /api/c/{capture token}   write-only inbox drop
+    POST /api/c/{capture token}   write-only inbox drop; with a board, a card into its Triage
     GET  /api/b/{board token}     a board link (board_links.py): one board's open cards;
                                   POST …/cards adds one, POST …/cards/{id}/done completes one
     POST /api/lists               create a list and sign this browser in to it
@@ -56,6 +56,7 @@ from backend.plans import settings as plan_settings
 from backend import (
     apps,
     board_links,
+    boards,
     brain,
     common,
     connect,
@@ -918,12 +919,24 @@ def redeem_signin(token: str, request: Request, response: Response, background: 
 # ── Public: capture ───────────────────────────────────────────────────────────
 
 
-def _capture(token: str, text: str) -> dict:
+class _NoSuchBoard(Exception):
+    """A board the capture link's list does not have: a 404 that is never charged to the
+    wrong-token bucket, because the token itself matched (a valid token is always served)."""
+
+
+def _capture(token: str, text: str, board: int | None = None) -> dict:
     list_id = lists.resolve_capture(token)
     if list_id is None:
         raise NotFoundError("Unknown capture token")
     lists.touch(list_id)
-    return service.capture(list_id, text)
+    if board is None:
+        return service.capture(list_id, text)
+    try:
+        return boards.capture_card(list_id, board, text, token)
+    except boards.CaptureGone:
+        raise
+    except NotFoundError:
+        raise _NoSuchBoard
 
 
 @router.post("/c/{token}")
@@ -958,13 +971,23 @@ async def public_capture(token: str, request: Request):
             status_code=400,
             detail=f"Capture text too long (max {MAX_TEXT_CHARS} characters)",
         )
+    # Optional: a project (board) id, from a project's capture link (`?board=`), drops
+    # a card into its Triage instead of a todo into the inbox. An id only.
+    board = payload.get("board")
+    if board is not None:
+        if isinstance(board, str) and board.isascii() and board.isdigit() and len(board) <= 19:
+            board = int(board)
+        if isinstance(board, bool) or not isinstance(board, int) or not 0 < board < 2**63:
+            raise HTTPException(status_code=400, detail="board must be a project id")
     try:
-        todo = await asyncio.to_thread(_call, _capture, token, text)
+        made = await asyncio.to_thread(_call, _capture, token, text, board)
+    except _NoSuchBoard:
+        raise HTTPException(status_code=404, detail="Project not found", headers=_NO_STORE)
     except HTTPException as e:
         if e.status_code == 404:
             raise _wrong_token(request)
         raise
-    return {"ok": True, "id": todo["id"]}
+    return {"ok": True, "id": made["id"]}
 
 
 # ── Public: board links ───────────────────────────────────────────────────────

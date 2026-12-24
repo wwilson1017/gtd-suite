@@ -228,6 +228,10 @@ def set_app_in(conn, list_id: int, app: str, on: bool) -> None:
     conn.execute("UPDATE lists SET apps = ? WHERE id = ?", (json.dumps(stored), list_id))
 
 
+def _mark_old_link_in(conn: sqlite3.Connection, list_id: int) -> None:
+    conn.execute("UPDATE ai_tools SET via = 'old' WHERE list_id = ? AND via = 'link'", (list_id,))
+
+
 def rotate_agent(list_id: int) -> str | None:
     """Replace the agent token. The old agent link stops working instantly, and the new
     one's idle clock (AGENT_IDLE) starts now."""
@@ -239,6 +243,7 @@ def rotate_agent(list_id: int) -> str | None:
         )
         if cur.rowcount == 0:
             return None
+        _mark_old_link_in(conn, list_id)
     return token
 
 
@@ -272,6 +277,7 @@ def reset_single() -> str | None:
             "email = NULL, email_verified_at = NULL WHERE id = ?",
             (agent, hash_token(agent), common.now_iso(), mint_token(), list_id),
         )
+        _mark_old_link_in(conn, list_id)
         return sessions.create_in(conn, list_id)
 
 
@@ -393,7 +399,7 @@ def touch(list_id: int, column: str = "last_used_at") -> None:
         conn.execute(f"UPDATE lists SET {column} = ? WHERE id = ?", (common.now_iso(), list_id))
 
 
-def seen_ai(list_id: int, name: str | None) -> None:
+def seen_ai(list_id: int, name: str | None, link_hash: str | None) -> None:
     """Record that an AI tool's call on the agent link succeeded (mcp_server._AppsOn and
     agent_cmd.dispatch decide what counts): which tools have called the account and when
     each last did, for the person's Connect your AI page. Not sync state: nothing but that page
@@ -406,32 +412,60 @@ def seen_ai(list_id: int, name: str | None) -> None:
     the transaction that writes the name, sent on its own thread after it, so the mail
     service never delays the tool's call. A copied name, or one past the cap, mails nothing.
 
-    # simplification: hour-granular like touch, so the page says a day, never a time
+    `link_hash` is the hash of the main agent token the call came through, None for a program
+    key or staff link (`via` 'link' or 'key'). Making a new agent link turns the account's
+    'link' rows 'old' (rotate_agent), so Connect your AI can say a tool still holds the old
+    link; such a row skips the hourly wait, and a call whose link was replaced while it ran
+    leaves a known tool's record as it is (a new tool is written 'old').
+
+    # simplification: hour-granular like touch, so the page says a day, never a time; `via`
+    # too, so a key and an AI sharing a name (one row) show the credential of the last stamp.
     """
     from backend import signin  # here: signin imports this module
 
     name = common.clean_source_client(name) or ""
+    via = "link" if link_hash is not None else "key"
     alert = None
+    query = "SELECT last_seen_at, via FROM ai_tools WHERE list_id = ? AND name = ?"
+    now = common.utcnow()
+    stale_before = common.to_iso(now - datetime.timedelta(seconds=_TOUCH_INTERVAL_SECONDS))
+
+    def fresh(row) -> bool:
+        # A row on the old link is restamped at once, so its tool turns green on its first call
+        # with the new link; any other row waits the hour, whatever credential calls.
+        return bool(row and row["via"] != "old" and row["last_seen_at"] and row["last_seen_at"] >= stale_before)
+
     try:
-        row = (
-            db.get_db()
-            .execute("SELECT last_seen_at FROM ai_tools WHERE list_id = ? AND name = ?", (list_id, name))
-            .fetchone()
-        )
-        now = common.utcnow()
-        stale_before = common.to_iso(now - datetime.timedelta(seconds=_TOUCH_INTERVAL_SECONDS))
-        if row and row["last_seen_at"] and row["last_seen_at"] >= stale_before:
+        if fresh(db.get_db().execute(query, (list_id, name)).fetchone()):
             return
         at = common.to_iso(now)
         with db.transaction() as conn:
-            known = conn.execute(
-                "UPDATE ai_tools SET last_seen_at = ? WHERE list_id = ? AND name = ?", (at, list_id, name)
-            ).rowcount
+            # Again under the write lock: a call that raced this one may have stamped it.
+            row = conn.execute(query, (list_id, name)).fetchone()
+            if fresh(row):
+                return
+            replaced = (
+                link_hash is not None
+                and conn.execute(
+                    "SELECT 1 FROM lists WHERE id = ? AND agent_token_hash = ?", (list_id, link_hash)
+                ).fetchone()
+                is None
+            )
+            # The link was replaced while the call ran: a known tool keeps its record, and a
+            # new one is written as on the old link (its first-sighting mail still goes).
+            if replaced:
+                via = "old"
+            elif row:
+                conn.execute(
+                    "UPDATE ai_tools SET last_seen_at = ?, via = ? WHERE list_id = ? AND name = ?",
+                    (at, via, list_id, name),
+                )
+            known = row is not None
             held = conn.execute("SELECT COUNT(*) FROM ai_tools WHERE list_id = ?", (list_id,)).fetchone()[0]
             if not known and held < MAX_AI_TOOLS:
                 conn.execute(
-                    "INSERT INTO ai_tools (list_id, name, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?)",
-                    (list_id, name, at, at),
+                    "INSERT INTO ai_tools (list_id, name, first_seen_at, last_seen_at, via) VALUES (?, ?, ?, ?, ?)",
+                    (list_id, name, at, at, via),
                 )
                 alert = conn.execute(
                     "SELECT email FROM lists WHERE id = ? AND enhanced_security AND email_verified_at IS NOT NULL "
@@ -454,11 +488,12 @@ def ai_tools(list_id: int) -> list[dict]:
     """The AI tools that have called the account, the latest caller first: each one's name
     ('' when it gave none), the day it last called in the list's time zone and how many
     calendar days ago that was. Both are None for a tool known only from what it wrote
-    before the record began (db._fill_ai_tools)."""
+    before the record began (db._fill_ai_tools). `old_link` means the link used for the
+    last call has since been replaced."""
     rows = (
         db.get_db()
         .execute(
-            "SELECT name, last_seen_at, (SELECT tz FROM lists WHERE id = ai_tools.list_id) AS tz FROM ai_tools "
+            "SELECT name, via, last_seen_at, (SELECT tz FROM lists WHERE id = ai_tools.list_id) AS tz FROM ai_tools "
             "WHERE list_id = ? ORDER BY last_seen_at IS NULL, last_seen_at DESC, first_seen_at, name",
             (list_id,),
         )
@@ -470,6 +505,7 @@ def ai_tools(list_id: int) -> list[dict]:
         out.append(
             {
                 "name": row["name"],
+                "old_link": row["via"] == "old",
                 "last_used": day.isoformat() if day else None,
                 "days_ago": max(0, (common.business_today(row["tz"]) - day).days) if day else None,
             }

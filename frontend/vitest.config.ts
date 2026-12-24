@@ -1,5 +1,5 @@
 import { defineConfig } from 'vitest/config';
-import { extensionAlias } from './vite.config';
+import { extensionAlias } from './vite.config.ts';
 
 /**
  * Frontend unit-test runner.
@@ -19,6 +19,7 @@ export default defineConfig({
     // `// @vitest-environment jsdom` at the top of the file.
     environment: 'node',
     include: ['src/**/*.{test,spec}.{ts,tsx}'],
+    setupFiles: ['src/test-setup.ts'],
     passWithNoTests: false,
     allowOnly: false,
     expect: { requireAssertions: true },

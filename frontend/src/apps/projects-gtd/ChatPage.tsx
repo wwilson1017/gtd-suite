@@ -95,16 +95,22 @@ export function ChatPage() {
     return () => window.clearInterval(timer);
   }, [poll]);
 
+  // One line out at a time; the box clears once it lands, and only if it still holds what was
+  // sent, so a failure never replaces newer typing.
+  const sending = useRef(false);
   const send = async () => {
-    const body = text.trim();
-    if (!body) return;
-    setText('');
+    const sent = text;
+    const body = sent.trim();
+    if (!body || sending.current) return;
+    sending.current = true;
     try {
       await createItem(id, 'chat_line', { body });
+      setText((now) => (now === sent ? '' : now));
       await poll();
     } catch (e) {
-      setText(body);
       setError(apiErrorMessage(e, 'That did not send.'));
+    } finally {
+      sending.current = false;
     }
   };
   const older = async () => {

@@ -66,6 +66,11 @@ def short_name_refusal() -> str:
     return _needs_email("Short names") if plan_settings.free_max() else NOT_INCLUDED.format("Short names")
 
 
+def views_year_refusal() -> str:
+    what = "Daily view counts for a full year"
+    return _needs_email(what) if plan_settings.free_max() else NOT_INCLUDED.format(what)
+
+
 def password_refusal() -> str:
     from backend.plans import extension
 

@@ -8,6 +8,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { APP } from '../../core/app';
+import { Keyed } from '../../shared/Keyed';
 import { AppOff } from './AppOff';
 import { AreasPage } from './AreasPage';
 import { PageFrame } from './components/PageFrame';
@@ -98,7 +99,15 @@ export function PublicTodoApp() {
           <Route path="/inbox" element={<InboxPage />} />
           <Route path="/next" element={<NextActionsPage />} />
           <Route path="/projects" element={<ProjectsPage />} />
-          <Route path="/projects/:id" element={<ProjectDetailPage />} />
+          {/* Keyed: previous / next would otherwise carry an open edit to the next project. */}
+          <Route
+            path="/projects/:id"
+            element={
+              <Keyed>
+                <ProjectDetailPage />
+              </Keyed>
+            }
+          />
           <Route path="/areas" element={<AreasPage />} />
           <Route path="/waiting" element={<WaitingPage />} />
           <Route path="/someday" element={<SomedayPage />} />

@@ -31,7 +31,8 @@ mcp_server.INSTRUCTIONS["projects"] = (
     "undecided work waits in Not now, work moves left to right through the work columns, and "
     "a card in Done is complete; a blocked card goes On Hold in its column. Cards carry "
     "assignees, labels, start and due dates and subtasks (item_create with type 'step' and "
-    "card_id). project_open "
+    "card_id), flat or in named checklists (item_create type 'checklist' with card_id, then "
+    "type 'step' with parent_id the checklist's id). project_open "
     "shows a project's tools with what is in each; item_list, item_get, item_create and "
     "item_update work the messages, to-do lists, to-dos and subtasks; todo_complete checks "
     "one off; comment_add comments on any item or card. You work as a member of the team: "
@@ -53,7 +54,7 @@ mcp_server.INSTRUCTIONS["projects"] += " " + _SAMPLES
 
 _TYPES = (
     "'message', 'todolist', 'todolist_group' (a group inside a to-do list), 'todo', "
-    "'step' (a subtask of a to-do or a card), 'vault' (a folder in Docs), 'document', "
+    "'checklist' (a named checklist on a card: card_id and title), 'step' (a subtask of a to-do or a card), 'vault' (a folder in Docs), 'document', "
     "'link' (a file elsewhere: needs fields.url), 'schedule_entry' (a calendar event: needs "
     "starts_on), 'question' (an automatic check-in) or 'answer' (to a check-in question)"
 )
@@ -145,10 +146,10 @@ def item_create(
     parent_id: _arg(
         int | None,
         "Where it goes: a to-do's list or group, a group's list, a "
-        "subtask's to-do. Leave out for a message, a to-do list or a "
+        "subtask's to-do or a subtask's checklist. Leave out for a message, a to-do list or a "
         "loose to-do",
     ) = None,
-    card_id: _arg(int | None, "A card to put a subtask on, instead of a to-do") = None,
+    card_id: _arg(int | None, "A card to put a subtask or a checklist on, instead of a to-do") = None,
     assignees: _arg(list[str] | None, _PEOPLE) = None,
     due_on: _arg(str | None, "To-dos and subtasks: due " + _DATE) = None,
     starts_on: _arg(str | None, "To-dos: starts " + _DATE) = None,
@@ -705,7 +706,7 @@ PROJECT_COMMANDS = {
             **_PROJECT_ARG,
             "type": Arg(
                 "string",
-                "message, todolist, todolist_group, todo, step, vault, document, "
+                "message, todolist, todolist_group, todo, step, checklist, vault, document, "
                 "link, schedule_entry, question or answer",
                 required=True,
             ),
@@ -740,9 +741,9 @@ PROJECT_COMMANDS = {
         True,
         _cmd_add,
         args=_PROJECT_ARG,
-        body='{"type": required (message, todolist, todolist_group, todo, step, vault, document, '
+        body='{"type": required (message, todolist, todolist_group, todo, step, checklist, vault, document, '
         'link, schedule_entry, question, answer), "title", "body": markdown, "parent_id": the '
-        'list, group, to-do, folder or question it goes under, "card_id": a card for a subtask, '
+        'list, group, to-do, checklist, folder or question it goes under, "card_id": a card for a subtask or checklist, '
         '"assignees": names, "due_on", "starts_on", "category", "color", "draft": true to leave '
         'a message unposted; link: "url"; schedule_entry: "starts_on" (required), "ends_on", '
         '"starts_at" and "ends_at" (HH:MM), "all_day", "url" (a join link), "highlighted", '

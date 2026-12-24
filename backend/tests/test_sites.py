@@ -460,8 +460,10 @@ def test_page_addresses_never_reach_a_log():
 SITE_TOOLS = {
     "site_deck_guide",
     "meeting_guide",
+    "meeting_setup",
     "meeting_enable_own_address",
     "site_sync",
+    "site_copy",
     "site_publish",
     "link_create",
     "site_unpublish",
@@ -500,9 +502,11 @@ async def test_the_tools_and_commands_answer_only_while_sites_is_on(connect, htt
     assert {
         "DECK_GUIDE",
         "MEETING_GUIDE",
+        "MEETING_SETUP",
         "MEETING_ENABLE_OWN_ADDRESS",
         "SITES",
         "SITE",
+        "COPY_SITE",
         "PUBLISH",
         "SHORTEN",
         "UNPUBLISH",
@@ -679,6 +683,9 @@ def test_the_browser_api_round_trip_and_the_one_delete(served, new_list):
     res = c.put(f"/api/app/sites/{p['id']}", json={"status": "unpublished", "content": ""})
     assert res.status_code == 400 and c.get(f"/api/app/sites/{p['id']}").json()["status"] == "published"
     assert c.put(f"/api/app/sites/{link['id']}", json={"content": "x"}).status_code == 400
+    # Replace content: the same address, the new body.
+    res = c.put(f"/api/app/sites/{p['id']}", json={"content": "<p>Tuesday</p>", "format": "html"}).json()
+    assert res["address"] == p["address"] and c.get(f"/api/app/sites/{p['id']}").json()["content"] == "<p>Tuesday</p>"
     assert c.put(f"/api/app/sites/{p['id']}", json={"status": "unpublished"}).json()["status"] == "unpublished"
     assert c.delete(f"/api/app/sites/{p['id']}").json() == {"ok": True}
     assert c.get(f"/api/app/sites/{p['id']}").status_code == 404

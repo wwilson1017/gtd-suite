@@ -65,6 +65,16 @@ def test_an_archived_person_cannot_be_assigned_by_id(L, B):
         make(L, B, "todo", "x", assignee_ids=[ana["id"]])
 
 
+def test_a_step_shows_an_assignee_archived_later_as_archived(L, B):
+    ana = people.add(L, "Ana")
+    card = boards.create_card(L, B, "Tiles")
+    step = make(L, B, "step", "Measure", card_id=card["id"], assignee_ids=[ana["id"], "me"])
+    assert [a["status"] for a in step["assignees"]] == ["active", "active"]
+    people.update(L, ana["id"], {"status": "archived"})
+    shown = recordings.get(L, step["id"])["assignees"]
+    assert [(a["name"], a["status"]) for a in shown] == [("Ana", "archived"), ("Me", "active")]
+
+
 def test_people_can_be_added_named_and_resolved(L, B):
     ana = people.add(L, "Ana", "Designer")
     assert ana["title"] == "Designer" and ana["color"] in people.COLORS
@@ -84,7 +94,8 @@ def test_people_can_be_added_named_and_resolved(L, B):
 # ── Messages ──────────────────────────────────────────────────────────────────
 
 
-def test_messages_list_pinned_first_then_by_sort(L, B):
+def test_messages_list_pinned_first_then_by_sort(L, B, freeze):
+    freeze("2026-01-05T09:00:00")  # all three in one millisecond: newest falls back to id
     a = make(L, B, "message", "Alpha", body="first")
     b = make(L, B, "message", "Bravo")
     c = make(L, B, "message", "Charlie", category="✨ FYI")
@@ -92,6 +103,7 @@ def test_messages_list_pinned_first_then_by_sort(L, B):
     recordings.update(L, a["id"], {"pinned": True})
     recordings.update(L, c["id"], {"pinned": True})
     assert [m["title"] for m in recordings.list_items(L, B, "message")] == ["Alpha", "Charlie", "Bravo"]
+    freeze("2026-01-05T09:01:00")  # the comment is later than every message
     recordings.comment(L, "late word", rec_id=b["id"])
     recordings.update(L, a["id"], {"pinned": False})
     recordings.update(L, c["id"], {"pinned": False})
@@ -469,6 +481,71 @@ def test_the_activity_trail_names_who_did_what(L, B):
     rest = recordings.activity(L, before=page["next_before"])
     assert [e["action"] for e in rest["events"]] == ["created", "started"]
     assert rest["next_before"] is None
+
+
+def _edits(L, B, freeze, times, title="Plan", by=None):
+    """A to-do list edited at each minute in `times` (by `by`, an AI tool's name, where given)."""
+    item = make(L, B, "todolist", title)
+    for n, minute in enumerate(times):
+        freeze(f"2026-01-05T{9 + minute // 60:02d}:{minute % 60:02d}:00")
+        who = by[n] if by else None
+        recordings.update(L, item["id"], {"body": f"v{n}"}, source="agent" if who else "ui", client=who)
+    return item
+
+
+def _trail(page):
+    return [(e["action"], e["creator"]["name"], e["created_at"][11:16]) for e in page["events"]]
+
+
+def test_a_sitting_of_edits_reads_as_one_line(L, B, freeze):
+    item = _edits(L, B, freeze, [0, 20, 40])
+    edits = [e for e in _trail(recordings.activity(L, rec_id=item["id"])) if e[0] == "edited"]
+    assert edits == [("edited", "Me", "09:40")]  # the newest
+
+
+def test_someone_elses_edit_between_keeps_all_three(L, B, freeze):
+    item = _edits(L, B, freeze, [0, 20, 40], by=[None, "Claude", None])
+    edits = [e for e in _trail(recordings.activity(L, rec_id=item["id"])) if e[0] == "edited"]
+    assert edits == [("edited", "Me", "09:40"), ("edited", "Claude", "09:20"), ("edited", "Me", "09:00")]
+
+
+def test_edits_an_hour_apart_stay_two(L, B, freeze):
+    item = _edits(L, B, freeze, [0, 60])
+    edits = [e for e in _trail(recordings.activity(L, rec_id=item["id"])) if e[0] == "edited"]
+    assert edits == [("edited", "Me", "10:00"), ("edited", "Me", "09:00")]
+
+
+def test_a_row_with_a_detail_between_edits_is_kept(L, B, freeze):
+    item = _edits(L, B, freeze, [0])
+    make(L, B, "todo", "Call", parent_id=item["id"], due_on="2026-02-01")
+    freeze("2026-01-05T09:10:00")
+    recordings.shift_dates(L, item["id"], 3)
+    freeze("2026-01-05T09:20:00")
+    recordings.update(L, item["id"], {"body": "later"})
+    edits = [(e["detail"], e["created_at"][11:16]) for e in recordings.activity(L, rec_id=item["id"])["events"]]
+    assert edits[:3] == [("", "09:20"), ("moved 1 date +3 days", "09:10"), ("", "09:00")]
+
+
+def test_folding_leaves_the_cursor_and_paging_alone(L, B, freeze):
+    item = _edits(L, B, freeze, [0, 20, 40])
+    full = recordings.activity(L, rec_id=item["id"])
+    cursor = full["latest"]
+    # A page that ends on a folded row: the next page starts after it, not after the line shown.
+    three = recordings.activity(L, rec_id=item["id"], limit=3)
+    assert len(three["events"]) == 1 and three["next_before"] == three["events"][0]["id"] - 2
+    freeze("2026-01-05T09:50:00")
+    recordings.update(L, item["id"], {"body": "after the cursor"})
+    later = recordings.activity(L, since=cursor)
+    assert [(e["action"], e["created_at"][11:16]) for e in later["events"]] == [("edited", "09:50")]
+    # One row a page still walks every raw row to the end: none is lost or repeated.
+    seen, before = [], None
+    while True:
+        page = recordings.activity(L, rec_id=item["id"], limit=1, before=before)
+        seen += [e["id"] for e in page["events"]]
+        before = page["next_before"]
+        if before is None:
+            break
+    assert len(seen) == len(set(seen)) == 5  # created, then four edits, unfolded one at a time
 
 
 def test_bookmarks_and_assignments(L, B):

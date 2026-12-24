@@ -29,6 +29,7 @@ backend/
                  On Hold, soft card limit), cards with Trello's fields (assignees, labels, start/due,
                  cover; in Done = complete), labels; integer positions renumbered per move; a card
                  version refuses stale edits, and a move that names one (Todo's Undo of a card)
+  board_io.py    Card Table JSON and CSV downloads and atomic Trello JSON import into a new project
   board_routes.py  the board API under /api/app (same owner, X-List and no-store rules)
   board_links.py  a board's public link (/api/b/<token>, router.py): one board's open cards, add, done;
                  token in its own table (out of content, so a restore turns every link off)
@@ -63,12 +64,17 @@ backend/
                  todo_complete, comment_add, activity_list; PROJECT … PEOPLE commands, its guide part
   sites.py       Simple Sites: pages (HTML/Markdown) and short links at <SITES_BASE_URL>/<name->code;
                  caps (site_caps_for), one update path, lookup and render for pages.py, view
-                 counts (count_view in memory, flush_views each minute; shown on a raised level); page data
+                 counts (count_view in memory, flush_views each minute, all-time totals on a raised level),
+                 views by day (site_views, views_by_day, pruned past 400 days), page data
                  (visitor/owner records, indexed fields, quota counters, read cursors and browser Clear);
-                 templates others fill in (finish, fill_template: one transaction, one output per date)
-  sites_agent.py Simple Sites on the agent link: site_*/link_create tools, SITES … REPUBLISH and SITE_SYNC commands
+                 templates others fill in (finish, fill_template: one transaction, one output per date);
+                 optional owner expiry (owner_expires_at, expire_due each minute)
+  sites_agent.py Simple Sites on the agent link: site_*/link_create tools, SITES … REPUBLISH, COPY_SITE and SITE_SYNC commands
                  meeting_guide (meeting_kit/: guide.md plus kit/, vendored from the skills repo at SOURCE by
-                 scripts/sync-meeting-kit.sh) and meeting_enable_own_address
+                 scripts/sync-meeting-kit.sh), meeting_setup and meeting_enable_own_address
+  meetings.py    morning meetings assembled from the kit (meeting_setup): create, refresh, add or revoke a
+                 host, repair; one transaction each. The `meetings` row holds page ids, host names, the
+                 title and board names and ids, never a key or token, and is not content: a restore leaves it, and every change but a revoke waits for repair
   plans/         account levels: a hosted account's limits come from its level ("pro" and
                  "max" are the stored tier keys), which only FREE_MAX, operator grants and the
                  optional extension set
@@ -232,9 +238,12 @@ the call budget charged; every other request goes to FastMCP untouched.
   status `dropped`.** Tools and commands never take a list id, `source` or `source_client`;
   the handler reads the list from the contextvar (commands: from the resolved token) and
   sets provenance itself. Every tool has a title and explicit hints. A command that writes
-  is POST only, so a GET never changes anything. The one link exception is `board_link` (MCP
-  and `BOARD_LINK`), main agent link only. It reaches one board's open cards, can add one
-  card and mark one card done, is revoked with `off`, and a restore cuts it off.
+  is POST only, so a GET never changes anything. Two link exceptions, main agent link only:
+  `board_link` (MCP and `BOARD_LINK`). It reaches one board's open cards, can add one
+  card and mark one card done, is revoked with `off`, and a restore cuts it off. And
+  `meeting_setup` (MCP and `MEETING_SETUP`), which turns on that same link only for a project
+  it makes in the same call, for a board its own template or `boards` names, never from page
+  data; it never turns on a link that is off, and the link goes into its pages, not its answer.
 - **One agent link, the apps turned on.** `lists.apps` (JSON) holds each account's apps;
   `lists.apps_on` keeps only those this server serves (all registered apps, on their own host
   or a main-host path). A new
@@ -272,7 +281,8 @@ the call budget charged; every other request goes to FastMCP untouched.
   A site's zip downloads through a one-use, one-minute ticket from `POST /api/app/sites/{id}/zip-link`
   (`GET /api/zip/<ticket>`, in logscrub's token paths; a miss is a wrong link, never 401).
   Agents only unpublish pages and never delete records.
-  Simple Sites also deletes a whole unconfirmed site after it has been expired for 30 days.
+  Simple Sites also deletes a whole unconfirmed site after it has been expired for 30 days,
+  never one whose owner set an expiry (`owner_expires_at`).
   The daily deletion rechecks expiry and the unconfirmed
   email inside the same transaction; blobs are left for GC.
   Common Brain's Forget is the other: `POST /api/app/brain/…/forget`
@@ -330,8 +340,10 @@ the call budget charged; every other request goes to FastMCP untouched.
   It claims rows before deleting bytes outside the transaction, then removes inventory rows.
   Daily ListObjectsV2 reconciliation deletes sites/ keys missing from inventory and older than
   24 hours, catching PUTs that finish after GC or admin delete. Restore keeps the live inventory
-  and restores missing-blob sites unpublished. Agents never delete files or blobs.
-  A signed file URL handed out before a takedown, unpublish or password change can keep
+  and restores missing-blob sites unpublished; a page that still exists keeps its live code
+  and host, so an address it gave up (`sites.new_address_in`) does not come back. One deleted
+  since the snapshot returns at the snapshot's address. Agents never delete files or blobs.
+  A signed file URL handed out before a takedown, unpublish, expiry or password change can keep
   working until it expires, at most 12 hours. `sites._servable_sql` covers every public
   lookup and visitor data route; suspension and expiry cannot be bypassed through an old
   path. Only `admin.py site-down/site-up` changes `suspended_at`; republishing never does.
@@ -346,7 +358,8 @@ the call budget charged; every other request goes to FastMCP untouched.
   `POST /<address>/finish` (a builder linked by `sites.fills`) shares those rules. A POST
   to `/data` with `X-Owner-Key` is an owner write only when the key is the addressed page's
   current `owner_key`, checked in the insert's transaction; otherwise 403, never a visitor
-  record. `owner_key` is never in `_COLUMNS`, and a restore clears `fills` and `owner_key`.
+  record. `/finish?new=1` (and `site_fill` with `new`) refuses a date that already has a page (409
+  `{exists}`), storing nothing. `owner_key` is never in `_COLUMNS`, and a restore clears `fills` and `owner_key`.
 - **No admin web surface.** Administration is `scripts/admin.py`, run inside the container.
   It is a second process on the live database: its writes go through `db.transaction()`
   and rely on SQLite's own locking (`BEGIN IMMEDIATE` + busy timeout), not the in-process
@@ -404,6 +417,9 @@ the call budget charged; every other request goes to FastMCP untouched.
   `?cmd=` command answered below 400. Never a request with an `Origin` header (a web page is
   not an AI tool), tool discovery or the bare guide. It runs after the work, off the event
   loop, never inside another transaction. It is not sync state (the rule above still holds).
+  A row's `via` says the credential of its last stamp (hourly, like its time): `link`, `key` (a program key or staff
+  link), or `old`, which making a new agent link sets on every `link` row so Connect your AI
+  can say that tool still holds the old link; an `old` row is restamped on its next call.
   The name is the tool's own untrusted claim: cleaned by `common.clean_source_client`, shown
   as text, never logged, and it grants nothing. A stamp that fails is logged and swallowed,
   because the call it records has already been answered for. The table is account bookkeeping,

@@ -1077,7 +1077,7 @@ def _guide(ctx: _Ctx) -> dict:
     )
 
 
-async def dispatch(list_id: int, on: list[str], request: Request, mcp: dict) -> Response:
+async def dispatch(list_id: int, on: list[str], request: Request, mcp: dict, link_hash: str) -> Response:
     """Answer an Agent Commands request on a resolved agent link. `on` is the apps
     turned on for the account; `mcp` is the MCP side of the same link (url,
     transport, the tools of those apps), for the guide."""
@@ -1089,5 +1089,5 @@ async def dispatch(list_id: int, on: list[str], request: Request, mcp: dict) -> 
     # nothing with an Origin header is: that is a web page, this app's own included.
     named = (request.query_params.get("cmd") or "").strip()
     if named and response.status_code < 400 and "origin" not in request.headers:
-        await asyncio.to_thread(lists.seen_ai, list_id, ctx.client)
+        await asyncio.to_thread(lists.seen_ai, list_id, ctx.client, link_hash)
     return response

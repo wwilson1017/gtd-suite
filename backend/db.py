@@ -181,9 +181,21 @@ CREATE TABLE IF NOT EXISTS sites (
     data          TEXT NOT NULL DEFAULT '',
     data_read_at  TEXT,
     data_bytes    INTEGER NOT NULL DEFAULT 0,
-    data_records  INTEGER NOT NULL DEFAULT 0
+    data_records  INTEGER NOT NULL DEFAULT 0,
+    owner_expires_at TEXT  -- step 47: the owner's expiry (sites.expire_due); NULL = never
 );
 CREATE INDEX IF NOT EXISTS idx_sites_list ON sites(list_id, kind);
+
+-- One row per page or link for each day with views on the list's calendar.
+CREATE TABLE IF NOT EXISTS site_views (
+    site_id INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+    list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+    day     TEXT NOT NULL,  -- YYYY-MM-DD
+    views   INTEGER NOT NULL,
+    PRIMARY KEY (site_id, day)
+);
+CREATE INDEX IF NOT EXISTS idx_site_views_list ON site_views(list_id);
+CREATE INDEX IF NOT EXISTS idx_site_views_day ON site_views(day);
 
 CREATE TABLE IF NOT EXISTS site_blobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -246,7 +258,8 @@ CREATE TABLE IF NOT EXISTS boards (
     ends_on     TEXT,
     template    INTEGER NOT NULL DEFAULT 0,  -- a project template (step 11): new projects copy it
     folder      TEXT NOT NULL DEFAULT '',    -- step 13: the Home folder it sits in (Basecamp 5's), or none
-    sample      INTEGER NOT NULL DEFAULT 0   -- step 14: one of the sample projects (samples.py)
+    sample      INTEGER NOT NULL DEFAULT 0,  -- step 14: one of the sample projects (samples.py)
+    background  TEXT NOT NULL DEFAULT ''     -- step 49: the card table's background (boards.BACKGROUNDS), or none
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_boards_list_name ON boards(list_id, lower(name));
 
@@ -868,6 +881,13 @@ def _migrate(conn: sqlite3.Connection) -> None:
     43. `lists.star_nudge_at`: a plain added column, empty on every existing account.
     44. `brain_tickles` (brain.tickle_record): a new table (in _SCHEMA); nothing here, and no
         question has been asked yet.
+    45. `meetings` (meetings.py): a new table, empty; a morning meeting's page ids, no key or token.
+    46. `ai_tools.via`: backfill key and staff link calls by name (a key that has been used),
+        approximately. A key
+        and an AI with the same name share one row on that account.
+    47. `sites.owner_expires_at`: optional owner expiry, indexed for published sites only.
+    48. Sites views by day: `site_views` is a new table (in _SCHEMA); nothing here.
+    49. `boards.background` (in _BOARD_COLUMNS): a plain added column; no board has a background yet.
     """
     from backend import brain, lists, sites  # here, not at the top: lists imports this module
 
@@ -1002,12 +1022,17 @@ def _migrate(conn: sqlite3.Connection) -> None:
                 ("host", "TEXT"),
                 ("suspended_at", "TEXT"),
                 ("expires_at", "TEXT"),
+                ("owner_expires_at", "TEXT"),
                 ("legacy_path", "INTEGER DEFAULT 0"),
             ):
                 if name not in have:
                     conn.execute(f"ALTER TABLE sites ADD COLUMN {name} {declaration}")
             if "legacy_path" not in have:
                 conn.execute(f"UPDATE sites SET legacy_path = 1 WHERE {sites.LEGACY_PATH_SQL}")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_sites_owner_expires ON sites(owner_expires_at) "
+                "WHERE status = 'published' AND owner_expires_at IS NOT NULL"
+            )
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_sites_host ON sites(host) WHERE host IS NOT NULL")
             for row in conn.execute("SELECT id, name FROM sites WHERE kind = 'page' AND host IS NULL").fetchall():
                 while True:
@@ -1142,6 +1167,22 @@ def _migrate(conn: sqlite3.Connection) -> None:
             # Step 43: the GitHub star line's stamp (lists.star_nudge_done).
             if "star_nudge_at" not in {r["name"] for r in conn.execute("PRAGMA table_info(lists)")}:
                 conn.execute("ALTER TABLE lists ADD COLUMN star_nudge_at TEXT")
+            # Step 45: a morning meeting's pages. Not content, so a restore (which turns its grants
+            # off) leaves it, and repair finds every page the meeting ever had. Cascade, as step 32.
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS meetings ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE, "
+                "client_ref TEXT NOT NULL, state TEXT NOT NULL, UNIQUE(list_id, client_ref))"
+            )
+            # Step 46: the last call's credential, including tools filled by step 31.
+            if "via" not in {r["name"] for r in conn.execute("PRAGMA table_info(ai_tools)")}:
+                conn.execute("ALTER TABLE ai_tools ADD COLUMN via TEXT NOT NULL DEFAULT 'link'")
+                conn.execute(
+                    "UPDATE ai_tools SET via = 'key' WHERE EXISTS "
+                    "(SELECT 1 FROM api_keys WHERE list_id = ai_tools.list_id AND name = ai_tools.name "
+                    "AND last_used_at IS NOT NULL)"
+                )
             # After the rebuild: SQLite refuses to drop a table a trigger names.
             for trigger in _rev_triggers():
                 conn.execute(trigger)
@@ -1292,6 +1333,7 @@ _BOARD_COLUMNS = {
     "template": "INTEGER NOT NULL DEFAULT 0",
     "folder": "TEXT NOT NULL DEFAULT ''",
     "sample": "INTEGER NOT NULL DEFAULT 0",
+    "background": "TEXT NOT NULL DEFAULT ''",
 }
 
 

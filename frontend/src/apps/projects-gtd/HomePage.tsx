@@ -1,14 +1,24 @@
 // Projects GTD — Home, as Trello's boards page: every project a coloured tile
 // (starred first, then each Home folder), a tile to make a new one, and your
 // assignments and the latest activity down the right.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { apiErrorMessage } from '../../core/api/client';
 import { useAppHref } from '../todo-gtd/hop';
-import { createBoard, getHome, getTemplates, listBoards, startFromTemplate, updateBoard } from './api';
-import { ProjectsShell } from './ProjectsShell';
+import {
+  count,
+  importTrello,
+  leftOut,
+  createBoard,
+  getHome,
+  getTemplates,
+  listBoards,
+  startFromTemplate,
+  updateBoard,
+} from './api';
+import { ProjectsShell, usePeople } from './ProjectsShell';
 import { ownProjectMade, useSamplesOnHome } from './SampleData';
-import type { ActivityEvent, BoardSummary, Home, HomeProject } from './types';
+import type { TrelloImport, ActivityEvent, BoardSummary, Home, HomeProject } from './types';
 import { Avatar, AvatarStack, day, itemPath, when } from './ui';
 
 /** Trello's board colours: each project keeps one, by its id. */
@@ -219,6 +229,10 @@ export function byFolder<P extends { folder?: string; pinned?: number | boolean 
 }
 
 export function HomePage() {
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [importing, setImporting] = useState(false);
+  const { reload: reloadPeople } = usePeople();
+  const [report, setReport] = useState<TrelloImport | null>(null);
   const [home, setHome] = useState<Home | null>(null);
   const todoGtd = useAppHref('todo');
   const [filter, setFilter] = useState('');
@@ -275,7 +289,49 @@ export function HomePage() {
             <button type="button" className="bc-btn bc-btn-primary bc-btn-sm" onClick={() => setMaking(true)}>
               + New project
             </button>
+            <button
+              type="button"
+              className="bc-btn bc-btn-sm"
+              disabled={importing}
+              onClick={() => fileInput.current?.click()}
+            >
+              {importing ? 'Importing…' : 'Import from Trello'}
+            </button>
+            <input
+              ref={fileInput}
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (!file) return;
+                setImporting(true);
+                setError('');
+                setReport(null);
+                void importTrello(file)
+                  .then((result) => {
+                    ownProjectMade();
+                    setReport(result);
+                    load();
+                    reloadPeople();
+                  })
+                  .catch((err) => setError(apiErrorMessage(err, 'Could not import this board.')))
+                  .finally(() => setImporting(false));
+              }}
+            />
           </div>
+          {report && (
+            <p role="status" className="mt-3 text-bc-subtle">
+              Imported {count(report.imported.cards, 'card', 'cards')},{' '}
+              {count(report.imported.subtasks, 'subtask', 'subtasks')} and{' '}
+              {count(report.imported.comments, 'comment', 'comments')}.{' '}
+              {leftOut(report) && `Left out: ${leftOut(report)}. `}
+              <Link className="text-bc-blue underline" to={`/p/${report.project.id}`}>
+                Open {report.project.name}
+              </Link>
+            </p>
+          )}
           {making !== false && (
             <div className="mt-4 max-w-xl">
               <NewProject

@@ -171,6 +171,7 @@ class BoardUpdate(BaseModel):
     ends_on: str | None = Field(default=None, max_length=MAX_SHORT_CHARS)
     template: bool | None = None
     folder: str | None = Field(default=None, max_length=MAX_SHORT_CHARS)
+    background: str | None = None
 
 
 class TemplateUse(BaseModel):
@@ -420,6 +421,7 @@ class SiteCreate(BaseModel):
     name: str | None = Field(default=None, max_length=10)
     note: str | None = Field(default=None, max_length=500)
     folder: str | None = Field(default=None, max_length=60)
+    expires: str | None = Field(default=None, max_length=40)
 
 
 class SiteLinkCreate(BaseModel):
@@ -429,6 +431,7 @@ class SiteLinkCreate(BaseModel):
     title: str | None = Field(default=None, max_length=MAX_SHORT_CHARS)
     note: str | None = Field(default=None, max_length=500)
     folder: str | None = Field(default=None, max_length=60)
+    expires: str | None = Field(default=None, max_length=40)
 
 
 class SiteUpdate(BaseModel):
@@ -441,6 +444,7 @@ class SiteUpdate(BaseModel):
     short_name: str | None = Field(default=None, max_length=30)  # '*' makes one, '' frees it
     note: str | None = Field(default=None, max_length=500)
     folder: str | None = Field(default=None, max_length=60)
+    expires: str | None = Field(default=None, max_length=40)
 
 
 # ── Notes GTD (notes.py) ──────────────────────────────────────────────────────
@@ -489,6 +493,7 @@ class BrainPageUpdate(BaseModel):
     format: str | None = Field(default=None, max_length=20)
     status: str | None = Field(default=None, max_length=MAX_SHORT_CHARS)
     version: int | None = None  # with it, a page changed since is a 409
+    allow_visible: bool = False  # the person confirmed taking confidential: true off
 
 
 class BrainResolve(BaseModel):

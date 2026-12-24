@@ -110,7 +110,7 @@ describe('TodoEditSheet auto-star gating', () => {
     await renderSheet(TODO);
     click(autoStarBox()!);
     await act(async () => {
-      button('Save').click();
+      button('Close').click();
     });
 
     expect(updateTodoMock).toHaveBeenCalledTimes(1);
@@ -126,7 +126,7 @@ describe('TodoEditSheet auto-star gating', () => {
 
     setValue(container.querySelector<HTMLSelectElement>('#tgtd-repeat')!, '');
     await act(async () => {
-      button('Save').click();
+      button('Close').click();
     });
 
     expect(updateTodoMock.mock.calls[0][1]).toMatchObject({

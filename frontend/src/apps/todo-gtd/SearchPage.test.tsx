@@ -136,3 +136,25 @@ describe('SearchPage context rename', () => {
     expect(renameButtons()).toEqual([]);
   });
 });
+
+describe('SearchPage sort', () => {
+  it('sorts inside a context group, across statuses, and labels each status', async () => {
+    localStorage.clear();
+    listTodosMock.mockImplementation(({ status }: { status?: string }) =>
+      Promise.resolve(
+        status === 'next_action'
+          ? [BAKE]
+          : status === 'waiting_for'
+            ? [{ ...BAKE, id: 2, title: 'Boxes', status, due_date: '2026-09-01' }]
+            : [],
+      ),
+    );
+    await render();
+    const text = () => container.querySelector('section')!.textContent!;
+    expect(text().indexOf('Order flour')).toBeLessThan(text().indexOf('Boxes'));
+    act(() => setValue(container.querySelector('select[aria-label="Sort"]')!, 'due', 'change'));
+    expect(text().indexOf('Boxes')).toBeLessThan(text().indexOf('Order flour'));
+    expect(text()).toContain('Waiting');
+    localStorage.clear();
+  });
+});

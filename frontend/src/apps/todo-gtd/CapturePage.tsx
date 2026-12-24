@@ -4,6 +4,10 @@
 // owner's phone home-screen bookmark. No login, no account. Write-only by
 // design: this page can add to the inbox but can never read it, so a leaked
 // bookmark exposes nothing.
+//
+// A project's capture link adds `?board=<id>`: the text becomes a card in that
+// project's Triage instead (first line the title, the rest its notes). The page never
+// reads the project, so it cannot show its name.
 
 import { useEffect, useRef, useState } from 'react';
 import { BASE, APP_TITLE } from '../../core/app';
@@ -51,10 +55,20 @@ function nudgeVirtualKeyboard(): void {
   }
 }
 
+/** The project a project's capture link names (`?board=<id>`), or null for the inbox. Kept
+ *  as the digits, as the page's manifest keeps them (pages._board_query), and sent that way:
+ *  the server reads a digit string, so no id loses precision as a JavaScript number. */
+export function boardFromUrl(search: string): string | null {
+  const board = new URLSearchParams(search).get('board') ?? '';
+  return /^\d{1,18}$/.test(board) && /[1-9]/.test(board) ? board : null;
+}
+
 function messageFor(status: number, body: unknown): string {
+  const detail = (body as { detail?: unknown } | null)?.detail;
+  if (status === 404 && detail === 'Project not found')
+    return 'This project is not taking cards: it may be archived, or Projects is turned off. Copy its capture link again from the board’s options menu.';
   if (status === 404)
     return 'This capture link was not found. It may have been regenerated — open your list and copy the new one from Settings › Capture link.';
-  const detail = (body as { detail?: unknown } | null)?.detail;
   // The server's own words first: its 429 is a plain string with a 60s window, so the
   // "about 5 seconds" guess below would send the user straight back into the limit.
   if (typeof detail === 'string') return detail;
@@ -66,6 +80,7 @@ function messageFor(status: number, body: unknown): string {
 }
 
 export function CapturePage({ token }: { token: string }) {
+  const [board] = useState(() => boardFromUrl(window.location.search));
   const [text, setText] = useState('');
   const [status, setStatus] = useState<Status>({ kind: 'idle' });
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -159,7 +174,7 @@ export function CapturePage({ token }: { token: string }) {
       const res = await fetch(`${BASE}/api/c/${encodeURIComponent(token)}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: payload }),
+        body: JSON.stringify(board === null ? { text: payload } : { text: payload, board }),
       });
       if (res.ok) {
         // The box stays editable while sending: clear only what was sent, never a
@@ -189,7 +204,9 @@ export function CapturePage({ token }: { token: string }) {
         <div className="w-full max-w-xl">
           <h1 className="font-heading text-2xl font-bold text-charcoal">
             Capture
-            <span className="ml-2 text-sm font-body font-normal text-muted">straight to your inbox</span>
+            <span className="ml-2 text-sm font-body font-normal text-muted">
+              {board === null ? 'straight to your inbox' : 'straight to a project’s Triage'}
+            </span>
           </h1>
           <form
             className="mt-4"

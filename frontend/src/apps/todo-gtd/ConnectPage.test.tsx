@@ -41,6 +41,7 @@ vi.mock('./useTodoMeta', async (importOriginal) => ({
 
 import { AgentLink, EmailSection, ListName, SignInElsewhere, ThisDevice } from './ConnectPage';
 import { bootstrap, resetSession } from './session';
+import { resetDrafts } from '../../shared/autosave/useDraft';
 
 const OLD = 'https://todo.example/link/OLD';
 const NEW = 'https://todo.example/link/NEW';
@@ -306,14 +307,56 @@ describe('the email in Settings', () => {
 });
 
 describe('the list name in Settings', () => {
-  it('keeps the stored name when Save is pressed without editing', async () => {
+  // Saved as you go: Enter on an untouched name sends nothing (it used to resend 'Home'), and
+  // the stored name stays.
+  it('keeps the stored name when Enter is pressed without editing', async () => {
     api.setName.mockImplementation(async (name: string) => name);
     await render(<ListName />);
     expect(host.querySelector<HTMLInputElement>('input')!.value).toBe('Home');
     await act(async () => {
       host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
-    expect(api.setName).toHaveBeenCalledWith('Home');
+    expect(api.setName).not.toHaveBeenCalled();
+    expect(host.querySelector<HTMLInputElement>('input')!.value).toBe('Home');
+  });
+
+  it('saves a new name on leaving the field, with no Save button', async () => {
+    api.setName.mockImplementation(async (name: string) => name);
+    await render(<ListName />);
+    const input = host.querySelector<HTMLInputElement>('input')!;
+    await act(async () => {
+      input.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, ' Work ');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      input.blur();
+    });
+    expect(api.setName).toHaveBeenCalledTimes(1);
+    expect(api.setName).toHaveBeenCalledWith('Work');
+    expect(host.querySelector('button')).toBeNull();
+    expect(host.textContent).toContain('All changes saved');
+  });
+  it('keeps a name whose save failed for when Settings opens again', async () => {
+    api.setName.mockRejectedValueOnce(new Error('offline'));
+    await render(<ListName />);
+    const input = host.querySelector<HTMLInputElement>('input')!;
+    await act(async () => {
+      input.focus();
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Work');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      input.blur();
+    });
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(host);
+    await render(<ListName />);
+    expect(host.querySelector<HTMLInputElement>('input')!.value).toBe('Work');
+    expect(host.textContent).toContain('Try again');
+    resetDrafts();
   });
 });
 

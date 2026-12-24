@@ -200,6 +200,14 @@ quote), a clear change updates the entry, and anything unclear becomes a questio
 An entry reworded after the flag refuses the answer until the pair is flagged again.
 Folder-limited keys cannot call either tool.
 
+## Copy a site
+
+Use `site_copy` with a page's `id`, or `POST LINK?cmd=COPY_SITE&id=3` with optional
+`name` and `title` in the JSON body. The copy gets a new address and keeps the page's
+status and password lock. It starts with no records or views. Folder copies share
+the stored files. Content stays unchanged, so embedded data URLs and owner keys
+still refer to the original page.
+
 ## Site sync
 
 With a file store and a content domain, and "Own address for each page" on in Sites

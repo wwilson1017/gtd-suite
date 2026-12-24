@@ -373,7 +373,8 @@ async def test_the_find_and_report_commands(http, made):
     assert (await http.get(f"{base}?cmd=REPORT&report=progress", headers=ua)).status_code == 400
 
 
-def test_best_match_keeps_old_title_matches_past_the_candidate_cap(L, B, monkeypatch):
+def test_best_match_keeps_old_title_matches_past_the_candidate_cap(L, B, monkeypatch, freeze):
+    freeze("2026-01-05T09:00:00")  # one millisecond for every row: ties are broken by id, never the scan
     make(L, B, "message", "Grout colours")  # the oldest, a title match
     for n in range(3):
         make(L, B, "message", f"Note {n}", body="grout talk")

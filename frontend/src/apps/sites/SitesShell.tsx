@@ -4,6 +4,7 @@
 import { useEffect, type ReactNode } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import { ThemeToggle } from '../../core/theme/ThemeToggle';
+import { Toasts } from '../../shared/toast/Toasts';
 import { AppBar } from '../todo-gtd/components/AppBar';
 import { AppName, Logo } from '../todo-gtd/components/Logo';
 import { NextStepButton, SettingsGear } from '../todo-gtd/settings/HeaderSetup';
@@ -38,6 +39,7 @@ export function SitesShell({ title, children }: { title?: string; children: Reac
         </div>
       </header>
       <main className="px-4 pb-16 pt-4">{children}</main>
+      <Toasts />
     </div>
   );
 }

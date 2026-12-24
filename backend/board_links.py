@@ -35,19 +35,24 @@ def link(list_id: int, board_ref, action, request=None) -> dict:
     if action not in ("get", "rotate", "off"):
         raise ValidationError("action must be 'get', 'rotate' or 'off'")
     with db.transaction() as conn:
-        board = boards._board(conn, list_id, board_ref)
-        row = conn.execute("SELECT token FROM board_links WHERE board_id = ?", (board["id"],)).fetchone()
-        token = row["token"] if row else None
-        if action == "off":
-            conn.execute("DELETE FROM board_links WHERE board_id = ?", (board["id"],))
-            token = None
-        elif action == "rotate":
-            token = lists.mint_token()
-            conn.execute(
-                "INSERT INTO board_links (board_id, list_id, token, created) VALUES (?, ?, ?, ?) "
-                "ON CONFLICT(board_id) DO UPDATE SET token = excluded.token, created = excluded.created",
-                (board["id"], list_id, token, common.now_iso()),
-            )
+        return link_in(conn, list_id, board_ref, action, request)
+
+
+def link_in(conn, list_id: int, board_ref, action, request=None) -> dict:
+    """link's change, inside the caller's transaction."""
+    board = boards._board(conn, list_id, board_ref)
+    row = conn.execute("SELECT token FROM board_links WHERE board_id = ?", (board["id"],)).fetchone()
+    token = row["token"] if row else None
+    if action == "off":
+        conn.execute("DELETE FROM board_links WHERE board_id = ?", (board["id"],))
+        token = None
+    elif action == "rotate":
+        token = lists.mint_token()
+        conn.execute(
+            "INSERT INTO board_links (board_id, list_id, token, created) VALUES (?, ?, ?, ?) "
+            "ON CONFLICT(board_id) DO UPDATE SET token = excluded.token, created = excluded.created",
+            (board["id"], list_id, token, common.now_iso()),
+        )
     return {"project": board["id"], "url": url(token, request)}
 
 

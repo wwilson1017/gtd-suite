@@ -43,6 +43,7 @@ const TYPE_LABEL: Record<string, string> = {
   question: 'Check-in',
   answer: 'Answer',
   card: 'Card',
+  checklist: 'Checklist',
   step: 'Subtask',
   todolist_group: 'Group',
 };
@@ -58,7 +59,7 @@ function path(i: {
   if (i.type === 'card') return `/p/${i.board_id}/cards?card=${i.id}`;
   if (i.type === 'comment')
     return i.card_id ? `/p/${i.board_id}/cards?card=${i.card_id}` : `/i/${i.parent_id}#comment-${i.id}`;
-  if (i.type === 'step') return i.card_id ? `/p/${i.board_id}/cards?card=${i.card_id}` : `/i/${i.parent_id}`;
+  if (i.type === 'step') return i.parent_id ? `/i/${i.parent_id}` : `/p/${i.board_id}/cards?card=${i.card_id}`;
   return `/i/${i.id}`;
 }
 

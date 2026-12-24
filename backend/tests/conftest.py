@@ -155,3 +155,16 @@ def only(list_id: int, *on: str) -> None:
     with db.transaction() as conn:
         for app in apps.APPS:
             lists.set_app_in(conn, list_id, app, app in on)
+
+
+# Fixtures that several test files share by name, kept in the module that owns each. Named here,
+# pytest offers them to every test file with no import; a test file's own fixture still wins.
+from backend.tests import test_files, test_mcp, test_sites  # last: each of them imports this module
+
+anyio_backend = test_mcp.anyio_backend
+app = test_mcp.app
+http = test_mcp.http
+connect = test_mcp.connect
+served = test_sites.served
+acct = test_sites.acct
+store = test_files.store

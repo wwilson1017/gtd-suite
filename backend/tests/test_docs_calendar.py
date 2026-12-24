@@ -217,7 +217,8 @@ def test_answers_group_by_day_and_ai_tools_are_asked_too(L, B):
             recordings.create(L, None, "answer", blank, parent_id=q["id"])
 
 
-def test_the_lineup_lists_projects_with_dates(L, B):
+def test_the_lineup_lists_projects_with_dates(L, B, freeze):
+    freeze("2026-11-01T12:00:00")  # Kitchen is under way: an ended project sorts after an upcoming one
     boards.update_board(L, B, {"starts_on": "2026-10-01", "ends_on": "2026-12-15"})
     later = boards.create_board(L, "Spring")["id"]
     boards.update_board(L, later, {"starts_on": "2027-03-01", "ends_on": "2027-05-01"})

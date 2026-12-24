@@ -3,8 +3,17 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import { apiErrorMessage } from '../../core/api/client';
+import { flushDrafts } from '../../shared/autosave/useDraft';
 import { Markdown } from '../notes-gtd/Markdown';
 import type { Boost, Item, Person, Project, Tool } from './types';
+
+/** Before an action from a list or the board that can complete a card or to-do: a repeating one
+ *  is copied from what is saved, so the open edits of each (`card:<id>`, `item:<id>`, their
+ *  subtasks too) are saved first. Throws, so the action is not done, when one can't be. */
+export async function savedFirst(...groups: string[]) {
+  const saved = await Promise.all(groups.map((g) => flushDrafts(g)));
+  if (!saved.every(Boolean)) throw new Error('That wasn’t done: an edit isn’t saved yet. Open it and finish it first.');
+}
 
 // ── Dates ─────────────────────────────────────────────────────────────────────
 
@@ -315,11 +324,23 @@ export function Boosts({
 }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState('');
+  const [failed, setFailed] = useState(false);
+  const sending = useRef(false); // one boost out at a time
+  // Closes and clears once the boost lands (the box only if it still holds what was sent);
+  // a failure keeps both, to try again.
   const send = async (content: string) => {
-    if (!content.trim()) return;
-    setOpen(false);
-    setText('');
-    await onBoost(content.trim());
+    if (!content.trim() || sending.current) return;
+    sending.current = true;
+    setFailed(false);
+    try {
+      await onBoost(content.trim());
+      setOpen(false);
+      setText((now) => (now === content ? '' : now));
+    } catch {
+      setFailed(true);
+    } finally {
+      sending.current = false;
+    }
   };
   return (
     <div className="flex flex-wrap items-center gap-1.5">
@@ -374,6 +395,11 @@ export function Boosts({
                 className="w-20 rounded-full border border-bc-line bg-bc-canvas px-2 py-0.5 text-sm"
               />
             </form>
+            {failed && (
+              <span role="alert" className="whitespace-nowrap px-1 text-[13px] text-bc-unread">
+                That did not send.
+              </span>
+            )}
           </div>
         )}
       </div>

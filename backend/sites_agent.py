@@ -14,7 +14,7 @@ the person can, in the browser.
 from pathlib import Path
 
 from backend.plans import extension, plans
-from backend import agent_cmd, apps, common, db, mcp_server, settings, sites
+from backend import agent_cmd, apps, common, db, mcp_server, meetings, settings, sites
 from backend.agent_cmd import Arg, Command
 from backend.common import ValidationError
 from backend.mcp_server import _arg, _client_name, _key, _list_id, _tool
@@ -31,13 +31,20 @@ _MEETING_GUIDE = (
     .read_text(encoding="utf-8")
     .replace("SKILLS_COMMIT", (_MEETING_DIR / "SOURCE").read_text(encoding="utf-8").strip())
 )
-_MEETING_FILES = {p.name: p.read_text(encoding="utf-8") for p in sorted((_MEETING_DIR / "kit").iterdir())}
+# The pages and scripts never travel: meeting_setup assembles them here (meetings.py).
+_MEETING_FILES = {"lean.md": (_MEETING_DIR / "kit" / "lean.md").read_text(encoding="utf-8")}
 
 _LIMITS = (
     f"A page is at most {common.SITE_MAX_BYTES // 1_000_000} MB of content "
     f"({common.SITE_BIG_PAGE_BYTES // 1_000_000} MB with the larger page limit or self-hosted), and a request "
     f"at most {mcp_server._MAX_BODY_BYTES // (1024 * 1024)} MB over MCP or "
     f"{agent_cmd.MAX_BODY_BYTES // (1024 * 1024)} MB as a command, escaping included."
+)
+
+_EXPIRES = (
+    "Take the page or link down automatically and keep it. Use a duration like '30m', '12h' or '7d', "
+    "or a future ISO 8601 date or date-time (UTC unless it has an offset). "
+    "Omit to keep the setting. '' clears the owner expiry. The unconfirmed account limit still applies."
 )
 
 _DATA_MODE = (
@@ -76,8 +83,10 @@ mcp_server.INSTRUCTIONS["sites"] = (
     "report, a menu, a write-up, a prototype), publish it with site_publish as Markdown or a "
     "whole HTML page, and give them the address from the answer. To change a page, publish "
     "again with its id: the address stays, so update rather than publish a copy. "
+    "Use site_copy when the user wants a second page at a new address. "
     "Making a presentation? Call site_deck_guide first. "
-    "Setting up a morning meeting (a daily deck that a different host builds each day)? Call meeting_guide first. "
+    "Setting up a morning meeting (a daily deck that a different host builds each day), or building "
+    "a day's meeting for one? Call meeting_guide first. "
     "For a folder of files, use site_sync: it uploads only missing hashes and switches the whole manifest. "
     "Give each page a note saying who it is for (the user's own, never shown on the page) and, "
     "when the user has many, a folder; site_edit changes a title, note or folder later, and "
@@ -86,6 +95,8 @@ mcp_server.INSTRUCTIONS["sites"] = (
     "has short_address when it has a shorter one; for one easy to type (a Super Short URL such as "
     "ss.page/k7mx), site_edit with short_name '*' or a name the user picks. site_unpublish takes "
     "a page or link down and site_republish brings it back; only the user can delete one. "
+    "For temporary pages or links, pass expires (like '7d') to site_publish, link_create or site_edit. "
+    "The site is kept and site_republish brings it back. "
     "Pages are unlisted, not secret: anyone with the address can open them, so never put "
     "passwords or keys in one. A page can also save JSON to its returned data_url (turn on "
     "data with site_publish or site_edit), which site_data reads: use it instead of standing up "
@@ -146,10 +157,46 @@ def site_deck_guide() -> dict:
 
 @_tool("Get the morning meeting guide and kit", read_only=True, app="sites", user_text=False)
 def meeting_guide() -> dict:
-    """Get the morning meeting guide and the kit files its setup fills in: a daily
-    deck that a different host builds each day from their own Builder page. Call
-    this first when setting one up. Changes nothing."""
+    """Get the morning meeting guide and its Lean background: a daily deck that a
+    different host builds each day, from their own Builder page or by chat. Call this
+    first when setting one up or building a day's meeting. Changes nothing."""
     return {"guide": _MEETING_GUIDE, "files": _MEETING_FILES}
+
+
+@_tool("Set up or change a morning meeting", read_only=False, app="sites")
+def meeting_setup(
+    action: _arg(
+        str,
+        "'get' (list meetings: page ids, addresses, dates already published), 'create' (client_ref, template, hosts, "
+        "boards), 'refresh' (current kit and board links, and a new template if given), 'add_host' or 'revoke_host' "
+        "(host), 'repair' (only when an answer says so: hosts, the roster the owner confirmed in chat)",
+    ),
+    client_ref: _arg(
+        str | None, "A stable name for this meeting, required except for get; reuse it on every retry and change"
+    ) = None,
+    template: _arg(dict | None, "{title, schedule, from, slides}, as meeting_guide says") = None,
+    hosts: _arg(list[str] | None, "Every host's name, in turn order") = None,
+    host: _arg(str | None, "One host's name") = None,
+    boards: _arg(
+        dict | None, "Board key to project name, only to rename or add to safety: Safety, ofi: OFI, henkaten: Henkaten"
+    ) = None,
+) -> dict:
+    """Set up a morning meeting, or change one: the server makes and fills every page
+    itself, all or nothing. Call meeting_guide first. Give the owner the Setup address
+    and each host their own Builder address. Only revoke a host the person asked to
+    remove, never to match a list; pass the answer's `setup` and `next_up` on to the
+    owner, and refresh only if they agree. Main agent link only."""
+    _main_link_only("meeting_setup")
+    return meetings.run(
+        _list_id.get(),
+        action,
+        client_ref=client_ref,
+        template=template,
+        hosts=hosts,
+        host=host,
+        boards=boards,
+        client=_client_name(),
+    )
 
 
 def _enable_own_address(list_id: int) -> dict:
@@ -219,6 +266,7 @@ def site_publish(
     ) = None,
     folder: _arg(str | None, "The folder to file it in (any name, up to 60 characters)") = None,
     data: _arg(str | None, _DATA_MODE + " The page's script then saves and reads like this:\n" + _DATA_SNIPPET) = None,
+    expires: _arg(str | None, _EXPIRES) = None,
 ) -> dict:
     """Making a presentation? Call site_deck_guide first.
     Publish a page at a short address, or (with id) replace a page's content in
@@ -235,6 +283,7 @@ def site_publish(
                 name,
                 id,
                 note=note,
+                expires=expires,
                 folder=folder,
                 data=data,
                 source="agent",
@@ -242,6 +291,21 @@ def site_publish(
             )
         },
     )
+
+
+@_tool("Copy a page", read_only=False, app="sites")
+def site_copy(
+    id: _arg(int, "The page's id"),
+    name: _arg(str | None, "Up to 20 lowercase letters, digits and hyphens. Omit to keep the name.") = None,
+    title: _arg(str | None, "A new title. Omit to keep the title.") = None,
+) -> dict:
+    """Copy a page to a new address, keeping its status and lock, without its records or views.
+    Content is copied verbatim. Embedded data URLs and owner keys still refer to the original page."""
+    return {
+        "page": sites.duplicate(
+            _list_id.get(), id, name=name, title=title, source="agent", source_client=_client_name()
+        )
+    }
 
 
 @_tool("Make a short link", read_only=False, app="sites")
@@ -254,6 +318,7 @@ def link_create(
     title: _arg(str | None, "A label for the user's list of links") = None,
     note: _arg(str | None, "A private note for the user, up to 500 characters") = None,
     folder: _arg(str | None, "The folder to file it in") = None,
+    expires: _arg(str | None, _EXPIRES) = None,
 ) -> dict:
     """Make a short address that redirects to url. Needs a confirmed email on the
     user's account."""
@@ -265,6 +330,7 @@ def link_create(
             title,
             short_name=short_name,
             note=note,
+            expires=expires,
             folder=folder,
             source="agent",
             source_client=_client_name(),
@@ -280,12 +346,13 @@ def site_edit(
     folder: _arg(str | None, "The folder to move it to ('' for none)") = None,
     data: _arg(str | None, _DATA_MODE) = None,
     short_name: _arg(str | None, _SHORT_NAME) = None,
+    expires: _arg(str | None, _EXPIRES) = None,
 ) -> dict:
-    """Change a title, private note, folder, page data mode or Super Short URL; its
+    """Change a title, private note, folder, page data mode, expiry or Super Short URL; its
     content and address stay. Only what is given changes."""
     return {
         "site": sites.update(
-            _list_id.get(), id, title=title, note=note, folder=folder, data=data, short_name=short_name
+            _list_id.get(), id, title=title, note=note, expires=expires, folder=folder, data=data, short_name=short_name
         )
     }
 
@@ -299,7 +366,7 @@ def site_unpublish(id: _arg(int, _ID)) -> dict:
 
 @_tool("Put a page or link back up", read_only=False, app="sites")
 def site_republish(id: _arg(int, _ID)) -> dict:
-    """Bring a taken-down page or link back, at the same address."""
+    """Bring a taken-down page or link back, at the same address. An expiry that has passed is cleared."""
     return {"site": sites.update(_list_id.get(), id, status="published")}
 
 
@@ -394,17 +461,18 @@ def site_owner_key(
 def site_fill(
     template: _arg(int, "The template page's id"),
     record: _arg(dict, "A JSON object with date (YYYY-MM-DD) and an optional title, at most 300,000 bytes"),
+    new: _arg(bool, "true refuses a date that already has a page, instead of replacing it") = False,
 ) -> dict:
     """Publish the record into the template as that date's page (the same date updates
     the same page) and get {url, site_id}. Stores no record."""
-    return sites.fill_template(_list_id.get(), template, record, source_client=_client_name())
+    return sites.fill_template(_list_id.get(), template, record, source_client=_client_name(), new=new)
 
 
 # ── Agent Commands ────────────────────────────────────────────────────────────
 
-_PAGE_FIELDS = ("content", "format", "title", "name", "note", "folder", "data")
-_LINK_FIELDS = ("url", "name", "short_name", "title", "note", "folder")
-_EDIT_FIELDS = ("title", "note", "folder", "data", "short_name")
+_PAGE_FIELDS = ("content", "format", "title", "name", "note", "folder", "data", "expires")
+_LINK_FIELDS = ("url", "name", "short_name", "title", "note", "folder", "expires")
+_EDIT_FIELDS = ("title", "note", "folder", "data", "short_name", "expires")
 _SITE_ID = {"id": Arg("integer", "the page's or link's id", required=True)}
 _PAGE = {
     "id": 3,
@@ -415,6 +483,7 @@ _PAGE = {
     "format": "markdown",
     "bytes": 512,
     "status": "published",
+    "owner_expires_at": None,
     "address": "https://simplesites.app/menu-k7Qm2xPa9R",
     "source": "agent",
     "source_client": "n8n",
@@ -452,6 +521,7 @@ def _publish(ctx, args, body):
                 body.get("name"),
                 args.get("id"),
                 note=body.get("note"),
+                expires=body.get("expires"),
                 folder=body.get("folder"),
                 data=body.get("data"),
                 source="agent",
@@ -477,6 +547,20 @@ def _sync(ctx, args, body):
     )
 
 
+def _copy(ctx, args, body):
+    agent_cmd._known(body, ("name", "title"))
+    return {
+        "page": sites.duplicate(
+            ctx.list_id,
+            args["id"],
+            name=body.get("name"),
+            title=body.get("title"),
+            source="agent",
+            source_client=ctx.client,
+        )
+    }
+
+
 def _shorten(ctx, args, body):
     agent_cmd._known(body, _LINK_FIELDS)
     return {
@@ -487,6 +571,7 @@ def _shorten(ctx, args, body):
             body.get("title"),
             short_name=body.get("short_name"),
             note=body.get("note"),
+            expires=body.get("expires"),
             folder=body.get("folder"),
             source="agent",
             source_client=ctx.client,
@@ -502,6 +587,7 @@ def _edit(ctx, args, body):
             args["id"],
             title=body.get("title"),
             note=body.get("note"),
+            expires=body.get("expires"),
             folder=body.get("folder"),
             data=body.get("data"),
             short_name=body.get("short_name"),
@@ -532,8 +618,18 @@ def _owner_key(ctx, args, body):
 
 
 def _fill(ctx, args, body):
-    agent_cmd._known(body, ("record",))
-    return sites.fill_template(ctx.list_id, args["id"], body.get("record"), source_client=ctx.client)
+    agent_cmd._known(body, ("record", "new"))
+    return sites.fill_template(
+        ctx.list_id, args["id"], body.get("record"), source_client=ctx.client, new=body.get("new", False)
+    )
+
+
+_MEETING_FIELDS = ("action", "client_ref", "template", "hosts", "host", "boards")
+
+
+def _meeting(ctx, args, body):
+    agent_cmd._known(body, _MEETING_FIELDS)
+    return meetings.run(ctx.list_id, **{"action": None, **body}, client=ctx.client)
 
 
 def _own_address(ctx, args, body):
@@ -557,12 +653,28 @@ COMMANDS = {
         },
     ),
     "MEETING_GUIDE": Command(
-        "The morning meeting guide and the kit files its setup fills in; read before setting one up.",
+        "The morning meeting guide and its Lean background; read before setting one up or building a day's meeting.",
         False,
         lambda ctx, args, body: meeting_guide(),
         example={
             "request": "GET LINK?cmd=MEETING_GUIDE",
-            "response": {"ok": True, "guide": "Markdown instructions", "files": {"meeting.html": "HTML"}},
+            "response": {"ok": True, "guide": "Markdown instructions", "files": {"lean.md": "Markdown"}},
+        },
+    ),
+    "MEETING_SETUP": Command(
+        "Set up a morning meeting, or change one: the server makes and fills every page, all or nothing. "
+        "Read MEETING_GUIDE first.",
+        True,
+        _meeting,
+        body="action: 'get', 'create', 'refresh', 'add_host', 'revoke_host' or 'repair'; client_ref (a stable name, "
+        "reused on every retry); template {title, schedule, from, slides}; hosts; host; boards",
+        example={
+            "request": "POST LINK?cmd=MEETING_SETUP",
+            "body": {"action": "add_host", "client_ref": "daily", "host": "Ana"},
+            "response": {
+                "ok": True,
+                "meeting": {"client_ref": "daily", "setup": {"address": "…"}, "builders": [{"host": "Ana"}]},
+            },
         },
     ),
     "MEETING_ENABLE_OWN_ADDRESS": Command(
@@ -651,7 +763,8 @@ COMMANDS = {
         True,
         _fill,
         args={"id": Arg("integer", "the template page's id", required=True)},
-        body="record (required JSON object: date YYYY-MM-DD, optional title, the slides' data)",
+        body="record (required JSON object: date YYYY-MM-DD, optional title, the slides' data), "
+        "new (true refuses a date that already has a page)",
         example={
             "request": "POST LINK?cmd=SITE_FILL&id=4",
             "body": {"record": {"date": "2026-11-30", "title": "Morning meeting"}},
@@ -692,18 +805,45 @@ COMMANDS = {
         body="content (required: Markdown, or HTML), format ('markdown' or 'html'; default "
         "markdown for a new page, the page's own for an update), title (default the first # heading or the HTML <title>), name (new "
         "pages only: up to 20 of a-z, 0-9 and -, shown before the code), note (private: "
-        "who it is for, up to 500 characters), folder (up to 60 characters), data: " + _DATA_MODE,
+        "who it is for, up to 500 characters), folder (up to 60 characters), data: "
+        + _DATA_MODE
+        + ", expires: "
+        + _EXPIRES,
         example={
             "request": "POST LINK?cmd=PUBLISH",
             "body": {"content": "# Lunch menu\n\n- Soup\n- Salad", "name": "menu"},
             "response": {"ok": True, "page": _PAGE},
         },
     ),
+    "COPY_SITE": Command(
+        "Copy a page to a new address, keeping its status and lock, without its records or views. "
+        "Content is copied verbatim. Embedded data URLs and owner keys still refer to the original page.",
+        True,
+        _copy,
+        args=_SITE_ID,
+        body="Optional name (up to 20 of a-z, 0-9 and -) and title. Omit either to keep the original.",
+        example={
+            "request": "POST LINK?cmd=COPY_SITE&id=3",
+            "body": {"name": "dinner", "title": "Dinner menu"},
+            "response": {
+                "ok": True,
+                "page": {
+                    **_PAGE,
+                    "id": 4,
+                    "name": "dinner",
+                    "title": "Dinner menu",
+                    "code": "P2xR8sLm4Q",
+                    "address": "https://simplesites.app/dinner-P2xR8sLm4Q",
+                },
+            },
+        },
+    ),
     "SHORTEN": Command(
         "Make a short address that redirects to url. Needs a confirmed email on the account.",
         True,
         _shorten,
-        body="url (required: a full http(s) address), name (up to 20 of a-z, 0-9 and -), short_name (4–30 of a-z, 0-9 and -, no random code), title, note, folder",
+        body="url (required: a full http(s) address), name (up to 20 of a-z, 0-9 and -), short_name (4–30 of a-z, 0-9 and -, no random code), title, note, folder, expires: "
+        + _EXPIRES,
         example={
             "request": "POST LINK?cmd=SHORTEN",
             "body": {"url": "https://example.com/a/very/long/address", "name": "docs"},
@@ -717,17 +857,23 @@ COMMANDS = {
                     "target": "https://example.com/a/very/long/address",
                     "address": "https://simplesites.app/docs-P2xR8sLm4Q",
                     "status": "published",
+                    "owner_expires_at": None,
                 },
             },
         },
     ),
     "EDIT_SITE": Command(
-        "Change a title, private note, folder or page data mode; its content and address "
+        "Change a title, private note, folder, expiry or page data mode; its content and address "
         "stay. Only the fields sent change.",
         True,
         _edit,
         args=_SITE_ID,
-        body="title, note ('' clears it), folder ('' for none), short_name: " + _SHORT_NAME + ", data: " + _DATA_MODE,
+        body="title, note ('' clears it), folder ('' for none), short_name: "
+        + _SHORT_NAME
+        + ", data: "
+        + _DATA_MODE
+        + ", expires: "
+        + _EXPIRES,
         example={
             "request": "POST LINK?cmd=EDIT_SITE&id=3",
             "body": {"folder": "Board", "note": "For the October board meeting"},
@@ -746,7 +892,7 @@ COMMANDS = {
         },
     ),
     "REPUBLISH": Command(
-        "Bring a taken-down page or link back, at the same address.",
+        "Bring a taken-down page or link back, at the same address. An expiry that has passed is cleared.",
         True,
         _status("published"),
         args=_SITE_ID,
@@ -762,7 +908,7 @@ def _guide(ctx, row, today) -> dict:
     return {
         "reaches": ["Simple Sites pages and short links"],
         "about": "Simple Sites publishes pages and short links at short addresses: SITES, "
-        "SITE, PUBLISH, SHORTEN, UNPUBLISH and REPUBLISH.",
+        "SITE, PUBLISH, COPY_SITE, SHORTEN, UNPUBLISH and REPUBLISH.",
         "reads": {"sites": f"{ctx.mcp['url']}?cmd=SITES"},
         "limits": {
             "pages_per_list": caps[0],
@@ -777,12 +923,15 @@ def _guide(ctx, row, today) -> dict:
         },
         "howto": {
             "deck": "DECK_GUIDE: read the presentation guide and copy its HTML template before making a deck",
-            "morning_meeting": "MEETING_GUIDE: read the morning meeting guide and its kit files before setting one up",
+            "morning_meeting": "MEETING_GUIDE: read it before setting up a morning meeting (MEETING_SETUP) or building a day's deck",
             "file_sync": "SITE_SYNC: " + sites.SYNC_NEXT,
             "page_data": _DATA_GUIDE,
             "fill_template": _FILL_GUIDE,
             "publish": "PUBLISH, then give the user the address from the answer",
             "update_page": "PUBLISH with ?id= and the whole new content: the address stays",
+            "expire": "expires on PUBLISH, SHORTEN or EDIT_SITE (30m, 12h, 7d, or an ISO date or date-time, '' clears). "
+            "The site is taken down and kept. REPUBLISH brings it back.",
+            "copy_page": "COPY_SITE with ?id= makes a second page at a new address",
             "take_down": "UNPUBLISH; REPUBLISH brings it back. Only the user can delete",
         },
         "rules": [
@@ -791,7 +940,7 @@ def _guide(ctx, row, today) -> dict:
             *extension.guide_lines(),
             "Pages are unlisted, not secret: never put passwords or keys in one.",
             "A signed file URL already handed out can keep working for at most 12 hours after a takedown, "
-            "unpublish or password change.",
+            "unpublish, expiry or password change.",
         ],
     }
 

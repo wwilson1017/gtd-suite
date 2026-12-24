@@ -50,8 +50,12 @@ def make_project(
             conn,
             list_id,
             adding=conn.execute(
-                "SELECT COUNT(*) FROM recordings WHERE board_id = ? AND list_id = ? AND status = 'active' "
-                "AND type NOT IN ('comment', 'answer', 'needle', 'hill_update')",
+                "SELECT COUNT(*) FROM recordings r WHERE board_id = ? AND list_id = ? AND status = 'active' "
+                "AND type NOT IN ('comment', 'answer', 'needle', 'hill_update') "
+                # Only active cards are copied, and a card's subtask in an archived checklist is not
+                # (boards._copy_card_in).
+                "AND (card_id IS NULL OR EXISTS (SELECT 1 FROM cards c WHERE c.id = r.card_id AND c.status = 'active')) "
+                f"AND (type != 'step' OR card_id IS NULL OR {recordings.LIVE_PARENT})",
                 (tpl["id"], list_id),
             ).fetchone()[0],
         )
@@ -63,9 +67,19 @@ def make_project(
 
         now = common.now_iso()
         board_id = conn.execute(
-            "INSERT INTO boards (list_id, name, notes, dock, starts_on, ends_on, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (list_id, name, tpl["notes"], tpl["dock"], starts or tpl["starts_on"], moved(tpl["ends_on"]), now, now),
+            "INSERT INTO boards (list_id, name, notes, dock, starts_on, ends_on, background, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                list_id,
+                name,
+                tpl["notes"],
+                tpl["dock"],
+                starts or tpl["starts_on"],
+                moved(tpl["ends_on"]),
+                tpl["background"],
+                now,
+                now,
+            ),
         ).lastrowid
         assert board_id is not None  # A successful INSERT into a rowid table.
         columns = {}

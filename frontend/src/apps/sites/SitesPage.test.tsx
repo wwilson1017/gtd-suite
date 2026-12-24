@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 //
 // The Sites home page: the account's pages and short links with their caps, the
-// new-page form (pasted or from a file), taking one down, deleting after a confirm,
+// new-page form (pasted or from a file), replacing a page's content, taking one down, deleting after a confirm,
 // and short links held back while their cap is 0.
 import { act } from 'react';
 import { NO_OFFERS } from '../../plans/features';
@@ -19,8 +19,10 @@ const todoApi = vi.hoisted(() => ({
 vi.mock('../todo-gtd/api', () => todoApi);
 const api = vi.hoisted(() => ({
   readSiteData: vi.fn(),
+  readSiteViews: vi.fn(),
   clearSiteData: vi.fn(),
   listSites: vi.fn(),
+  copySite: vi.fn(),
   createPage: vi.fn(),
   createLink: vi.fn(),
   updateSite: vi.fn(),
@@ -29,6 +31,7 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock('./api', () => api);
 
+import { flushDrafts, resetDrafts } from '../../shared/autosave/useDraft';
 import { bootstrap, resetSession } from '../todo-gtd/session';
 import { SitesPage } from './SitesPage';
 
@@ -106,6 +109,132 @@ afterEach(async () => {
 });
 
 describe('Sites', () => {
+  it('loads daily views on demand and offers only the returned ranges', async () => {
+    await show();
+    expect(api.readSiteViews).not.toHaveBeenCalled();
+    const month = Array.from({ length: 30 }, (_, i) => ({
+      day: `2026-10-${String(i + 1).padStart(2, '0')}`,
+      views: i === 29 ? 2 : 0,
+    }));
+    const ranges = [7, 30, 90];
+    api.readSiteViews.mockResolvedValue({ days: 30, ranges, in_range: 2, by_day: month });
+    await act(async () => button('Views by day').click());
+    expect(api.readSiteViews).toHaveBeenCalledWith(PAGE.id, 30);
+    expect(host.textContent).toContain('2 views in the last 30 days');
+    expect(host.textContent).not.toContain('all time');
+    expect(host.textContent).not.toContain('A year');
+    expect(button('90 days').getAttribute('aria-pressed')).toBe('false');
+    expect(host.querySelector('[title="2026-10-30: 2 views"]')).not.toBeNull();
+    expect(host.querySelectorAll('table.sr-only tbody tr')).toHaveLength(30);
+    api.readSiteViews.mockResolvedValue({ days: 7, ranges, in_range: 2, by_day: month.slice(23) });
+    await act(async () => button('7 days').click());
+    expect(api.readSiteViews).toHaveBeenLastCalledWith(PAGE.id, 7);
+    expect(host.textContent).toContain('in the last 7 days');
+    await act(async () => button('Views by day').click());
+    expect(host.textContent).not.toContain('in the last 7 days');
+  });
+
+  it('shows the year and all-time count for a link when offered', async () => {
+    const link: Site = { ...PAGE, id: 4, kind: 'link', target: 'https://example.com', views: 3 };
+    await show({}, [link], { pages: 5, links: 5 });
+    const ranges = [7, 30, 90, 365];
+    api.readSiteViews.mockResolvedValue({ days: 30, ranges, in_range: 1, total: 3, by_day: [] });
+    await act(async () => button('Views by day').click());
+    expect(host.textContent).toContain('1 view in the last 30 days · 3 views all time');
+    api.readSiteViews.mockResolvedValue({ days: 365, ranges, in_range: 4, total: 4, by_day: [] });
+    await act(async () => button('A year').click());
+    expect(api.readSiteViews).toHaveBeenLastCalledWith(link.id, 365);
+    expect(host.textContent).toContain('4 views in the last year · 4 views all time');
+  });
+
+  it('sets and clears an owner expiry independently of the trial', async () => {
+    await show({}, [{ ...PAGE, expires_at: '2999-01-01T00:00:00Z' }]);
+    const select = () => host.querySelector<HTMLSelectElement>('select[aria-label="Expiry"]')!;
+    const change = (value: string) =>
+      act(async () => {
+        select().value = value;
+        select().dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    expect(Array.from(select().options, (option) => option.value)).toEqual(['', '1h', '1d', '7d', '30d']);
+    api.listSites.mockResolvedValue({
+      sites: [{ ...PAGE, owner_expires_at: '2999-01-01T00:00:00Z' }],
+      caps: { pages: 5, links: 0 },
+    });
+    await change('7d');
+    expect(api.updateSite).toHaveBeenLastCalledWith(3, { expires: '7d' });
+    expect(host.textContent).toContain(' · Expires ');
+    expect(select().querySelector('option[value="never"]')).not.toBeNull();
+    await change('never');
+    expect(api.updateSite).toHaveBeenLastCalledWith(3, { expires: '' });
+  });
+
+  it('switches an open link to Expired and offers to put it back up', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-11-11T12:00:00Z'));
+      await show({}, [{ ...PAGE, kind: 'link', owner_expires_at: '2026-11-11T12:00:30Z' }]);
+      expect(button('Take down')).toBeDefined();
+      await act(async () => {
+        vi.advanceTimersByTime(30_000);
+      });
+      expect(host.textContent).toContain('Expired ');
+      expect(host.querySelector('select[aria-label="Expiry"]')).toBeNull();
+      await act(async () => button('Put back up').click());
+      expect(api.updateSite).toHaveBeenCalledWith(3, { status: 'published' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['published', 'unpublished'] as const)('duplicates a %s page and shows its new address', async (status) => {
+    await show({}, [{ ...PAGE, status }]);
+    const copy = { ...PAGE, id: 4, code: 'P2xR8sLm4Q', address: 'https://sites.example/menu-P2xR8sLm4Q', status };
+    api.copySite.mockResolvedValue(copy);
+    await act(async () => {
+      button('Duplicate').click();
+    });
+    expect(api.copySite).toHaveBeenCalledWith(PAGE.id);
+    expect(api.listSites).toHaveBeenCalledTimes(2);
+    const banner = host.querySelector('[role=status]');
+    expect(banner?.textContent).toContain(copy.address);
+    expect(banner?.textContent).toContain(status === 'published' ? 'Published at' : 'Copied, taken down:');
+  });
+
+  it('hides Duplicate for links and pages taken down by the operator', async () => {
+    await show({}, [
+      { ...PAGE, kind: 'link', target: 'https://example.com' },
+      { ...PAGE, id: 5, suspended_at: PAGE.created_at },
+    ]);
+    expect([...host.querySelectorAll('button')].some((b) => b.textContent === 'Duplicate')).toBe(false);
+  });
+
+  it('clears an earlier copy banner when the next duplicate fails', async () => {
+    await show();
+    api.copySite.mockResolvedValueOnce({ ...PAGE, id: 4, address: 'https://sites.example/menu-P2xR8sLm4Q' });
+    await act(async () => {
+      button('Duplicate').click();
+    });
+    expect(host.querySelector('[role=status]')).not.toBeNull();
+    api.copySite.mockRejectedValueOnce(new Error('cap reached'));
+    await act(async () => {
+      button('Duplicate').click();
+    });
+    expect(host.querySelector('[role=alert]')?.textContent).toContain('cap reached');
+    expect(host.querySelector('[role=status]')).toBeNull();
+  });
+
+  it('shows a failed duplicate without a success banner or reload', async () => {
+    await show();
+    api.copySite.mockRejectedValue(new Error('cap reached'));
+    await act(async () => {
+      button('Duplicate').click();
+    });
+    expect(host.querySelector('[role=alert]')?.textContent).toContain('cap reached');
+    expect(host.querySelector('[role=status]')).toBeNull();
+    expect(api.listSites).toHaveBeenCalledTimes(1);
+    expect(button('Duplicate').disabled).toBe(false);
+  });
+
   it('shows when an unconfirmed site comes down and links to email confirmation', async () => {
     const now = Date.parse('2026-11-15T12:00:00Z');
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
@@ -349,12 +478,145 @@ describe('Sites', () => {
     await act(async () => {
       button('Note & folder').click();
     });
-    const folderField = host.querySelector<HTMLInputElement>('li form input[list=site-folders]')!;
-    type(folderField, 'Office');
+    const folderField = host.querySelector<HTMLInputElement>('li input[list=site-folders]')!;
+    await act(async () => type(folderField, 'Office '));
+    expect(api.updateSite).not.toHaveBeenCalled();
     await act(async () => {
-      button('Save').click();
+      folderField.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
     });
-    expect(api.updateSite).toHaveBeenCalledWith(PAGE.id, { note: '', folder: 'Office' });
+    // Only what changed, as the server keeps it; the row stays though it left "in none".
+    expect(api.updateSite).toHaveBeenCalledWith(PAGE.id, { folder: 'Office' });
+    expect(host.textContent).toContain('Lunch menu');
+    expect(host.textContent).toContain('📁 Office');
+    expect(api.listSites).toHaveBeenCalledTimes(1);
+    api.listSites.mockResolvedValue({ sites: [{ ...PAGE, folder: 'Office' }, filed], caps: { pages: 5, links: 0 } });
+    await act(async () => {
+      button('Close').click();
+    });
+    expect(api.listSites).toHaveBeenCalledTimes(2);
+    expect(host.textContent).not.toContain('Lunch menu');
+  });
+
+  it("saves a row's note after a pause, and keeps the row under a search it no longer matches", async () => {
+    const filed = { ...PAGE, id: 9, title: 'Board pack', note: 'For Dana', folder: 'Board' };
+    await show({}, [PAGE, filed]);
+    type(host.querySelector<HTMLInputElement>('input[type=search]')!, 'dana');
+    expect(host.textContent).not.toContain('Lunch menu');
+    api.updateSite.mockResolvedValue({ ...filed, note: 'For the board' });
+    await act(async () => {
+      button('Note & folder').click();
+    });
+    const note = host.querySelector<HTMLInputElement>('li input[placeholder="Who it is for"]')!;
+    await act(async () => type(note, 'For the board'));
+    expect(api.updateSite).not.toHaveBeenCalled();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 1700));
+    });
+    expect(api.updateSite).toHaveBeenCalledWith(filed.id, { note: 'For the board' });
+    expect(host.textContent).toContain('Board pack');
+    expect(host.textContent).toContain('All changes saved');
+  });
+
+  it("takes only the note and folder from a filing save's answer", async () => {
+    await show();
+    // The answer carries an older title and status: only what filing saved is taken.
+    api.updateSite.mockResolvedValue({ ...PAGE, title: 'Old menu', status: 'unpublished', note: 'For Dana' });
+    await act(async () => {
+      button('Note & folder').click();
+    });
+    const note = host.querySelector<HTMLInputElement>('li input[placeholder="Who it is for"]')!;
+    await act(async () => type(note, 'For Dana'));
+    await act(async () => {
+      note.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+    expect(api.updateSite).toHaveBeenCalledWith(PAGE.id, { note: 'For Dana' });
+    expect(host.textContent).toContain('All changes saved');
+    expect(host.textContent).toContain('Lunch menu');
+    expect(host.textContent).not.toContain('Old menu');
+    expect(button('Take down')).toBeTruthy();
+  });
+
+  it('leaves no unsaved note behind once its page is deleted', async () => {
+    resetDrafts();
+    await show();
+    api.updateSite.mockRejectedValue(new Error('offline'));
+    await act(async () => {
+      button('Note & folder').click();
+    });
+    const note = host.querySelector<HTMLInputElement>('li input[placeholder="Who it is for"]')!;
+    await act(async () => type(note, 'For Dana'));
+    await act(async () => {
+      note.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+    expect(host.textContent).toContain('Try again');
+    vi.stubGlobal(
+      'confirm',
+      vi.fn(() => true),
+    );
+    api.deleteSite.mockResolvedValue(undefined);
+    api.listSites.mockResolvedValue({ sites: [], caps: { pages: 5, links: 0 } });
+    await act(async () => {
+      button('Delete').click();
+    });
+    expect(api.deleteSite).toHaveBeenCalledWith(PAGE.id);
+    expect(host.textContent).not.toContain('Lunch menu');
+    expect(await flushDrafts()).toBe(true);
+  });
+
+  it('leaves nothing behind when a note save still out fails after its page is deleted', async () => {
+    resetDrafts();
+    await show();
+    let fail: (e: Error) => void = () => {};
+    api.updateSite.mockReturnValue(new Promise((_, no) => (fail = no)));
+    await act(async () => {
+      button('Note & folder').click();
+    });
+    const note = host.querySelector<HTMLInputElement>('li input[placeholder="Who it is for"]')!;
+    await act(async () => type(note, 'For Dana'));
+    await act(async () => {
+      note.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+    expect(api.updateSite).toHaveBeenCalledWith(PAGE.id, { note: 'For Dana' });
+    vi.stubGlobal(
+      'confirm',
+      vi.fn(() => true),
+    );
+    api.deleteSite.mockResolvedValue(undefined);
+    api.listSites.mockResolvedValue({ sites: [], caps: { pages: 5, links: 0 } });
+    await act(async () => {
+      button('Delete').click();
+    });
+    await act(async () => fail(new Error('not found')));
+    expect(await flushDrafts()).toBe(true);
+  });
+
+  it('duplicates a page only once its note is saved, and not when that save fails', async () => {
+    resetDrafts();
+    await show();
+    let land = () => {};
+    api.updateSite.mockReturnValueOnce(new Promise((ok) => (land = () => ok({ ...PAGE, note: 'For Dana' }))));
+    api.copySite.mockResolvedValue({ ...PAGE, id: 4, address: 'https://sites.example/menu-P2xR8sLm4Q' });
+    await act(async () => {
+      button('Note & folder').click();
+    });
+    const note = host.querySelector<HTMLInputElement>('li input[placeholder="Who it is for"]')!;
+    await act(async () => type(note, 'For Dana'));
+    await act(async () => {
+      button('Duplicate').click();
+    });
+    expect(api.updateSite).toHaveBeenCalledWith(PAGE.id, { note: 'For Dana' });
+    expect(api.copySite).not.toHaveBeenCalled();
+    await act(async () => land());
+    expect(api.copySite).toHaveBeenCalledWith(PAGE.id);
+    // A note that will not save stops the copy.
+    api.updateSite.mockRejectedValue(new Error('offline'));
+    await act(async () => type(note, 'For Sam'));
+    await act(async () => {
+      button('Duplicate').click();
+    });
+    expect(api.copySite).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain('the note isn’t saved yet');
+    resetDrafts(); // the failed note stays in the shared store otherwise
   });
 
   it('publishes a pasted page and shows its address', async () => {
@@ -473,6 +735,26 @@ describe('Sites', () => {
     });
     expect(button('Publish').matches(':disabled')).toBe(false);
     expect(host.querySelector('textarea')!.value).toBe('<p>New</p>');
+  });
+
+  it("replaces a page's content at the same address, but never a synced folder's", async () => {
+    await show({}, [PAGE, { ...PAGE, id: 4, title: 'Deck', layout: 'files', file_count: 3 }]);
+    // One Replace button: the files page has none.
+    expect([...host.querySelectorAll('button')].filter((b) => b.textContent === 'Replace content')).toHaveLength(1);
+    await act(async () => {
+      button('Replace content').click();
+    });
+    const panel = host.querySelector('li textarea') as HTMLTextAreaElement;
+    expect(panel.closest('li')!.textContent).toContain('Lunch menu');
+    expect(button('Replace').matches(':disabled')).toBe(true);
+    type(panel, '# Tuesday menu');
+    api.updateSite.mockResolvedValue({ ...PAGE });
+    await act(async () => {
+      button('Replace').click();
+    });
+    expect(api.updateSite).toHaveBeenCalledWith(3, { content: '# Tuesday menu', format: 'markdown' });
+    expect(host.querySelector('li textarea')).toBeNull();
+    expect(api.listSites).toHaveBeenCalledTimes(2);
   });
 
   it('takes a page down, and deletes only after a yes', async () => {

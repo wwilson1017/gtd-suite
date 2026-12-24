@@ -54,7 +54,7 @@ beforeEach(() => {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  updateTodoMock.mockReset().mockResolvedValue(TODO);
+  updateTodoMock.mockReset().mockImplementation(async (_id: number, fields: Partial<Todo>) => ({ ...TODO, ...fields }));
   onSaved = vi.fn();
   onClose = vi.fn();
 });
@@ -92,13 +92,14 @@ const picker = () => container.querySelector<HTMLSelectElement>('#tgtd-context')
 const newContextInput = () => container.querySelector<HTMLInputElement>('input[aria-label="New context"]');
 const labels = () => [...picker().options].map((o) => o.textContent);
 
+/** The sheet saves as you go (a pick at once, the rest on Close), so what it wrote is every
+ * write's fields taken together, the later ones winning. */
 async function save() {
-  const btn = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Save')!;
-  act(() => {
+  const btn = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Close')!;
+  await act(async () => {
     btn.click();
   });
-  await act(async () => {});
-  return updateTodoMock.mock.calls.at(-1)?.[1] as Record<string, unknown>;
+  return Object.assign({}, ...updateTodoMock.mock.calls.map((c) => c[1])) as Record<string, unknown>;
 }
 
 describe('the context field is a real picker, not a datalist', () => {
@@ -195,9 +196,11 @@ describe('creating a context from the sheet', () => {
     setValue(picker(), '__new__');
     setValue(newContextInput()!, '@half-typed');
 
-    setValue(picker(), '0'); // '@calls'
+    setValue(picker(), '0'); // '@calls', the context it already had
     expect(newContextInput()).toBeNull();
-    expect(await save()).toMatchObject({ context: '@calls' });
+    expect(picker().selectedOptions[0].textContent).toBe('@calls');
+    // Back where it started, so nothing about the context is sent: never the half-typed one.
+    expect(await save()).not.toHaveProperty('context');
   });
 
   it('is where a brand-new todo starts, with nothing preselected', () => {

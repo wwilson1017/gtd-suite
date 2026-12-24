@@ -261,7 +261,7 @@ def test_an_old_database_gains_the_columns_with_the_switch_off(L):
 
 def seen(list_id: int, name: str) -> None:
     """lists.seen_ai, waiting for the mail it may have started on its own thread."""
-    lists.seen_ai(list_id, name)
+    lists.seen_ai(list_id, name, lists.hash_token(lists.get_list(list_id)["agent_token"]))
     for thread in threading.enumerate():
         if thread.name == "new-ai-mail":
             thread.join()
@@ -290,6 +290,21 @@ def test_a_new_tool_mails_a_confirmed_email_once_a_day_without_its_name(L, mail,
     assert len(mail) == 1
     seen(L, "Gemini")
     assert len(mail) == 2 and column(L, "ai_alert_at") == "2026-01-03T00:00:00.000Z"
+
+
+def test_a_new_tool_whose_call_outlived_its_link_still_mails(L, mail, freeze):
+    """A call resolved on the agent link that finishes after a new link is made: the tool did
+    reach the account, so it is recorded (as on the old link) and the person is told."""
+    confirm_list(L)
+    lists.set_enhanced_security(L, True)
+    old = lists.hash_token(lists.get_list(L)["agent_token"])
+    lists.rotate_agent(L)
+    lists.seen_ai(L, "Claude", old)
+    for thread in threading.enumerate():
+        if thread.name == "new-ai-mail":
+            thread.join()
+    assert [to for to, _ in mail] == ["me@example.com"]
+    assert lists.ai_tools(L)[0]["old_link"] is True
 
 
 def test_no_mail_with_the_switch_off_an_unconfirmed_email_or_past_the_cap(L, mail, freeze, monkeypatch):

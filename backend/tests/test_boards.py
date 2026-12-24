@@ -5,7 +5,7 @@ import datetime
 
 import pytest
 
-from backend import boards, cleanup, common, db, lists
+from backend import boards, cleanup, common, db, lists, templates
 from backend.common import ConflictError, NotFoundError, ValidationError
 from backend.tests.test_mcp import (  # noqa: F401 (fixtures)
     anyio_backend,
@@ -199,7 +199,59 @@ def test_cleanup_keeps_a_list_that_only_has_a_board(todo_db):
     assert lists.get_list(made[0]) is not None
 
 
+def test_existing_boards_gain_an_empty_background(L, B):
+    with db.transaction() as conn:
+        conn.execute("ALTER TABLE boards DROP COLUMN background")
+    db.init_db()
+    assert boards.get_board(L, B)["background"] == ""
+    boards.update_board(L, B, {"background": "ocean"})
+    db.init_db()
+    assert boards.get_board(L, B)["background"] == "ocean"
+
+
+def test_a_board_keeps_a_background_from_the_palette(L, B):
+    """A project made from a template keeps its background."""
+    assert boards.get_board(L, B)["background"] == ""
+    for bg in (
+        "red",
+        "orange",
+        "yellow",
+        "green",
+        "blue",
+        "aqua",
+        "purple",
+        "gray",
+        "pink",
+        "brown",
+        "sunset",
+        "ocean",
+        "meadow",
+        "dusk",
+    ):
+        assert boards.update_board(L, B, {"background": bg})["background"] == bg
+    with pytest.raises(ValidationError):
+        boards.update_board(L, B, {"background": None})
+    boards.update_board(L, B, {"template": True})
+    assert templates.make_project(L, B, "From it")["background"] == "dusk"
+    assert boards.update_board(L, B, {"background": ""})["background"] == ""
+
+
 # ── The web app's API, and the Projects host ──────────────────────────────────
+
+
+def test_board_background_api(new_list):
+    made = new_list()
+    c, api = made["client"], made["api"]
+    board = c.post(f"{api}/boards", json={"name": "Kitchen"}).json()
+    url = f"{api}/boards/{board['id']}"
+    saved = c.put(url, json={"background": "ocean"})
+    assert saved.status_code == 200
+    assert saved.json()["background"] == "ocean"
+    for wrong in ("plaid", "white", "#ff0000", "url(x)", "x" * 10000, None):
+        assert c.put(url, json={"background": wrong}).status_code == 400
+    assert c.get(url).json()["background"] == "ocean"
+    assert c.put(url, json={"background": ""}).json()["background"] == ""
+    assert c.get(url).json()["background"] == ""
 
 
 def test_the_board_api_round_trip(new_list):

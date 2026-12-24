@@ -76,13 +76,14 @@ const todoGroup = (): Group => ({
           blurb={
             <>
               Adds straight to your <strong>inbox</strong>. Anyone holding it can add — but <strong>never read</strong>{' '}
-              — your todos. Safe to leave on a shared home screen.
+              — your todos. With Projects on, the same link can also add cards to your projects, so keep it for
+              yourself.
             </>
           }
           load={getCaptureLink}
           regenerate={regenerateCaptureLink}
           regenerateConfirm={
-            'Make a new capture link? The old link stops working immediately — update your phone bookmark afterward.'
+            'Make a new capture link? The old link, and every project’s capture link, stops working immediately — update your phone bookmark afterward.'
           }
           copyLabel="Copy the capture link"
           qrHint="Scan with your phone, then add the page to your home screen."

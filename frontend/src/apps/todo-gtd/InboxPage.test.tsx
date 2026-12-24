@@ -64,7 +64,14 @@ beforeEach(() => {
   document.body.appendChild(container);
   root = createRoot(container);
   listTodosMock.mockReset().mockResolvedValue([FIRST, SECOND]);
-  updateTodoMock.mockReset().mockResolvedValue(FIRST);
+  // The server's answer: the stored row with the write on top. The card keeps it as the todo's
+  // latest row (its title is the one on the card), so it has to be the written todo's.
+  const stored = new Map([FIRST, SECOND].map((t) => [t.id, t]));
+  updateTodoMock.mockReset().mockImplementation(async (id: number, fields: Partial<Todo>) => {
+    const row = { ...stored.get(id)!, ...fields };
+    stored.set(id, row);
+    return row;
+  });
   resetUndoQueue();
   resetInboxFocus();
 });
@@ -373,7 +380,9 @@ describe('InboxPage — the inline undo notice and the edit sheet', () => {
     await act(async () => {});
     expect(undoBlocks()[0].closest('.fixed')).not.toBeNull();
 
-    click(button('Cancel'));
+    await act(async () => {
+      button('Close').click();
+    });
 
     expect(undoBlocks()).toHaveLength(1);
     expect(undoBlocks()[0].closest('.fixed')).toBeNull();

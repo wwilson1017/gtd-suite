@@ -3,6 +3,7 @@
 // and list-changed answers the same way for both apps.
 import { todoFetch } from '../todo-gtd/api';
 import type {
+  TrelloImport,
   ActivityEvent,
   Board,
   BoardSummary,
@@ -47,6 +48,7 @@ export function updateBoard(
     ends_on?: string | null;
     template?: boolean;
     folder?: string;
+    background?: string;
   },
 ): Promise<Board> {
   return send('PUT', `/boards/${id}`, fields);
@@ -140,9 +142,9 @@ export function moveCard(
     ...(version !== undefined ? { version } : {}),
   });
 }
-/** To another project: to its Triage. */
-export const moveCardToProject = (id: number, projectId: number) =>
-  send<Card>('POST', `/cards/${id}/move`, { project_id: projectId });
+/** To another project: to its Triage. With `version`, refused (409) like `moveCard`. */
+export const moveCardToProject = (id: number, projectId: number, version?: number) =>
+  send<Card>('POST', `/cards/${id}/move`, { project_id: projectId, ...(version !== undefined ? { version } : {}) });
 /** Copy a card (or make one from a card template): its column by default, or a project's Triage. */
 export const copyCard = (id: number, to: { column_id?: number; project_id?: number; title?: string } = {}) =>
   send<Card>('POST', `/cards/${id}/copy`, to);
@@ -229,7 +231,7 @@ export const commentOn = (id: number, body: string) => send<Item>('POST', `/item
 export const boostItem = (id: number, content: string) => send<Boost>('POST', `/items/${id}/boosts`, { content });
 
 export const cardThread = (id: number) =>
-  todoFetch<{ comments: Item[]; subtasks: Item[]; boosts: Boost[] }>(`/cards/${id}/thread`);
+  todoFetch<{ comments: Item[]; subtasks: Item[]; checklists: Item[]; boosts: Boost[] }>(`/cards/${id}/thread`);
 export const commentOnCard = (id: number, body: string) => send<Item>('POST', `/cards/${id}/comments`, { body });
 export const boostCard = (id: number, content: string) => send<Boost>('POST', `/cards/${id}/boosts`, { content });
 export const removeBoost = (id: number) => send<{ id: number }>('POST', `/boosts/${id}/remove`, {});
@@ -535,3 +537,91 @@ export const importTodos = (projectId: number, text: string, parentId?: number) 
     `/projects/${projectId}/todos/import`,
     { text, ...(parentId ? { parent_id: parentId } : {}) },
   );
+
+/** Keep only the Trello fields we import, especially comments rather than all history. */
+export function slimTrello(value: unknown) {
+  const isRow = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
+  const obj = (v: unknown): Record<string, unknown> => (isRow(v) ? v : {});
+  const rows = (v: unknown) => (Array.isArray(v) ? v.filter(isRow) : []);
+  const pick = (r: Record<string, unknown>, keys: string[]) => Object.fromEntries(keys.map((k) => [k, r[k]]));
+  const data = obj(value);
+  if (
+    !Array.isArray(data.lists) ||
+    !Array.isArray(data.cards) ||
+    !data.lists.every(isRow) ||
+    !data.cards.every(isRow)
+  ) {
+    throw new Error("That file isn't a Trello JSON export.");
+  }
+  return {
+    name: data.name,
+    desc: data.desc,
+    lists: data.lists.map((r) => pick(r, ['id', 'name', 'closed', 'pos'])),
+    cards: data.cards.map((r) => ({
+      ...pick(r, ['id', 'idList', 'name', 'desc', 'closed', 'pos', 'due', 'start']),
+      idLabels: Array.isArray(r.idLabels) ? r.idLabels.filter((v) => typeof v === 'string') : [],
+      idMembers: Array.isArray(r.idMembers) ? r.idMembers.filter((v) => typeof v === 'string') : [],
+      cover: pick(obj(r.cover), ['color']),
+    })),
+    labels: rows(data.labels).map((r) => pick(r, ['id', 'name', 'color'])),
+    checklists: rows(data.checklists).map((r) => ({
+      ...pick(r, ['idCard', 'pos']),
+      checkItems: rows(r.checkItems).map((s) => pick(s, ['name', 'state', 'pos', 'due'])),
+    })),
+    members: rows(data.members).map((r) => pick(r, ['id', 'fullName', 'username'])),
+    actions: rows(data.actions)
+      .filter((r) => r.type === 'commentCard')
+      .map((r) => ({
+        ...pick(r, ['type', 'date']),
+        data: { text: obj(r.data).text, card: pick(obj(obj(r.data).card), ['id']) },
+        memberCreator: pick(obj(r.memberCreator), ['fullName']),
+      })),
+  };
+}
+
+export async function importTrello(file: File): Promise<TrelloImport> {
+  if (file.size > 100 * 1024 * 1024) throw new Error('Choose a Trello JSON export of 100 MB or less.');
+  let data: unknown;
+  try {
+    data = JSON.parse(await file.text());
+  } catch {
+    throw new Error("That file isn't a Trello JSON export.");
+  }
+  return send('POST', '/boards/import/trello', slimTrello(data));
+}
+
+export async function exportBoard(id: number, format: 'json' | 'csv', name: string): Promise<void> {
+  const url = URL.createObjectURL(await todoFetch<Blob>(`/boards/${id}/export?format=${format}`, {}, 'blob'));
+  const slug =
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || 'project';
+  const a = Object.assign(document.createElement('a'), { href: url, download: `${slug}.${format}` });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** "1 card", "2 cards". */
+export const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** What a Trello import left out, in words, or '' when nothing was. */
+export function leftOut({ skipped: s }: TrelloImport): string {
+  const parts: [number, string, string][] = [
+    [s.archived_lists, 'archived list', 'archived lists'],
+    [s.archived_cards, 'archived card', 'archived cards'],
+    [s.labels, 'label past 30', 'labels past 30'],
+    [
+      s.assignments,
+      'assignment (no name, an archived person, or past the people limit)',
+      'assignments (no name, an archived person, or past the people limit)',
+    ],
+    [s.authors, 'comment author (shown as you)', 'comment authors (shown as you)'],
+  ];
+  return parts
+    .filter(([n]) => n > 0)
+    .map(([n, one, many]) => count(n, one, many))
+    .join(', ');
+}

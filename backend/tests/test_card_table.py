@@ -378,3 +378,27 @@ def test_a_completed_card_goes_back_where_it_was_in_one_move(new_list):
     assert "changed since it was opened" in stale.json()["detail"]
     now = c.get(f"{api}/cards/{card['id']}").json()
     assert (now["column_kind"], now["title"], now["version"]) == ("done", "Sign, both sides", done["version"] + 1)
+
+
+@pytest.mark.anyio
+async def test_agent_named_checklists(connect, made):
+    async with connect(link(made)) as c:
+        await call(c, "board_create", name="Checklists")
+        card = (await call(c, "card_create", project="Checklists", title="Paint"))["card"]
+        group = (
+            await call(c, "item_create", project="Checklists", type="checklist", card_id=card["id"], title="Prep")
+        )["item"]
+        step = (await call(c, "item_create", project="Checklists", type="step", parent_id=group["id"], title="Sand"))[
+            "item"
+        ]
+        await call(c, "item_create", project="Checklists", type="step", card_id=card["id"], title="Flat")
+        full = (await call(c, "card_get", id=card["id"]))["card"]
+        assert full["checklists"] == [{"id": group["id"], "title": "Prep"}]
+        assert {s["title"]: s["checklist_id"] for s in full["subtasks"]} == {"Sand": group["id"], "Flat": None}
+        assert step["card_id"] == card["id"]
+        await call(c, "item_archive", id=group["id"])
+        visible = await call(c, "item_list", project="Checklists", type="step")
+        assert [s["title"] for s in visible["items"]] == ["Flat"]
+        await call(c, "item_archive", id=group["id"], restore=True)
+        restored = await call(c, "item_list", project="Checklists", type="step", parent_id=group["id"])
+        assert [s["id"] for s in restored["items"]] == [step["id"]]

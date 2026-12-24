@@ -3,9 +3,13 @@
 // watch an AI fill it in ("set up my brain"); what arrived since the last look glows.
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ApiError, apiErrorMessage } from '../../core/api/client';
+import { apiErrorMessage } from '../../core/api/client';
+import { ConflictNote } from '../../shared/autosave/ConflictNote';
+import { SaveStatus } from '../../shared/autosave/SaveStatus';
+import { useDraft } from '../../shared/autosave/useDraft';
+import { selectedBrain } from '../todo-gtd/brainSelection';
 import { CopyButton } from '../todo-gtd/components/CopyButton';
-import { addMemory, createPage, getOverview, updateMemory } from './api';
+import { addMemory, createPage, getMemory, getOverview, updateMemory } from './api';
 import { BrainShell } from './BrainShell';
 import { MoveToBrain } from './MoveToBrain';
 import { HistoryDialog } from './HistoryDialog';
@@ -174,6 +178,18 @@ function MemoryList({ data, fresh, reload }: { data: Overview; fresh: Set<string
   const [text, setText] = useState('');
   const [note, setNote] = useState('');
   const [history, setHistory] = useState<number | null>(null);
+  // Rows being edited, with their memory as last listed: one that leaves the list (archived,
+  // or moved, by an AI or here) stays on screen until it is closed.
+  const [open, setOpen] = useState<Map<number, Memory>>(new Map());
+  const listed = new Set(data.memories.map((m) => m.id));
+  const rows = [...data.memories, ...[...open.values()].filter((m) => !listed.has(m.id))];
+  const setEditing = (m: Memory, on: boolean) =>
+    setOpen((was) => {
+      const next = new Map(was);
+      if (on) next.set(m.id, m);
+      else next.delete(m.id);
+      return next;
+    });
   const add = async (e: FormEvent) => {
     e.preventDefault();
     if (!text.trim()) return;
@@ -217,17 +233,19 @@ function MemoryList({ data, fresh, reload }: { data: Overview; fresh: Set<string
           {note}
         </p>
       )}
-      {data.memories.length === 0 ? (
+      {rows.length === 0 ? (
         <p className="mt-6 text-center text-sm text-muted">
           Nothing yet. Your AIs will add what they learn about you here.
         </p>
       ) : (
         <ul className="mt-3 divide-y divide-white/10">
-          {data.memories.map((m) => (
+          {rows.map((m) => (
             <MemoryRow
               key={m.id}
               m={m}
               fresh={fresh.has(`m${m.id}:${m.version}`)}
+              editing={open.has(m.id)}
+              setEditing={(on) => setEditing(m, on)}
               reload={reload}
               onHistory={() => setHistory(m.id)}
             />
@@ -241,102 +259,113 @@ function MemoryList({ data, fresh, reload }: { data: Overview; fresh: Set<string
   );
 }
 
+const collapse = (text: string) => text.split(/\s+/).filter(Boolean).join(' ');
+
+/** One memory, its text and review date saved as you go (a field when you leave it, or Enter),
+ *  through the shared draft store: a poll never undoes an edit, and Back saves it. */
 function MemoryRow({
   m,
   fresh,
+  editing,
+  setEditing,
   reload,
   onHistory,
 }: {
   m: Memory;
   fresh: boolean;
+  editing: boolean;
+  setEditing: (on: boolean) => void;
   reload: () => Promise<void>;
   onHistory: () => void;
 }) {
-  const [editing, setEditing] = useState(false);
-  const [text, setText] = useState(m.text);
-  // The version the draft was taken from: the 4 s refresh changes `m` under this row, and a
-  // save must name the version the person saw, or the server cannot catch an AI's newer edit.
-  const [base, setBase] = useState(m.version);
-  const [error, setError] = useState('');
+  // The brain it was listed in: a save that lands after a brain switch still goes there.
+  const [brain] = useState(selectedBrain);
   const [note, setNote] = useState('');
   const navigate = useNavigate();
-  const edit = () => {
-    setText(m.text);
-    setBase(m.version);
-    setError('');
-    setNote('');
-    setEditing(true);
+  const d = useDraft(`brain-memory:${m.id}`, {
+    record: m,
+    open: (r: Memory) => ({ text: r.text, review_on: r.review_on ?? '' }),
+    // The server keeps a memory on one line, single-spaced.
+    payload: (v) => ({ text: collapse(v.text) || undefined, review_on: v.review_on }),
+    write: (fields, latest) => updateMemory(latest.id, { ...fields, version: latest.version }, brain),
+    reload: (latest) => getMemory(latest.id, brain),
+    // The server blanks secrets out: what it kept replaces what was typed.
+    settle: (next, sent) => ('text' in sent && next.text !== sent.text ? ['text'] : []),
+    onSaved: (r) => {
+      setNote(removedNote(r.removed));
+      void reload();
+    },
+  });
+  const latest = d.latest;
+  const act = async (fields: Parameters<typeof updateMemory>[1]) => {
+    if (await d.run((l) => updateMemory(l.id, { ...fields, version: l.version }, brain))) void reload();
   };
-  const save = async (fields: Parameters<typeof updateMemory>[1], version = m.version) => {
-    try {
-      setNote(removedNote((await updateMemory(m.id, { ...fields, version })).removed));
-      setEditing(false);
-      setError('');
-      await reload();
-    } catch (e) {
-      setError(
-        e instanceof ApiError && e.status === 409 && 'text' in fields
-          ? 'An AI changed this memory while you were editing. Your text is still here: copy it, then cancel and edit again.'
-          : apiErrorMessage(e, 'Could not save it.'),
-      );
-    }
+  const close = async () => {
+    if (!collapse(d.draft.text)) d.edit({ text: latest.text }); // a blank memory keeps the saved text
+    const saved = await d.close();
+    if (!saved) return;
+    // As the server keeps it (single-spaced): a later copy from the list is taken in again.
+    d.edit({ text: saved.text });
+    setEditing(false);
   };
   return (
     <li className={`group py-2.5 ${fresh ? 'cb-new rounded-lg' : ''}`}>
       {editing ? (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void save({ text }, base);
-          }}
-          className="flex gap-2"
-        >
+        <div className="flex gap-2">
           <input
-            value={text}
-            onChange={(e) => setText(e.target.value)}
+            value={d.draft.text}
+            onChange={(e) => d.edit({ text: e.target.value })}
+            onBlur={(e) => d.leave(e, 'text')}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              if (e.key === 'Enter') void d.save('text');
+              if (e.key === 'Escape') void close();
+            }}
             autoFocus
             maxLength={500}
             aria-label="The memory"
             className="min-w-0 flex-1 rounded-lg border border-line bg-sand px-2 py-1.5 text-base text-charcoal sm:text-sm"
           />
-          <button type="submit" className="cb-btn px-3 py-1.5 text-xs">
-            Save
+          <button type="button" onClick={() => void close()} className="cb-btn px-3 py-1.5 text-xs">
+            Close
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              setEditing(false);
-              setError('');
-            }}
-            className="cb-btn-ghost px-3 py-1.5 text-xs"
-          >
-            Cancel
-          </button>
-        </form>
+        </div>
       ) : (
         <div className="flex items-start gap-2">
           <button
             type="button"
-            onClick={() => void save({ locked: !m.locked })}
-            aria-label={m.locked ? 'Unlock: let AIs change it' : 'Lock: no AI can change it'}
-            title={m.locked ? 'Locked: no AI can change it. Unlock' : 'Lock it, so no AI can change it'}
-            className={`mt-0.5 shrink-0 text-sm ${m.locked ? '' : 'opacity-30 grayscale hover:opacity-80'}`}
+            onClick={() => void act({ locked: !latest.locked })}
+            aria-label={latest.locked ? 'Unlock: let AIs change it' : 'Lock: no AI can change it'}
+            title={latest.locked ? 'Locked: no AI can change it. Unlock' : 'Lock it, so no AI can change it'}
+            className={`mt-0.5 shrink-0 text-sm ${latest.locked ? '' : 'opacity-30 grayscale hover:opacity-80'}`}
           >
             🔒
           </button>
-          <button type="button" onClick={edit} className="min-w-0 flex-1 text-left text-sm text-charcoal">
-            {m.text}
+          <button
+            type="button"
+            onClick={() => setEditing(true)}
+            className="min-w-0 flex-1 text-left text-sm text-charcoal"
+          >
+            {latest.text}
           </button>
           <span className="hidden shrink-0 text-xs text-muted sm:inline">
-            {who(m.updated_by)} · {ago(m.updated_at)}
+            {who(latest.updated_by)} · {ago(latest.updated_at)}
           </span>
         </div>
       )}
       <div className="mt-1 flex flex-wrap gap-x-3 pl-6 text-xs text-muted">
         <span className="sm:hidden">
-          {who(m.updated_by)} · {ago(m.updated_at)}
+          {who(latest.updated_by)} · {ago(latest.updated_at)}
         </span>
-        <MoveToBrain kind="memory" id={m.id} version={m.version} onMoved={() => void reload()} />
+        <MoveToBrain
+          kind="memory"
+          id={m.id}
+          ready={d.close}
+          onMoved={() => {
+            setEditing(false);
+            void reload();
+          }}
+        />
         <button type="button" onClick={onHistory} className="hover:text-white">
           History
         </button>
@@ -345,25 +374,41 @@ function MemoryRow({
           <input
             type="date"
             // Saved on leaving the box, not per keystroke: a half-typed date is a date too.
-            key={m.review_on ?? ''}
-            defaultValue={m.review_on ?? ''}
-            onBlur={(e) => {
-              if (e.target.value !== (m.review_on ?? '')) void save({ review_on: e.target.value });
-            }}
+            value={d.draft.review_on}
+            onChange={(e) => d.edit({ review_on: e.target.value })}
+            onBlur={(e) => d.leave(e, 'review_on')}
             aria-label="Review by"
             className="bg-transparent text-xs text-muted"
           />
         </label>
-        <button type="button" onClick={() => void save({ status: 'archived' })} className="hover:text-white">
-          Archive
+        <button type="button" onClick={() => void act({ status: 'archived' })} className="hover:text-white">
+          {latest.status === 'archived' ? 'Archived' : 'Archive'}
         </button>
         <button type="button" onClick={() => navigate(`/forget/memory/${m.id}`)} className="hover:text-[#ff9db0]">
           Forget
         </button>
       </div>
-      {error && (
-        <p role="alert" className="mt-1 pl-6 text-xs text-[#ff9db0]">
-          {error}
+      {d.conflict && (
+        <div className="pl-6">
+          <ConflictNote
+            editedBy={d.conflict.updated_by === 'you' ? null : d.conflict.updated_by}
+            onUseTheirs={d.useTheirs}
+            onKeepMine={d.keepMine}
+          />
+        </div>
+      )}
+      {/* Editing, it says where the edit stands; otherwise only a failure is worth a line. */}
+      {!d.conflict && (editing || d.status === 'error') && (
+        <p className="mt-1 pl-6">
+          <SaveStatus
+            status={d.status}
+            errorMessage={d.error}
+            onRetry={d.retry ? () => void d.save() : undefined}
+            onDiscard={() => {
+              d.discard();
+              setEditing(false);
+            }}
+          />
         </p>
       )}
       {note && (

@@ -4,7 +4,7 @@
     GET /                         landing: create a list or sign in; a signed-in browser → /app
     GET /app[/...]                the web app (shell + manifest), for a signed-in browser; else → /
     GET /signin/{token}           the sign-in page; loading it redeems NOTHING
-    GET /c/{capture token}[/...]  the write-only capture page (shell + manifest)
+    GET /c/{capture token}[/...]  the write-only capture page (shell + manifest); ?board=<id> a project's
     GET /c                        no token at all: the invalid-link page
     GET /w[/...]                  the old web links: "this address is no longer used"
     GET /{name}                   a file from the build's root, else the landing shell
@@ -151,11 +151,11 @@ def _shell(request: Request, head_html: str = "") -> HTMLResponse:
     return HTMLResponse(html, headers=PAGE_HEADERS)
 
 
-def _pwa_head(base_path: str, title: str, app: str) -> str:
+def _pwa_head(base_path: str, title: str, app: str, query: str = "") -> str:
     # use-credentials: a manifest is fetched without cookies by default, and the
     # web app's manifest needs the session to carry the list's name.
     return (
-        f'<link rel="manifest" href="{base_path}/manifest.webmanifest" crossorigin="use-credentials">\n'
+        f'<link rel="manifest" href="{base_path}/manifest.webmanifest{query}" crossorigin="use-credentials">\n'
         '  <meta name="mobile-web-app-capable" content="yes">\n'
         '  <meta name="apple-mobile-web-app-capable" content="yes">\n'
         '  <meta name="apple-mobile-web-app-status-bar-style" content="default">\n'
@@ -178,7 +178,8 @@ def _manifest(
     the launch page itself outside its own scope). The scopes never overlap and
     each manifest has its own `id`: a page inside an installed app's scope is
     "already installed" to the browser, which is what kept Capture from
-    installing beside the app."""
+    installing beside the app. One exception: a project's capture (`?board=`)
+    shares the inbox capture's scope, since scope matching ignores the query."""
     icon = icon if icon is not None else ("" if app == apps.ANCHOR else f"-{app}")
     manifest = {
         "id": start_url,
@@ -291,6 +292,14 @@ def retired_web_link(token: str = "", rest: str = ""):
 # ── Capture page ──────────────────────────────────────────────────────────────
 
 
+def _board_query(request: Request) -> str:
+    """A project's capture link (`?board=<id>`) as a query to carry on, or "".
+    Digits only, so it is safe in the page's HTML; the page never reads the board."""
+    # The first, as the page's URLSearchParams.get reads it, so page and manifest agree.
+    board = next(iter(request.query_params.getlist("board")), "")
+    return f"?board={board}" if board.isascii() and board.isdigit() and len(board) <= 18 else ""
+
+
 @router.get("/c/{token}/manifest.webmanifest")
 def capture_manifest(token: str, request: Request):
     if _resolve(request, lists.resolve_capture, token) is None:
@@ -298,10 +307,15 @@ def capture_manifest(token: str, request: Request):
     # On the todo host its own mark, a plus in a box, so installed beside Todo GTD
     # the two differ; another app's host keeps that app's mark.
     app = settings.app_for(request)
+    base, query = f"{request.scope.get('app_prefix', '')}/c/{token}", _board_query(request)
     return _manifest(
-        f"{request.scope.get('app_prefix', '')}/c/{token}",
+        base + query,
         "Capture",
-        "Add to your Todo GTD inbox",
+        "Add a card to a project's Triage" if query else "Add to your Todo GTD inbox",
+        # simplification: a project's capture shares /c/<token> with the inbox's, so
+        # once one is installed another may not offer Add to Home Screen; a distinct
+        # path per board (outside /c/<token>) is the way up.
+        scope=base,
         app=app,
         icon="-capture" if app == apps.ANCHOR else None,
     )
@@ -314,7 +328,7 @@ def capture_page(request: Request, token: str = "", rest: str = ""):
     if not token or _resolve(request, lists.resolve_capture, token) is None:
         return HTMLResponse(_INVALID_CAPTURE_HTML, status_code=404, headers=PAGE_HEADERS)
     app = settings.app_for(request)
-    head = _pwa_head(f"{request.scope.get('app_prefix', '')}/c/{token}", "Capture", app)
+    head = _pwa_head(f"{request.scope.get('app_prefix', '')}/c/{token}", "Capture", app, _board_query(request))
     if app == apps.ANCHOR:
         # The home-screen icon iOS takes (it ignores the manifest's). Sized, so it
         # beats the shell's unsized one.
@@ -469,7 +483,7 @@ async def site_data(name: str, request: Request):
                     return _data_response({"ok": False, "error": "too large"}, 413)
             key = request.headers.get("x-owner-key")
             if finishing:
-                answer = await asyncio.to_thread(sites.finish, name, body)
+                answer = await asyncio.to_thread(sites.finish, name, body, request.query_params.get("new") == "1")
             elif key is not None:
                 answer = await asyncio.to_thread(sites.add_record_owner_keyed, name, key, body)
             else:
@@ -479,6 +493,8 @@ async def site_data(name: str, request: Request):
         return miss()
     except sites.OwnerKeyRefused as e:
         return _data_response({"ok": False, "error": str(e)}, 403)
+    except sites.FillExists as e:  # Finish with ?new=1: the Builder asks before it replaces a deck
+        return _data_response({"ok": False, "error": str(e), "exists": True}, 409)
     except (sites.DataFull, sites.FillConflict) as e:
         return _data_response({"ok": False, "error": "full" if isinstance(e, sites.DataFull) else str(e)}, 409)
     except sites.FillTooSoon as e:

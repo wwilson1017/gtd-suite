@@ -152,9 +152,10 @@ describe('Sites', () => {
     expect(still?.value).toBe('open sesame');
   });
 
-  it('shows views where the server sends them, and nothing where it does not', async () => {
+  it('shows the all-time count only where the server sends it', async () => {
     await show();
-    expect(host.textContent).not.toMatch(/\bviews?\b/);
+    expect(host.textContent).toContain('Views by day');
+    expect(host.textContent?.replace('Views by day', '')).not.toMatch(/\bviews?\b/i);
     await act(async () => {
       root.unmount();
     });

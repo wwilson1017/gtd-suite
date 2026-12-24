@@ -6,9 +6,9 @@
 // already on the todo is not offered twice), that typing narrows the offer and a click
 // replaces the half-typed fragment rather than appending after it, that a name nobody
 // has used yet is simply accepted, and that what reaches the server is the list of
-// names — once, as `people`, never folded into `tags`. On the triage card the field
-// has no Save button, so the write itself is the behaviour: at once on a pick, on blur
-// for typed text, and not at all when nothing changed.
+// names — once, as `people`, never folded into `tags`. Neither surface has a Save button
+// (the sheet saves as you go and on Close), so the write itself is the behaviour: at once
+// on a pick, on blur for typed text, and not at all when nothing changed.
 //
 // createRoot + React 19 act, following TodoEditSheet.context.test.tsx — no RTL.
 import { act } from 'react';
@@ -36,6 +36,7 @@ vi.mock('../useTodoMeta', () => ({
   }),
 }));
 
+import { ApiError } from '../../../core/api/client';
 import { TodoEditSheet } from './TodoEditSheet';
 import { TriageCard } from './TriageCard';
 import { saveTriageLayout } from '../triageLayout';
@@ -121,12 +122,11 @@ describe('the people field in the edit sheet', () => {
     });
   }
   const input = () => container.querySelector<HTMLInputElement>('#tgtd-people')!;
-  async function save(label = 'Save') {
+  async function save(label = 'Close') {
     const btn = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)!;
-    act(() => {
+    await act(async () => {
       btn.click();
     });
-    await settle();
   }
 
   it('shows who is on the todo and offers only the people who are not', () => {
@@ -156,7 +156,8 @@ describe('the people field in the edit sheet', () => {
     const fields = updateTodoMock.mock.calls.at(-1)?.[1] as Record<string, unknown>;
     expect(updateTodoMock.mock.calls.at(-1)?.[0]).toBe(7);
     expect(fields.people).toEqual(['Bo', 'Zed']);
-    expect(fields.tags).toEqual(['home']);
+    // Only what changed is sent, so the untouched tags are not: the names never went into them.
+    expect(fields).not.toHaveProperty('tags');
   });
 
   it('emptying the field clears the people', async () => {
@@ -191,13 +192,13 @@ describe('the bring-back date and the area picker in the edit sheet', () => {
   }
   const revisit = () => container.querySelector<HTMLInputElement>('#tgtd-revisit');
   const area = () => container.querySelector<HTMLSelectElement>('#tgtd-area')!;
+  /** Every write's fields taken together: a pick saves at once, the rest on Close. */
   async function saved() {
-    const btn = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Save')!;
-    act(() => {
+    const btn = [...container.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Close')!;
+    await act(async () => {
       btn.click();
     });
-    await settle();
-    return updateTodoMock.mock.calls.at(-1)?.[1] as Record<string, unknown>;
+    return Object.assign({}, ...updateTodoMock.mock.calls.map((c) => c[1])) as Record<string, unknown>;
   }
 
   it('offers "Bring back on…" once the item is someday, as a native date input', async () => {
@@ -212,7 +213,8 @@ describe('the bring-back date and the area picker in the edit sheet', () => {
   it('keeps a date that is already set visible on any status, and a save does not drop it', async () => {
     renderSheet({ revisit_on: '2026-10-04' });
     expect(revisit()!.value).toBe('2026-10-04');
-    expect((await saved()).revisit_on).toBe('2026-10-04');
+    // Only what changed is sent, so the date is never sent back as empty.
+    expect(await saved()).not.toHaveProperty('revisit_on');
   });
 
   it('clears the date when the field is emptied', async () => {
@@ -227,7 +229,7 @@ describe('the bring-back date and the area picker in the edit sheet', () => {
     renderSheet(inProject);
     expect(area().value).toBe('');
     expect(area().options[0].textContent).toBe('Same as project (Work)');
-    expect((await saved()).area_id).toBeNull();
+    expect(await saved()).not.toHaveProperty('area_id');
   });
 
   it("writes the todo's OWN area when one is picked", async () => {
@@ -303,11 +305,28 @@ describe('the people field on the triage card', () => {
       edit.click();
     });
     await settle();
-    expect(onEdit.mock.calls.at(-1)?.[0].people).toEqual(['Bo', 'Zed']);
+    // The sheet opens on the same draft as the card, so the typed names come with it.
+    const opened = onEdit.mock.calls.at(-1)![0];
+    act(() => {
+      root.render(
+        <>
+          <TriageCard
+            todo={{ ...TODO, status: 'inbox', context: '', people: ['Bo'] }}
+            projects={[]}
+            contexts={[]}
+            onProcessed={() => {}}
+            onChanged={onChanged}
+            onEdit={onEdit}
+          />
+          <TodoEditSheet todo={opened} projects={[]} contexts={[]} onClose={() => {}} onSaved={() => {}} />
+        </>,
+      );
+    });
+    expect(container.querySelector<HTMLInputElement>('#tgtd-people')!.value).toBe('Bo, Zed');
   });
 
   it('says so when the write is refused', async () => {
-    updateTodoMock.mockRejectedValue(new Error('too many people (max 50)'));
+    updateTodoMock.mockRejectedValue(new ApiError(400, null, 'too many people (max 50)'));
     renderCard();
     act(() => offer('Bo').click());
     await settle();

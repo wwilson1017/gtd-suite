@@ -44,16 +44,84 @@ def link(made: dict) -> str:
 # ── lists.seen_ai ─────────────────────────────────────────────────────────────
 
 
+def record_link_call(list_id: int, name: str | None) -> None:
+    lists.seen_ai(list_id, name, lists.hash_token(lists.get_list(list_id)["agent_token"]))
+
+
+def via(list_id: int) -> dict[str, str]:
+    return dict(db.get_db().execute("SELECT name, via FROM ai_tools WHERE list_id = ?", (list_id,)))
+
+
+def test_rotation_marks_only_main_link_calls_and_a_new_call_recovers_at_once(L, freeze):
+    freeze("2026-11-02T10:00:00")
+    other = lists.create_list("UTC")["list_id"]
+    record_link_call(other, "Claude")
+    old = lists.hash_token(lists.get_list(L)["agent_token"])
+    lists.seen_ai(L, "Claude", old)
+    lists.seen_ai(L, "Jobs", old)
+    lists.seen_ai(L, "Jobs", None)  # a key under the same name within the hour: no write
+    assert via(L)["Jobs"] == "link"
+    freeze("2026-11-02T11:00:01")
+    lists.seen_ai(L, "Jobs", None)  # past the hour the key's call is recorded
+    lists.seen_ai(L, "Claude", old)
+    assert all(t["old_link"] is False for t in lists.ai_tools(L))
+
+    lists.rotate_agent(L)
+    assert via(other) == {"Claude": "link"}
+    assert {t["name"]: t["old_link"] for t in lists.ai_tools(L)} == {"Claude": True, "Jobs": False}
+    freeze("2026-11-02T11:05:00")
+    # Calls resolved on the old link that finish after the rotation: a known tool stays as it
+    # was, and a new one is still recorded (Enhanced security's first-sighting mail), as old.
+    lists.seen_ai(L, "Claude", old)
+    lists.seen_ai(L, "Late", old)
+    assert via(L) == {"Claude": "old", "Jobs": "key", "Late": "old"}
+    assert dict(seen(L))["Claude"] == "2026-11-02T11:00:01.000Z"
+    record_link_call(L, "Claude")  # the new link, within the hour of the last stamp
+    assert dict(seen(L))["Claude"] == "2026-11-02T11:05:00.000Z"
+    assert lists.ai_tools(L)[0] == {"name": "Claude", "old_link": False, "last_used": "2026-11-02", "days_ago": 0}
+    assert via(L) == {"Claude": "link", "Jobs": "key", "Late": "old"}
+
+
+def test_self_host_reset_marks_main_link_calls(L):
+    record_link_call(L, "Claude")
+    lists.seen_ai(L, "Jobs", None)
+    assert lists.reset_single() is not None
+    assert via(L) == {"Claude": "old", "Jobs": "key"}
+
+
+def test_migration_matches_key_and_staff_names_once_within_the_account(L, freeze):
+    freeze("2026-11-02T10:00:00")
+    other = lists.create_list("UTC")["list_id"]
+    key = keys.create(L, "Jobs", "all", "write")
+    keys.revoke(L, key["id"])
+    keys.create(L, "Staff", kind="link")
+    keys.create(L, "Claude", "all", "write")  # never used: not proof the tool called with it
+    with db.transaction() as conn:
+        conn.execute("UPDATE api_keys SET last_used_at = '2026-11-01' WHERE list_id = ? AND name != 'Claude'", (L,))
+    record_link_call(other, "Jobs")
+    for name in ("Jobs", "Staff", "Claude"):
+        record_link_call(L, name)
+    with db.transaction() as conn:
+        conn.execute("ALTER TABLE ai_tools DROP COLUMN via")
+    db.init_db()
+    assert via(L) == {"Jobs": "key", "Staff": "key", "Claude": "link"}
+    assert via(other) == {"Jobs": "link"}
+    freeze("2026-11-02T11:00:01")
+    record_link_call(L, "Jobs")
+    db.init_db()
+    assert via(L)["Jobs"] == "link"
+
+
 def test_a_new_tool_is_written_at_once_and_then_stamped_at_most_hourly(L, freeze):
     freeze("2026-11-02T10:00:00")
-    lists.seen_ai(L, "Claude")
+    record_link_call(L, "Claude")
     assert seen(L) == [("Claude", "2026-11-02T10:00:00.000Z")]
     freeze("2026-11-02T10:59:59")
-    lists.seen_ai(L, "Claude")  # within the hour: no write
-    lists.seen_ai(L, "Codex")  # a new name does not wait
+    record_link_call(L, "Claude")  # within the hour: no write
+    record_link_call(L, "Codex")  # a new name does not wait
     assert seen(L) == [("Claude", "2026-11-02T10:00:00.000Z"), ("Codex", "2026-11-02T10:59:59.000Z")]
     freeze("2026-11-02T11:00:01")
-    lists.seen_ai(L, "Claude")
+    record_link_call(L, "Claude")
     assert seen(L) == [("Claude", "2026-11-02T11:00:01.000Z"), ("Codex", "2026-11-02T10:59:59.000Z")]
     # One account's tools are its own.
     assert seen(lists.create_list("UTC")["list_id"]) == []
@@ -61,7 +129,7 @@ def test_a_new_tool_is_written_at_once_and_then_stamped_at_most_hourly(L, freeze
 
 def test_a_name_is_cleaned_and_a_tool_that_gives_none_is_stored_empty(L):
     for name in ("  Claude  ", "x" * 300, None, "", "   "):
-        lists.seen_ai(L, name)
+        record_link_call(L, name)
     assert sorted(names(L)) == ["", "Claude", "x" * 100]
 
 
@@ -69,11 +137,11 @@ def test_at_the_cap_only_the_tools_already_known_are_stamped(L, freeze, monkeypa
     monkeypatch.setattr(lists, "MAX_AI_TOOLS", 2)
     freeze("2026-11-02T10:00:00")
     for name in ("Claude", "Codex", "Grok"):
-        lists.seen_ai(L, name)
+        record_link_call(L, name)
     assert names(L) == ["Claude", "Codex"]
     freeze("2026-11-02T12:00:00")
-    lists.seen_ai(L, "Grok")
-    lists.seen_ai(L, "Codex")
+    record_link_call(L, "Grok")
+    record_link_call(L, "Codex")
     assert seen(L) == [("Claude", "2026-11-02T10:00:00.000Z"), ("Codex", "2026-11-02T12:00:00.000Z")]
 
 
@@ -82,7 +150,7 @@ def test_a_stamp_that_fails_does_not_fail_the_call_it_records(L, monkeypatch):
         raise sqlite3.OperationalError("database is locked")
 
     monkeypatch.setattr(db, "transaction", busy)
-    lists.seen_ai(L, "Claude")  # the tool's call was already answered: nothing is raised
+    record_link_call(L, "Claude")  # the tool's call was already answered: nothing is raised
     assert seen(L) == []
 
 
@@ -91,23 +159,23 @@ def test_the_page_gets_each_tools_last_day_in_the_lists_own_zone_newest_first(L,
     with db.transaction() as conn:
         conn.execute("INSERT INTO ai_tools (list_id, name, first_seen_at) VALUES (?, 'Grok', '2026-01-01')", (L,))
     freeze("2026-10-20T15:00:00")
-    lists.seen_ai(L, "Codex")
+    record_link_call(L, "Codex")
     freeze("2026-11-03T03:00:00")
-    lists.seen_ai(L, "Claude")
+    record_link_call(L, "Claude")
     assert lists.ai_tools(L) == [
-        {"name": "Claude", "last_used": "2026-11-02", "days_ago": 0},
-        {"name": "Codex", "last_used": "2026-10-20", "days_ago": 13},
+        {"name": "Claude", "old_link": False, "last_used": "2026-11-02", "days_ago": 0},
+        {"name": "Codex", "old_link": False, "last_used": "2026-10-20", "days_ago": 13},
         # Known only from what it wrote before the record began: no day.
-        {"name": "Grok", "last_used": None, "days_ago": None},
+        {"name": "Grok", "old_link": False, "last_used": None, "days_ago": None},
     ]
     freeze("2026-11-03T07:00:00")  # past midnight in Chicago
-    assert lists.ai_tools(L)[0] == {"name": "Claude", "last_used": "2026-11-02", "days_ago": 1}
+    assert lists.ai_tools(L)[0] == {"name": "Claude", "old_link": False, "last_used": "2026-11-02", "days_ago": 1}
 
 
 def test_the_browser_reads_the_tools_with_its_session_and_again_on_request(client, new_list):
     mine, theirs = new_list(), new_list()
     assert mine["client"].get("/api/app/session").json()["ai_tools"] == []
-    lists.seen_ai(mine["list_id"], "Claude")
+    record_link_call(mine["list_id"], "Claude")
     tools = mine["client"].get("/api/app/session").json()["ai_tools"]
     assert [t["name"] for t in tools] == ["Claude"] and tools[0]["days_ago"] == 0
     again = mine["client"].get("/api/app/ai-tools")
@@ -155,6 +223,16 @@ async def test_a_program_keys_name_comes_before_the_handshakes(http, made):
     assert res.status_code == 200 and names(made["list_id"]) == ["vm-jobs"]
 
 
+async def test_a_staff_link_is_unaffected_by_rotation(http, made):
+    list_id = made["list_id"]
+    turn_on(list_id, "brain")
+    staff = keys.create(list_id, "Staff", kind="link")
+    res = await http.post(f"/link/{staff['key']}", json=INIT, headers=MCP_HEADERS)
+    assert res.status_code == 200
+    lists.rotate_agent(list_id)
+    assert via(list_id) == {"Staff": "key"}
+
+
 async def test_a_tool_call_records_once_and_listing_the_tools_does_not(connect, http, made):
     list_id = made["list_id"]
     # "auto" asks server/discover and then names the client on every request: no handshake.
@@ -164,6 +242,7 @@ async def test_a_tool_call_records_once_and_listing_the_tools_does_not(connect, 
         await c.call_tool("todo_list", {})
         await c.call_tool("todo_create", {"title": "x"})
     assert names(list_id) == ["Codex"]
+    assert via(list_id) == {"Codex": "link"}
     discover = {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
     assert (await http.post(link(made), json=discover, headers=MCP_HEADERS)).status_code == 200
     assert names(list_id) == ["Codex"]
@@ -190,6 +269,7 @@ async def test_a_rest_tool_call_records_under_its_keys_name(http, made):
     assert seen(made["list_id"]) == []
     assert (await http.post("/api/v1/tools/todo_list", json={}, headers=auth)).status_code == 200
     assert names(made["list_id"]) == ["vm-jobs"]
+    assert via(made["list_id"]) == {"vm-jobs": "key"}
 
 
 async def test_a_named_command_records_and_the_bare_guide_does_not(http, made):
@@ -204,6 +284,7 @@ async def test_a_named_command_records_and_the_bare_guide_does_not(http, made):
     assert (await http.get(f"{link(made)}?cmd=LIST", headers=claude)).status_code == 200
     assert (await http.post(f"{link(made)}?cmd=ADD", json={"title": "x"}, headers=claude)).status_code == 200
     assert names(list_id) == ["", "Claude"]
+    assert via(list_id) == {"": "link", "Claude": "link"}
 
 
 async def test_a_call_that_is_refused_or_fails_is_not_recorded(connect, http, made):
@@ -295,9 +376,9 @@ def test_the_step_that_makes_the_table_fills_it_from_what_tools_already_left(tod
     }
     assert names(many) == ["First", "Second", "Third"]
     assert {last for a in (wrote, edited) for _, last in seen(a)} == {None}
-    assert lists.ai_tools(edited) == [{"name": "Grok", "last_used": None, "days_ago": None}]
+    assert lists.ai_tools(edited) == [{"name": "Grok", "old_link": False, "last_used": None, "days_ago": None}]
     # A filled tool's next call gives it a day.
-    lists.seen_ai(edited, "Grok")
+    record_link_call(edited, "Grok")
     assert lists.ai_tools(edited)[0]["days_ago"] == 0
 
     # Only that step fills: a later start leaves the table as it is.
@@ -314,7 +395,7 @@ def test_the_record_is_not_content_and_goes_with_its_list(todo_db, capsys):
     assert "ai_tools" not in apps.content_tables() and "ai_tools" in admin._LIST_TABLES
     unused, deleted, kept = (lists.create_list("UTC")["list_id"] for _ in range(3))
     for list_id in (unused, deleted, kept):
-        lists.seen_ai(list_id, "Claude")
+        record_link_call(list_id, "Claude")
     with db.transaction() as conn:
         conn.execute("UPDATE lists SET created_at = '2020-01-01T00:00:00.000Z' WHERE id IN (?, ?)", (unused, kept))
     service.create_todo(kept, "x")
@@ -329,7 +410,7 @@ def test_a_version_that_does_not_know_the_table_can_still_delete_a_list(todo_db,
     # After a rollback the older code deletes a list without this table in its own list of them.
     monkeypatch.setattr(admin, "_LIST_TABLES", tuple(t for t in admin._LIST_TABLES if t != "ai_tools"))
     gone = lists.create_list("UTC")["list_id"]
-    lists.seen_ai(gone, "Claude")
+    record_link_call(gone, "Claude")
     assert admin.main(["delete", str(gone), f"--yes-delete-list-{gone}", "--no-snapshot"]) == 0
     assert lists.get_list(gone) is None and seen(gone) == []
 

@@ -1,10 +1,38 @@
 // Projects GTD — a project's labels (Trello's): name and colour each, add one,
 // archive one (nothing is deleted; an archived label leaves every card it was on).
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { apiErrorMessage } from '../../core/api/client';
+import { SaveStatus } from '../../shared/autosave/SaveStatus';
+import { useDraft } from '../../shared/autosave/useDraft';
 import { createLabel, listLabels, updateLabel } from './api';
 import type { Label } from './types';
 import { ColorPicker } from './ui';
+
+/** A label's name, saved on leaving it (and when the editor closes); a refused name stays to fix. */
+function LabelName({ label }: { label: Label }) {
+  const d = useDraft<Label, { name: string }>(`label:${label.id}`, {
+    record: label,
+    open: (r) => ({ name: r.name }),
+    payload: (f) => ({ name: f.name.trim() }),
+    write: (fields, latest) => updateLabel(latest.id, fields),
+  });
+  return (
+    <>
+      <input
+        value={d.draft.name}
+        onChange={(e) => d.edit({ name: e.target.value })}
+        onBlur={(e) => d.leave(e, 'name')}
+        aria-label="Label name"
+        maxLength={100}
+        placeholder="(no name)"
+        className="bc-input py-1 text-[15px]"
+      />
+      {d.error && (
+        <SaveStatus status={d.status} errorMessage={d.error} onRetry={d.retry ? () => void d.save() : undefined} />
+      )}
+    </>
+  );
+}
 
 export function LabelsEditor({ boardId, onClose }: { boardId: number; onClose: () => void }) {
   const [labels, setLabels] = useState<Label[] | null>(null);
@@ -12,6 +40,7 @@ export function LabelsEditor({ boardId, onClose }: { boardId: number; onClose: (
   const [color, setColor] = useState('green');
   const [picking, setPicking] = useState<number | null>(null);
   const [error, setError] = useState('');
+  const adding = useRef(false); // one new label out at a time
   const load = useCallback(() => {
     listLabels(boardId).then(setLabels, (e) => setError(apiErrorMessage(e, 'Could not load labels.')));
   }, [boardId]);
@@ -49,16 +78,7 @@ export function LabelsEditor({ boardId, onClose }: { boardId: number; onClose: (
                   className={`bc-c-${l.color} h-8 w-12 shrink-0 rounded`}
                   style={{ background: 'var(--c)' }}
                 />
-                <input
-                  defaultValue={l.name}
-                  aria-label="Label name"
-                  maxLength={100}
-                  placeholder="(no name)"
-                  onBlur={(e) => {
-                    if (e.target.value.trim() !== l.name) run(() => updateLabel(l.id, { name: e.target.value.trim() }));
-                  }}
-                  className="bc-input py-1 text-[15px]"
-                />
+                <LabelName label={l} />
                 <button
                   type="button"
                   className="text-[13px] text-bc-subtle underline"
@@ -90,10 +110,22 @@ export function LabelsEditor({ boardId, onClose }: { boardId: number; onClose: (
           className="mt-4 border-t border-bc-line pt-4"
           onSubmit={(e) => {
             e.preventDefault();
-            if (name.trim()) {
-              run(() => createLabel(boardId, name.trim(), color));
-              setName('');
-            }
+            const sent = name;
+            if (!sent.trim() || adding.current) return;
+            adding.current = true;
+            setError('');
+            // The box clears once the label is made, and only if it still holds what was sent.
+            void createLabel(boardId, sent.trim(), color)
+              .then(
+                () => {
+                  setName((now) => (now === sent ? '' : now));
+                  load();
+                },
+                (e) => setError(apiErrorMessage(e, 'That did not save.')),
+              )
+              .finally(() => {
+                adding.current = false;
+              });
           }}
         >
           <p className="text-sm font-semibold">New label</p>

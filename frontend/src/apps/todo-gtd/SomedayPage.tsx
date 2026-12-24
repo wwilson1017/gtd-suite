@@ -6,6 +6,7 @@ import { TodoRow } from './components/TodoRow';
 import { contextGroup, matchesContexts } from './contextFacet';
 import { useRowActions, useTodos } from './hooks';
 import { EmptyState, FilterEmptyState, LoadFailed, LoadingRows, TodoShell } from './TodoShell';
+import { useTodoSort } from './TodoSort';
 import type { Todo } from './types';
 import { useTodoMeta } from './useTodoMeta';
 import { matchesFilter, todayStr } from './util';
@@ -17,6 +18,7 @@ export function SomedayPage() {
   const { todos, failed, reload } = useTodos(() => listTodos({ status: 'someday_maybe', limit: 500 }));
   const { toggleDone, toggleStar, setStatus, after } = useRowActions(reload);
   const { projects, filters } = useTodoMeta();
+  const { sorted, sortControl } = useTodoSort('someday');
   const [search, setSearch] = useState('');
   const [contexts, setContexts] = useState<(string | number)[]>([]);
   const [editTodo, setEditTodo] = useState<Todo | null>(null);
@@ -31,7 +33,7 @@ export function SomedayPage() {
 
   const rows = (items: Todo[]) => (
     <div className="space-y-2">
-      {items.map((t) => (
+      {sorted(items).map((t) => (
         <div key={t.id} className="flex items-start gap-2">
           <div className="min-w-0 flex-1">
             <TodoRow todo={t} onToggleDone={toggleDone} onToggleStar={toggleStar} onEdit={setEditTodo} />
@@ -54,7 +56,8 @@ export function SomedayPage() {
       <SearchFilterBar
         query={search}
         onQueryChange={setSearch}
-        placeholder="Filter…"
+        placeholder="Search list…"
+        trailing={sortControl}
         groups={[contextGroup(filters?.contexts ?? [], contexts, (v) => setContexts((prev) => toggleValue(prev, v)))]}
         visibleCount={visible.length}
         totalCount={todos?.length ?? 0}

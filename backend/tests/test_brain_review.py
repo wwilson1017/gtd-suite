@@ -73,8 +73,13 @@ def test_entries_past_their_review_date_lead_the_queue_most_overdue_first(B, fre
     queue = brain.curate(B)["queue"]
     assert next(iter(queue)) == "review_due"
     assert queue["review_due"] == [
-        {"path": "people/soon", "review_by": "2026-02-01"},
-        {"memory": dated["id"], "text": "The lease ends in March", "review_by": "2026-03-01"},
+        {"path": "people/soon", "review_by": "2026-02-01", "backing": "no source named"},
+        {
+            "memory": dated["id"],
+            "text": "The lease ends in March",
+            "review_by": "2026-03-01",
+            "backing": "no source named",
+        },
     ]
 
     freeze("2026-04-15T12:00:00")  # 90 days after the writes: the default date has passed
@@ -91,11 +96,34 @@ def test_entries_past_their_review_date_lead_the_queue_most_overdue_first(B, fre
     assert [e["path"] for e in brain.curate(B)["queue"]["review_due"]] == ["people/maya", "people/odd"]
 
 
+def test_review_due_puts_thin_entries_first_then_orders_each_group_by_date(B, freeze):
+    freeze("2026-06-01T12:00:00")
+    thin, backed = brain.remember(B, ["X (Maya)", "Y (Maya; payroll)"], AI, review_on="2026-06-01")["added"]
+    brain.write_page(B, "checked", "---\nreview_on: 2026-06-01\nsource: Maya\nlast_checked: 2026-05-01\n---\nChecked")
+    brain.write_page(B, "thin", "---\nreview_on: 2026-06-01\n---\nThin")
+    brain.write_page(B, "older", "---\nreview_on: 2026-04-01\nsources: [Maya, payroll]\n---\nOlder")
+    brain.write_page(B, "odd", "---\nreview_on: 2026-05-01\nlast_checked: someday\n---\nOdd")
+    brain.write_page(B, "later", "---\nreview_on: 2026-06-02\n---\nLater")
+
+    due = brain.curate(B)["queue"]["review_due"]
+    assert [(e.get("path") or e["memory"], e["backing"]) for e in due] == [
+        ("odd", "no source named"),
+        (thin["id"], "one source"),
+        ("thin", "no source named"),
+        ("older", "2 sources"),
+        (backed["id"], "2 sources"),
+        ("checked", "one source, last checked 2026-05-01"),
+    ]
+
+
 def test_review_due_is_cut_to_twenty(B, freeze):
     freeze("2026-01-01T12:00:00")
-    brain.remember(B, [f"Fact number {i}" for i in range(25)], AI)
+    brain.remember(B, [f"Fact number {i} (Maya; payroll)" for i in range(20)], AI)
+    thin = brain.remember(B, ["Newer fact (Maya)"], AI, review_on="2026-06-01")["added"][0]
     freeze("2026-06-01T12:00:00")
-    assert len(brain.curate(B)["queue"]["review_due"]) == 20
+    due = brain.curate(B)["queue"]["review_due"]
+    assert len(due) == 20
+    assert due[0]["memory"] == thin["id"]
 
 
 def test_a_memory_review_date_is_a_checked_versioned_write(B, L):

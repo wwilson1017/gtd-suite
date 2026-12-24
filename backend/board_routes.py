@@ -3,6 +3,8 @@
 Same rules as router.build_router: a signed-in browser on the list it names in
 X-List (router.active_owner), same-origin non-GETs, no-store, no DELETE routes.
 
+    GET  /boards/{id}/export?format= the card table as a JSON or CSV download
+    POST /boards/import/trello       a new project from a Trello board's JSON export
     GET  /boards[?status=archived]   the projects, with column card counts
     POST /boards                     a new project (To do / Doing / Done)
     GET  /boards/{id}                one board: columns with their cards
@@ -27,9 +29,12 @@ X-List (router.active_owner), same-origin non-GETs, no-store, no DELETE routes.
     POST /boards/{id}/link           {action: rotate | off}
 """
 
-from fastapi import APIRouter, Body, Depends, Query, Request
+import asyncio
+import json
 
-from backend import automation, board_links, boards
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
+
+from backend import automation, board_io, board_links, boards
 from backend.models import (
     BoardCreate,
     BoardUpdate,
@@ -47,7 +52,7 @@ from backend.models import (
     RulePress,
     RuleUpdate,
 )
-from backend.router import _call, active_owner
+from backend.router import _NO_STORE, _call, active_owner
 
 router = APIRouter(prefix="/api/app", dependencies=[Depends(active_owner)])
 
@@ -209,3 +214,44 @@ def update_rule(rule_id: int, body: RuleUpdate, owner: int = Depends(active_owne
 @router.post("/rules/{rule_id}/press")
 def press_rule(rule_id: int, body: RulePress, owner: int = Depends(active_owner)):
     return _call(automation.press, owner, rule_id, body.card_id)
+
+
+# ── Export and Trello import (board_io.py) ───────────────────────────────────
+
+_IMPORT_LIMIT = 5 * 1024 * 1024  # the browser trims a Trello export to what the import reads first
+
+
+@router.get("/boards/{board_id}/export")
+def export_board(board_id: int, format: str = "json", owner: int = Depends(active_owner)):
+    """The card table as a JSON or CSV download (attachment, no-store)."""
+    if format == "json":
+        content, media = json.dumps(_call(board_io.export_board, owner, board_id)), "application/json"
+    elif format == "csv":
+        content, media = _call(board_io.export_csv, owner, board_id), "text/csv; charset=utf-8"
+    else:
+        raise HTTPException(status_code=400, detail="format must be json or csv", headers=_NO_STORE)
+    return Response(
+        content,
+        media_type=media,
+        headers={**_NO_STORE, "Content-Disposition": f'attachment; filename="project-{board_id}.{format}"'},
+    )
+
+
+@router.post("/boards/import/trello")
+async def import_trello(request: Request, owner: int = Depends(active_owner)):
+    """A new project from a Trello board's JSON export. The raw body, so its size is
+    checked (declared and as it streams) before anything parses it."""
+    too_big = HTTPException(status_code=413, detail="A Trello export can be at most 5 MB here.", headers=_NO_STORE)
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > _IMPORT_LIMIT:
+        raise too_big
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > _IMPORT_LIMIT:
+            raise too_big
+        body.extend(chunk)
+    try:
+        payload = await asyncio.to_thread(json.loads, body or b"null")
+    except (ValueError, RecursionError):
+        raise HTTPException(status_code=400, detail=board_io.BAD_EXPORT, headers=_NO_STORE) from None
+    return await asyncio.to_thread(_call, board_io.import_trello, owner, payload)

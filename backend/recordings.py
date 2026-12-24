@@ -58,8 +58,12 @@ TYPES: dict[str, Type] = {
         frozenset(_COMMON | {"due_on", "starts_on", "assignee_ids", "repeat"}),
         True,
     ),
-    # A subtask (Basecamp's "step") of a to-do or, by card_id, of a card.
-    "step": Type("Subtask", None, ("todo",), frozenset({"title", "status", "due_on", "assignee_ids"}), True),
+    # A named checklist on a card, by card_id; its subtasks are steps under it.
+    "checklist": Type("Checklist", None, (), frozenset({"title", "status"}), True),
+    # A subtask (Basecamp's "step") of a to-do, checklist or, by card_id, a card.
+    "step": Type(
+        "Subtask", None, ("todo", "checklist"), frozenset({"title", "status", "due_on", "assignee_ids"}), True
+    ),
     "comment": Type("Comment", None, ("*",), frozenset({"body", "status"}), False),
     # Docs & Files: folders that nest, Markdown documents, and links to files elsewhere.
     "vault": Type("Folder", "vault", (None, "vault"), frozenset({"title", "status", "color", "spotlight"}), True),
@@ -109,7 +113,18 @@ TYPES: dict[str, Type] = {
     "hill_update": Type("Hill Chart update", "todoset", (None,), frozenset({"body", "status"}), False),
 }
 # Types that cannot be commented on or boosted.
-_QUIET = {"todolist_group", "comment", "step", "vault", "needle", "hill_update", "chat_line", "door", "wormhole"}
+_QUIET = {
+    "checklist",
+    "todolist_group",
+    "comment",
+    "step",
+    "vault",
+    "needle",
+    "hill_update",
+    "chat_line",
+    "door",
+    "wormhole",
+}
 # The person's judgment of their own project: AI tools read these, never set them.
 PERSON_ONLY = {"needle", "hill_update"}
 NEEDLES = ("on_track", "some_risk", "concerned")
@@ -119,7 +134,10 @@ MAX_IMPORT = 500  # lines in one Markdown import, as Basecamp's
 # Types that can be checked off.
 _COMPLETABLE = {"todo", "step"}
 # Types a card can hold (by card_id).
-_ON_CARDS = {"comment", "step"}
+_ON_CARDS = {"comment", "step", "checklist"}
+LIVE_PARENT = (
+    "(r.parent_id IS NULL OR EXISTS (SELECT 1 FROM recordings p WHERE p.id = r.parent_id AND p.status = 'active'))"
+)
 
 # The tools a project can have, in order: key, then the name a project shows
 # until it renames one.
@@ -410,14 +428,14 @@ def _defaults(conn, list_id: int, kind: str, cols: dict) -> None:
 
 def _people(list_id: int) -> dict[int, dict]:
     return {
-        r["id"]: {"id": r["id"], "name": r["name"], "kind": r["kind"], "color": r["color"]}
-        for r in db.get_db().execute("SELECT id, name, kind, color FROM people WHERE list_id = ?", (list_id,))
+        r["id"]: {"id": r["id"], "name": r["name"], "kind": r["kind"], "color": r["color"], "status": r["status"]}
+        for r in db.get_db().execute("SELECT id, name, kind, color, status FROM people WHERE list_id = ?", (list_id,))
     }
 
 
 def _shape(row, who: dict[int, dict]) -> dict:
     """A recording as the app and the agent see it: people as {id, name, kind,
-    color}, `data` unpacked onto it."""
+    color, status}, `data` unpacked onto it."""
     rec = dict(row)
     data = json.loads(rec.pop("data") or "{}")
     ids = json.loads(rec.pop("assignee_ids") or "[]")
@@ -493,7 +511,20 @@ def card_steps(list_id: int, card_id: int) -> list[dict]:
     return [
         _shape(r, who)
         for r in db.get_db().execute(
-            f"{_SELECT} WHERE r.list_id = ? AND r.card_id = ? AND r.type = 'step' AND r.status = 'active' "
+            f"{_SELECT} WHERE r.list_id = ? AND r.card_id = ? AND r.type = 'step' AND r.status = 'active' AND {LIVE_PARENT} "
+            "ORDER BY r.position, r.id",
+            (list_id, card_id),
+        )
+    ]
+
+
+def card_checklists(list_id: int, card_id: int) -> list[dict]:
+    """A card's active named checklists, in order."""
+    who = _people(list_id)
+    return [
+        _shape(r, who)
+        for r in db.get_db().execute(
+            f"{_SELECT} WHERE r.list_id = ? AND r.card_id = ? AND r.type = 'checklist' AND r.status = 'active' "
             "ORDER BY r.position, r.id",
             (list_id, card_id),
         )
@@ -565,7 +596,7 @@ def thread(list_id: int, rec_id: int, *, source: str = "ui", client: str | None 
         out["completed"] = [r for r in children(list_id, rec_id) if r["type"] == "todo" and r["completed"]]
         progress = _progress(conn, list_id, [rec_id])
         rec["completed_count"], rec["todos_count"] = progress.get(rec_id, (0, 0))
-    elif rec["type"] == "todo":
+    elif rec["type"] in ("todo", "checklist"):
         out["children"] = children(list_id, rec_id)  # its subtasks
     return out
 
@@ -636,6 +667,8 @@ def list_items(
         "r.list_id = ? AND r.board_id = ? AND r.type = ? AND r.status = ?",
         [list_id, board["id"], kind, status],
     )
+    if kind == "step":
+        where += f" AND (r.card_id IS NULL OR {LIVE_PARENT})"
     if status == "drafted":  # the reader's own drafts, and the person sees the AI tools' too
         where += (
             " AND (r.creator_id IS ? OR (? AND r.creator_id IN "
@@ -795,14 +828,35 @@ def activity(
         .fetchall()
     )
     events = []
-    for row in rows[:limit]:
+    page = rows[:limit]
+    for i, row in enumerate(page):
+        if i and _folds(row, page[i - 1]):
+            continue
         e = dict(row)
         e["creator"] = who.get(e.pop("creator_id"))
         e["verb"] = verb(e["action"], e["recording_type"])
         e.pop("list_id")
         events.append(e)
     latest = db.get_db().execute("SELECT MAX(id) FROM events WHERE list_id = ?", (list_id,)).fetchone()[0]
-    return {"events": events, "next_before": events[-1]["id"] if len(rows) > limit else None, "latest": latest or 0}
+    # From the raw rows: a folded last row is still where the next page starts.
+    return {"events": events, "next_before": page[-1]["id"] if len(rows) > limit else None, "latest": latest or 0}
+
+
+FOLD_WINDOW = datetime.timedelta(minutes=30)
+
+
+def _folds(row, newer) -> bool:
+    """A plain edit that the same person's next plain edit of the same item, under 30 minutes
+    later, makes redundant: a sitting of saves reads as one line, the newest. Rows with a detail
+    (moved dates, a comment's words) always stay. Storage keeps every row; `next_before` and
+    `latest` come from the raw rows, so paging and an agent's cursor are unaffected."""
+    # simplification: folds within one page; a sitting split by a page boundary shows twice.
+    same = all(row[k] == newer[k] for k in ("creator_id", "recording_id", "card_id"))
+    plain = all(r["action"] == "edited" and not r["detail"] for r in (row, newer))
+    if not (same and plain):
+        return False
+    gap = datetime.datetime.fromisoformat(newer["created_at"]) - datetime.datetime.fromisoformat(row["created_at"])
+    return gap < FOLD_WINDOW
 
 
 # An answer has no title of its own: the activity names the question it answers
@@ -833,7 +887,7 @@ def _sibling_ids(conn, list_id: int, board_id: int, kind: str, parent_id, card_i
     if parent_id is not None:
         where, args = "parent_id = ?", [parent_id]
     elif card_id is not None:
-        where, args = "card_id = ?", [card_id]
+        where, args = "card_id = ? AND parent_id IS NULL AND type = ?", [card_id, kind]
     else:
         where, args = "board_id = ? AND parent_id IS NULL AND card_id IS NULL AND type = ?", [board_id, kind]
     return [
@@ -864,6 +918,8 @@ def _parent(conn, list_id: int, kind: str, parent_id, card_id) -> tuple[int | No
             raise ValidationError("That card is archived. Restore it first.")
         return card["board_id"], None
     if parent_id is None:
+        if kind == "checklist":
+            raise ValidationError("A checklist goes on a card")
         if kind == "step":
             raise ValidationError("A subtask goes on a to-do or a card")
         if None not in spec.parents:
@@ -882,6 +938,12 @@ def _parent(conn, list_id: int, kind: str, parent_id, card_id) -> tuple[int | No
         raise ValidationError(f"A {spec.label.lower()} can't go inside a {TYPES[parent['type']].label.lower()}")
     if parent["status"] != "active":
         raise ValidationError("That item is archived or in the trash. Restore it first.")
+    if parent["type"] == "checklist":
+        card = conn.execute(
+            "SELECT status FROM cards WHERE id = ? AND list_id = ?", (parent["card_id"], list_id)
+        ).fetchone()
+        if card["status"] != "active":
+            raise ValidationError("That card is archived. Restore it first.")
     return parent["board_id"], dict(parent)
 
 
@@ -913,6 +975,8 @@ def create(
         raise ValidationError(f"The {TYPES[kind].label} is the person's to set. You can read it.")
     with db.transaction() as conn:
         board_from_parent, parent = _parent(conn, list_id, kind, parent_id, card_id)
+        if parent and parent["type"] == "checklist":
+            card_id = parent["card_id"]
         board = _board(conn, list_id, board_from_parent if board_from_parent is not None else board_ref)
         if board["status"] != "active":
             raise ValidationError("This project is archived. Restore it first.")
@@ -1209,7 +1273,8 @@ def complete(list_id: int, rec_id: int, done: bool = True, *, source: str = "ui"
             done
             and row["card_id"]
             and not conn.execute(
-                "SELECT 1 FROM recordings WHERE card_id = ? AND list_id = ? AND type = 'step' AND status = 'active' "
+                "SELECT 1 FROM recordings r WHERE card_id = ? AND list_id = ? AND type = 'step' AND status = 'active' "
+                f"AND {LIVE_PARENT} "
                 "AND completed_at IS NULL",
                 (row["card_id"], list_id),
             ).fetchone()
@@ -1257,7 +1322,9 @@ def move(
                     "SELECT parent_id FROM recordings WHERE id = ? AND list_id = ?", (up, list_id)
                 ).fetchone()
                 up = above["parent_id"] if above else None
-            board_id, _ = _parent(conn, list_id, row["type"], new_parent, None)
+            board_id, target_parent = _parent(conn, list_id, row["type"], new_parent, None)
+            if target_parent and target_parent["type"] == "checklist":
+                raise ValidationError("Add it to the checklist on its card instead")
             if board_id is None:
                 raise ValidationError("Pick where to move it")
         else:
@@ -1359,6 +1426,8 @@ def boost(
     with db.transaction() as conn:
         if rec_id is not None:
             target = dict(_get_row(conn, list_id, rec_id))
+            if target["type"] == "checklist":
+                raise ValidationError("A checklist can't be boosted")
             if target["type"] == "todolist_group":
                 raise ValidationError("A group can't be boosted")
             _check_live(conn, list_id, target)
@@ -1400,6 +1469,7 @@ def card_thread(list_id: int, card_id: int) -> dict:
     return {
         "comments": comments(list_id, card_id=card_id),
         "subtasks": card_steps(list_id, card_id),
+        "checklists": card_checklists(list_id, card_id),
         "boosts": _boosts(list_id, card_ids=[card_id]).get(("c", card_id), []),
     }
 

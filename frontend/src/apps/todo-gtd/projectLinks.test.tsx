@@ -25,6 +25,7 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock('./api', () => api);
 
+import { Keyed } from '../../shared/Keyed';
 import { ProjectDetailPage } from './ProjectDetailPage';
 import { ProjectsPage } from './ProjectsPage';
 import { bootstrap, resetSession } from './session';
@@ -84,7 +85,14 @@ async function show(path: string) {
       <MemoryRouter key={path} initialEntries={[path]}>
         <Routes>
           <Route path="/projects" element={<ProjectsPage />} />
-          <Route path="/projects/:id" element={<ProjectDetailPage />} />
+          <Route
+            path="/projects/:id"
+            element={
+              <Keyed>
+                <ProjectDetailPage />
+              </Keyed>
+            }
+          />
         </Routes>
       </MemoryRouter>,
     );
@@ -187,13 +195,29 @@ describe("a Todo project's page", () => {
       button()!.click();
     });
     expect(card()!.querySelector('[role="alert"]')).not.toBeNull();
-    // The arrows keep the page mounted and change only the project it shows.
     await act(async () => {
       container.querySelector<HTMLAnchorElement>('a[aria-label="Next project"]')!.click();
     });
     expect(container.textContent).toContain('Renew the certificate');
     expect(card()).not.toBeNull();
     expect(card()!.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it('starts the next project afresh, with the focus back on the arrow', async () => {
+    await signIn();
+    api.listProjects.mockResolvedValue([project(), project({ id: 6, name: 'Renew the certificate' })]);
+    await show('/projects/5');
+    const box = () => container.querySelector<HTMLInputElement>('input[placeholder^="Add a next action"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(box(), 'Call the vendor');
+      box().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      container.querySelector<HTMLAnchorElement>('a[aria-label="Next project"]')!.click();
+    });
+    expect(container.textContent).toContain('Renew the certificate');
+    expect(box().value).toBe('');
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Next project');
   });
 
   it('shows the bar, and no card, on a project that already has a home', async () => {

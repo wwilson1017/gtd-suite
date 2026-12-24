@@ -100,6 +100,7 @@ def _maintain_sites() -> None:
     try:
         sites.expire_sites()
         sites.short_name_grace()
+        sites.prune_view_days()
     except Exception:
         logger.exception("Sites expiry and short-name maintenance failed; the next daily run tries again")
 
@@ -135,7 +136,8 @@ async def _maintain() -> None:
 async def _tick() -> None:
     """Every minute: post the drafts scheduled for now (recordings.publish_scheduled),
     run the due-date and scheduled automation rules (automation.due_tick,
-    automation.scheduled_tick), and write the Sites views counted (sites.flush_views).
+    automation.scheduled_tick), unpublish the sites whose owner expiry has passed
+    (sites.expire_due), and write the Sites views counted (sites.flush_views).
     A failure is logged and the next minute tries again."""
     while True:
         await asyncio.sleep(60)
@@ -143,6 +145,7 @@ async def _tick() -> None:
             (recordings.publish_scheduled, "Posted %d scheduled message(s)"),
             (automation.due_tick, "Due-date rules acted on %d card(s)"),
             (automation.scheduled_tick, "Scheduled rules acted on %d card(s)"),
+            (sites.expire_due, "Took down %d expired page(s) and link(s)"),
             (sites.flush_views, ""),
         ):  # every minute that has views: not logged
             try:

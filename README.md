@@ -11,7 +11,10 @@ can read and write your todos, notes, projects, pages and memory.
 - **Todo GTD**: inbox, next actions, projects and the weekly review.
 - **Notes GTD**: Markdown notes with tags, colours and pins.
 - **Projects GTD**: boards, to-dos, messages, docs and a calendar.
-- **Simple Sites**: publish a page or a short link in one step.
+- **Simple Sites**: publish a page or a short link in one step. Set `expires` to a duration
+  such as `7d` or an ISO date or date-time to take it down automatically. You can put it
+  back up at the same address. A signed media URL shared before expiry can keep working
+  for up to 12 hours.
 - **Common Brain**: one memory that every AI you use reads and writes.
 
 ## Connect your AI

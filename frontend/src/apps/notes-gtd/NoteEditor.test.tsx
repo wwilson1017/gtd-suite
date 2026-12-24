@@ -118,11 +118,94 @@ describe('NoteEditor conflicts', () => {
       expect(api.updateNote).toHaveBeenCalledWith(3, { body: 'Pack light', version: 1 });
     });
 
+    it('a save that lands after Back still reaches the grid', async () => {
+      const changed = vi.fn<(note: Note) => void>();
+      await act(async () => {
+        root.render(<NoteEditor note={NOTE} onClose={onClose} onChanged={changed} />);
+      });
+      let answer!: (n: Note) => void;
+      api.updateNote.mockReturnValueOnce(
+        new Promise<Note>((r) => {
+          answer = r;
+        }),
+      );
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(body(), 'Pack light');
+        body().dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => root.unmount());
+      const saved = { ...NOTE, body: 'Pack light', version: 2 };
+      await act(async () => answer(saved));
+      expect(changed).toHaveBeenCalledWith(saved);
+    });
+
+    it('their copy read back after a 409 reaches the grid too (Use theirs, then Back)', async () => {
+      const changed = vi.fn<(note: Note) => void>();
+      await act(async () => {
+        root.render(<NoteEditor note={NOTE} onClose={onClose} onChanged={changed} />);
+      });
+      api.updateNote.mockRejectedValueOnce(new ApiError(409, 'changed', 'API error 409: changed'));
+      api.getNote.mockResolvedValueOnce(THEIRS);
+      await editBody('Pack light');
+      await act(async () => {
+        button('Use theirs')!.click();
+      });
+      expect(changed).toHaveBeenCalledWith(THEIRS);
+    });
+
     it('sends nothing when an unchanged editor unmounts', async () => {
       await act(async () => {
         root.unmount();
       });
       expect(api.updateNote).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('NoteEditor status line', () => {
+  it('a conflict is announced once, by the conflict note', async () => {
+    api.updateNote.mockRejectedValueOnce(new ApiError(409, 'changed', 'API error 409: changed'));
+    api.getNote.mockResolvedValueOnce(THEIRS);
+    await editBody('Pack light');
+    expect(host.querySelector('[role=alert]')).not.toBeNull();
+    expect(host.querySelector('[aria-live]')).toBeNull();
+  });
+
+  it('offers no Try again after a failed Pin, and Try again re-sends failed text', async () => {
+    api.updateNote.mockRejectedValueOnce(new TypeError('offline'));
+    await act(async () => {
+      button('Pin')!.click();
+    });
+    expect(host.querySelector('[aria-live]')?.textContent).toBe('Not saved — Could not reach the server.');
+    expect(button('Try again')).toBeUndefined();
+
+    api.updateNote.mockRejectedValueOnce(new TypeError('offline'));
+    await editBody('Pack light');
+    // Try again reads the note back first: the failed save may have landed.
+    api.getNote.mockResolvedValueOnce(NOTE);
+    api.updateNote.mockResolvedValueOnce({ ...NOTE, body: 'Pack light', version: 2 });
+    await act(async () => {
+      button('Try again')!.click();
+    });
+    expect(api.updateNote).toHaveBeenLastCalledWith(3, { body: 'Pack light', version: 1 });
+    expect(host.querySelector('[aria-live]')?.textContent).toBe('All changes saved');
+  });
+
+  it('Close without saving does not save the text on its way out of the field', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    api.updateNote.mockRejectedValueOnce(new TypeError('offline'));
+    // The pause save fails while the field still has the focus.
+    await act(async () => body().focus());
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(body(), 'Pack light');
+      body().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(() => vi.advanceTimersByTimeAsync(1500));
+    vi.useRealTimers();
+    const discard = button('Close without saving')!;
+    await act(async () => discard.focus());
+    await act(async () => discard.click());
+    expect(api.updateNote).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalled();
   });
 });

@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { apiErrorMessage } from '../../core/api/client';
+import { toast } from '../../shared/toast/toast';
 import { todayStr } from '../todo-gtd/util';
 import {
   completeItem,
@@ -20,7 +21,7 @@ import { HillPanel } from './HillChart';
 import { TodoSelectCtx, TodoSelectionBar, useTodoSelect } from './TodoSelection';
 import { ProjectsShell, usePeople } from './ProjectsShell';
 import type { Item, Project } from './types';
-import { Avatar, Chip, Crumbs, day, EmptyState, Menu, Perma, ProgressPie } from './ui';
+import { Avatar, Chip, Crumbs, day, EmptyState, Menu, Perma, ProgressPie, savedFirst } from './ui';
 
 /** The id of the to-do being dragged, shared by every list on the page. */
 let dragging: number | null = null;
@@ -70,7 +71,11 @@ export function TodoRow({
         className="bc-checkbox"
         checked={todo.completed}
         aria-label={todo.completed ? `Re-open ${todo.title}` : `Complete ${todo.title}`}
-        onChange={() => void completeItem(todo.id, !todo.completed).then(onChange)}
+        onChange={() =>
+          void savedFirst(`item:${todo.id}`)
+            .then(() => completeItem(todo.id, !todo.completed))
+            .then(onChange, (e) => toast.error(apiErrorMessage(e, 'Could not save that.')))
+        }
       />
       <div className="min-w-0 flex-1 leading-snug">
         <Link

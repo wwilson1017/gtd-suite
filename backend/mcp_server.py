@@ -79,6 +79,8 @@ _apps_on: contextvars.ContextVar[list[str]] = contextvars.ContextVar("todo_gtd_a
 _brains: contextvars.ContextVar[list[dict]] = contextvars.ContextVar("common_brain_grant", default=[])
 # A program key or staff link (keys.py), or None for the main agent link.
 _key: contextvars.ContextVar[dict | None] = contextvars.ContextVar("todo_gtd_key", default=None)
+# Only main-link requests set a hash. REST always uses a key and keeps the default.
+_link_hash: contextvars.ContextVar[str | None] = contextvars.ContextVar("todo_gtd_link_hash", default=None)
 # Whether the REST call in hand carried an Origin header (api_v1._as): its tool calls reach
 # the middleware without FastMCP's HTTP request, so _seen cannot read the header itself.
 _from_page: contextvars.ContextVar[bool] = contextvars.ContextVar("todo_gtd_from_page", default=False)
@@ -281,7 +283,7 @@ async def _seen(name: str | None) -> None:
     """Record a call that succeeded (lists.seen_ai) for the person's Connect your AI page, off the
     event loop. Never a request with an Origin header: that is a web page, not an AI tool."""
     if not _from_page.get() and "origin" not in get_http_headers():
-        await asyncio.to_thread(lists.seen_ai, _list_id.get(), name)
+        await asyncio.to_thread(lists.seen_ai, _list_id.get(), name, _link_hash.get())
 
 
 # ── Tools ─────────────────────────────────────────────────────────────────────
@@ -325,6 +327,7 @@ MAIN_LINK_ONLY = {
     "site_template": "Only the main agent link can link a page to a template.",
     "site_owner_key": "Only the main agent link can see or change a page's owner key.",
     "board_link": "Only the main agent link can see or change a project's board link.",
+    "meeting_setup": "Only the main agent link can set up or change a morning meeting.",
     "meeting_enable_own_address": "Only the main agent link can turn on own page addresses.",
 }
 
@@ -1184,14 +1187,16 @@ async def _serve(scope, receive, send, token: str, *, bearer: bool = False) -> N
             "transport": "streamable-http",
             "tools": [f"{name}: {title}" for name, title in _TOOL_TITLES.items() if _TOOL_APPS[name] in on],
         }
-        response = await agent_cmd.dispatch(list_id, on, Request(scope, receive), mcp_side)
+        response = await agent_cmd.dispatch(list_id, on, Request(scope, receive), mcp_side, lists.hash_token(token))
         return await response(scope, receive, send)
 
     resets = _list_id.set(list_id), _apps_on.set(on), _key.set(key), _brains.set(brains)
+    link_reset = _link_hash.set(lists.hash_token(token) if key is None else None)
     try:
         # The MCP app has one route, /mcp; every address shape arrives as that path.
         await mcp_app({**scope, "path": "/mcp", "raw_path": b"/mcp", "root_path": ""}, receive, send)
     finally:
+        _link_hash.reset(link_reset)
         _brains.reset(resets[3])
         _key.reset(resets[2])
         _apps_on.reset(resets[1])

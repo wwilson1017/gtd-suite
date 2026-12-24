@@ -13,6 +13,7 @@ export function BrainSwitcher() {
     if (!open) return;
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.preventDefault(); // taken: the editor under it stays open
         setOpen(false);
         button.current?.focus();
       }

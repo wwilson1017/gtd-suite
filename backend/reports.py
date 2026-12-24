@@ -96,6 +96,7 @@ def everything(list_id: int, kind: str, *, before: str | None = None, subtasks: 
     cursor = " AND r.created_at < ?" if before else ""
     rows = conn.execute(
         f"{recordings._SELECT} WHERE r.list_id = ? AND r.type IN ({marks}) AND r.status = 'active' "
+        f"AND (r.type != 'step' OR r.card_id IS NULL OR {recordings.LIVE_PARENT}) "
         f"AND b.status = 'active' AND b.template = 0{cursor} ORDER BY r.created_at DESC, r.id DESC LIMIT ?",
         (list_id, *types, *([before] if before else []), PAGE + 1),
     ).fetchall()
@@ -375,10 +376,11 @@ def search(
             if value is not None:
                 where.append(cond)
                 args.append(value)
-        # Best match ranks title matches first before the cap, so none is cut for newer text matches.
+        # Best match ranks title matches first before the cap, so none is cut for newer text matches;
+        # id breaks a tie within a millisecond, so which rows the cap keeps never depends on the scan.
         rank, rank_args = _title_rank("r.title", terms, sort)
         for row in conn.execute(
-            f"{recordings._SELECT} WHERE {' AND '.join(where)} ORDER BY {rank}r.created_at DESC LIMIT ?",
+            f"{recordings._SELECT} WHERE {' AND '.join(where)} ORDER BY {rank}r.created_at DESC, r.id DESC LIMIT ?",
             [*args, *rank_args, CANDIDATES],
         ):
             results.append(_brief(row, who))
@@ -397,7 +399,7 @@ def search(
             conn,
             list_id,
             conn.execute(
-                f"{boards._CARD} WHERE {' AND '.join(where)} ORDER BY {rank}c.created_at DESC LIMIT ?",
+                f"{boards._CARD} WHERE {' AND '.join(where)} ORDER BY {rank}c.created_at DESC, c.id DESC LIMIT ?",
                 [*args, *rank_args, CANDIDATES],
             ),
         ):

@@ -75,6 +75,8 @@ export interface Board {
   sample?: boolean;
   /** Basecamp 5's wormholes: columns of other projects a card dropped here goes to. */
   wormholes?: Wormhole[];
+  /** A palette colour or gradient behind the columns, or '' (Background.tsx). */
+  background?: string;
 }
 
 export interface Wormhole {
@@ -126,6 +128,7 @@ export type ItemType =
   | 'todolist'
   | 'todolist_group'
   | 'todo'
+  | 'checklist'
   | 'step'
   | 'comment'
   | 'vault'
@@ -326,4 +329,10 @@ export interface Bookmark {
   board_name: string;
   project_id: number;
   created_at: string;
+}
+
+export interface TrelloImport {
+  project: { id: number; name: string };
+  imported: { columns: number; cards: number; labels: number; subtasks: number; comments: number; people: number };
+  skipped: { archived_lists: number; archived_cards: number; labels: number; assignments: number; authors: number };
 }

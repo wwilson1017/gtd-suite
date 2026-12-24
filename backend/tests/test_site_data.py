@@ -500,6 +500,7 @@ def test_migration_is_idempotent_and_old_snapshot_restores(acct, data_page):
                 "host",
                 "suspended_at",
                 "expires_at",
+                "owner_expires_at",
                 "legacy_path",
                 "layout",
                 "size",
@@ -527,6 +528,8 @@ def test_migration_is_idempotent_and_old_snapshot_restores(acct, data_page):
             "SELECT data, data_read_at, data_bytes, data_records, fills, owner_key FROM sites"
         ).fetchone()
         assert tuple(row) == ("", None, 0, 0, None, None)
+        assert conn.execute("SELECT owner_expires_at FROM sites").fetchone()[0] is None
+        assert conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'idx_sites_owner_expires'").fetchone()
 
 
 @pytest.mark.parametrize("prefix", ["", "https://simplesites.app", "https://ss.page"])

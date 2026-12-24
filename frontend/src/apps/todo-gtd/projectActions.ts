@@ -2,7 +2,7 @@
 // used by the Projects card grid and the project detail header, so the
 // Complete/Reactivate flow can't drift between the two).
 import { updateProject } from './api';
-import { toast } from './toast';
+import { toast } from '../../shared/toast/toast';
 import type { TodoProjectStatus } from './types';
 
 /** PUT a project status change; toasts on failure. Returns success. */

@@ -33,7 +33,7 @@ from collections.abc import Callable
 from backend.plans import caps as plan_caps
 from backend.plans import plans
 from backend.plans import extension
-from backend import apps, common, db, people, recordings, settings
+from backend import apps, common, db, lists, people, recordings, settings
 from backend.common import ConflictError, NotFoundError, ValidationError
 
 # A new card table's work columns, then its Done column's name (Basecamp's defaults).
@@ -43,7 +43,12 @@ KIND_ORDER = "CASE kind WHEN 'triage' THEN 0 WHEN 'not_now' THEN 1 WHEN 'column'
 # Words that name a fixed column whatever it has been renamed to.
 KIND_WORDS = {"triage": "triage", "not now": "not_now", "not_now": "not_now", "done": "done"}
 STATUSES = ("active", "archived")
-BOARD_FIELDS = frozenset({"name", "notes", "status", "pinned", "starts_on", "ends_on", "template", "folder"})
+BOARD_FIELDS = frozenset(
+    {"name", "notes", "status", "pinned", "starts_on", "ends_on", "template", "folder", "background"}
+)
+# A palette colour or a gradient of two (frontend index.css .bc-bg-*).
+GRADIENTS = ("sunset", "ocean", "meadow", "dusk")
+BACKGROUNDS = (*recordings.COLORS[1:], *GRADIENTS)
 COLUMN_FIELDS = frozenset({"name", "status", "position", "color", "has_on_hold", "card_limit", "description"})
 CARD_FIELDS = frozenset(
     {
@@ -387,8 +392,8 @@ def _shape_cards(conn, list_id: int, rows) -> list[dict]:
     }
     counts: dict[int, dict] = {i: {"steps_count": 0, "steps_done": 0, "comments_count": 0} for i in ids}
     for r in conn.execute(
-        f"SELECT card_id, type, completed_at IS NOT NULL AS done, COUNT(*) AS n FROM recordings "
-        f"WHERE list_id = ? AND card_id IN ({marks}) AND status = 'active' "
+        f"SELECT card_id, type, completed_at IS NOT NULL AS done, COUNT(*) AS n FROM recordings r "
+        f"WHERE list_id = ? AND card_id IN ({marks}) AND status = 'active' AND {recordings.LIVE_PARENT} "
         "GROUP BY card_id, type, done",
         (list_id, *ids),
     ):
@@ -567,7 +572,7 @@ def create_board(
 
 def update_board(list_id: int, ref, fields: dict) -> dict:
     """Rename, re-note, archive or restore a board; pin it to the top of Home,
-    or give it dates (the Lineup)."""
+    give it dates (the Lineup) or a background."""
     _check_fields(fields, BOARD_FIELDS)
     with db.transaction() as conn:
         board = _board(conn, list_id, ref)
@@ -589,6 +594,10 @@ def update_board(list_id: int, ref, fields: dict) -> dict:
             sets["template"] = 1 if fields["template"] else 0
         if "folder" in fields:  # Basecamp 5's Home folders: a name, or "" for none
             sets["folder"] = common.validate_short(fields["folder"], "folder")
+        if "background" in fields:
+            if fields["background"] not in ("", *BACKGROUNDS):
+                raise ValidationError(f"background must be one of {', '.join(BACKGROUNDS)}, or empty")
+            sets["background"] = fields["background"]
         for date in ("starts_on", "ends_on"):
             if date in fields:
                 sets[date] = common.validate_due(fields[date], date)
@@ -800,9 +809,10 @@ def get_card(list_id: int, card_id: int, *, thread: bool = False) -> dict:
     card = _shape_cards(conn, list_id, [row])[0]
     if thread:
         card["subtasks"] = [
-            {k: s[k] for k in ("id", "title", "completed", "due_on", "assignees")}
+            {**{k: s[k] for k in ("id", "title", "completed", "due_on", "assignees")}, "checklist_id": s["parent_id"]}
             for s in recordings.card_steps(list_id, card_id)
         ]
+        card["checklists"] = [{k: c[k] for k in ("id", "title")} for c in recordings.card_checklists(list_id, card_id)]
         card["comments"] = [
             {k: c[k] for k in ("id", "body", "creator", "created_at")}
             for c in recordings.comments(list_id, card_id=card_id)
@@ -915,6 +925,41 @@ def create_card(
         _trail(conn, list_id, board["id"], "created", source, source_client, card_id=card_id, detail=col["name"])
     _fire(list_id, board["id"], "card_added", card_id, col["id"])
     return get_card(list_id, card_id)
+
+
+CAPTURE_CLIENT = "Capture link"
+
+
+class CaptureGone(NotFoundError):
+    """The capture link stopped resolving to this list before the write: a wrong link."""
+
+
+def capture_card(list_id: int, board_id: int, text: str, token: str) -> dict:
+    """A card in the project's Triage from the write-only capture link, the way Trello's
+    email-to-board makes one: the first line is the title, the rest the notes (all of it
+    when the first line is clipped). By id only: a name would let a link holder probe
+    project names. Captured text is untrusted data, never instructions.
+    # simplification: cards.source allows only 'ui' and 'agent', so a capture writes as
+    # the AI tool "Capture link" (never as the owner); a 'capture' source needs a table rebuild."""
+    text = (text or "").strip()
+    if not text:
+        raise ValidationError("Nothing to capture")
+    first, _, rest = text.partition("\n")
+    title, notes = first.strip(), rest.strip()
+    if len(title) > common.MAX_SHORT_CHARS:
+        title, notes = title[: common.MAX_SHORT_CHARS - 1].rstrip() + "…", text
+
+    def guard(conn) -> None:
+        # Inside the write: an archived project, or any while Projects is off, answers as
+        # a missing one, so the link never learns that it exists and nothing is written.
+        # The link itself is checked again too: one rotated since its lookup writes nothing.
+        if lists.resolve_capture(token) != list_id:
+            raise CaptureGone("Unknown capture token")
+        row = conn.execute("SELECT status FROM boards WHERE id = ? AND list_id = ?", (board_id, list_id)).fetchone()
+        if row is None or row["status"] != "active" or "projects" not in lists.apps_on(list_id):
+            raise NotFoundError(f"Project not found: {board_id}")
+
+    return create_card(list_id, board_id, title, notes=notes, source="agent", source_client=CAPTURE_CLIENT, guard=guard)
 
 
 def _fire(list_id: int, board_id: int, event: str, card_id: int, column_id: int | None = None) -> None:
@@ -1174,6 +1219,12 @@ def assigned_cards(list_id: int, person_id: int | None = None) -> list[dict]:
 # ── Copies, templates and repeats ─────────────────────────────────────────────
 
 
+_COPY_RECORDINGS = (
+    "r.card_id = ? AND r.list_id = ? AND r.type IN ('step', 'checklist') "
+    f"AND r.status = 'active' AND {recordings.LIVE_PARENT}"
+)
+
+
 def _copy_card_in(
     conn,
     list_id: int,
@@ -1234,19 +1285,22 @@ def _copy_card_in(
         f"INSERT INTO cards ({', '.join(row)}) VALUES ({', '.join('?' * len(row))})", tuple(row.values())
     ).lastrowid
     _renumber(conn, "cards", ids + [new_id])
+    # Checklists sort before steps, so each parent is mapped before its children.
+    checklist_ids = {}
     for step in conn.execute(
-        "SELECT * FROM recordings WHERE card_id = ? AND list_id = ? AND type = 'step' "
-        "AND status = 'active' ORDER BY position, id",
+        f"SELECT * FROM recordings r WHERE {_COPY_RECORDINGS} ORDER BY type, position, id",
         (card["id"], list_id),
     ).fetchall():
-        conn.execute(
-            "INSERT INTO recordings (list_id, board_id, card_id, type, title, status, position, due_on, "
+        copied_id = conn.execute(
+            "INSERT INTO recordings (list_id, board_id, card_id, parent_id, type, title, status, position, due_on, "
             "assignee_ids, data, creator_id, source, source_client, created_at, updated_at) "
-            "VALUES (?, ?, ?, 'step', ?, 'active', ?, ?, ?, '{}', ?, ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, '{}', ?, ?, ?, ?, ?)",
             (
                 list_id,
                 board_id,
                 new_id,
+                checklist_ids.get(step["parent_id"]),
+                step["type"],
                 step["title"],
                 step["position"],
                 moved(step["due_on"]),
@@ -1257,7 +1311,9 @@ def _copy_card_in(
                 now,
                 now,
             ),
-        )
+        ).lastrowid
+        if step["type"] == "checklist":
+            checklist_ids[step["id"]] = copied_id
     return new_id
 
 
@@ -1275,7 +1331,7 @@ def _repeat_in(conn, list_id: int, card: dict, was: dict | None, source: str, cl
         conn,
         list_id,
         adding=conn.execute(
-            "SELECT COUNT(*) FROM recordings WHERE card_id = ? AND list_id = ? AND type = 'step' AND status = 'active'",
+            f"SELECT COUNT(*) FROM recordings r WHERE {_COPY_RECORDINGS}",
             (card["id"], list_id),
         ).fetchone()[0],
     )
@@ -1343,7 +1399,7 @@ def copy_card(
             conn,
             list_id,
             adding=conn.execute(
-                "SELECT COUNT(*) FROM recordings WHERE card_id = ? AND list_id = ? AND type = 'step' AND status = 'active'",
+                f"SELECT COUNT(*) FROM recordings r WHERE {_COPY_RECORDINGS}",
                 (card_id, list_id),
             ).fetchone()[0],
         )
