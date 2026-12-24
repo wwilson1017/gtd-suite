@@ -735,6 +735,9 @@ function ColumnView(p: ColumnProps) {
 
 // ── The page ──────────────────────────────────────────────────────────────────
 
+// Counts saved-filter writes, so a board load that began before one can tell its filters are old.
+let filterSaves = 0;
+
 export function BoardPage() {
   const boardId = Number(useParams().id);
   // Keep pending saves and their responses scoped to the board that started them.
@@ -783,12 +786,18 @@ function BoardContent({ boardId }: { boardId: number }) {
   const today = todayStr();
 
   const reload = useCallback((): Promise<Board | null> => {
+    let savesBefore = 0;
     // After this board's pending background saves, so coming back mid-save loads the newest pick.
     return saved(boardId)
-      .then(() => getBoard(boardId))
+      .then(() => {
+        savesBefore = filterSaves;
+        return getBoard(boardId);
+      })
       .then(
         (next) => {
-          setBoard(next);
+          // Filters saved since this load began are newer than its answer.
+          const stale = savesBefore !== filterSaves;
+          setBoard((b) => (stale && b?.id === next.id ? { ...next, filters: b.filters } : next));
           return next;
         },
         (e) => {
@@ -1132,9 +1141,13 @@ function BoardContent({ boardId }: { boardId: number }) {
             boardId={board.id}
             saved={board.filters ?? []}
             filter={filter}
+            canEdit={board.status === 'active'}
             onApply={setFilter}
             onError={setError}
-            onSaved={(filters) => setBoard((b) => (b && b.id === board.id ? { ...b, filters } : b))}
+            onSaved={(filters) => {
+              filterSaves += 1;
+              setBoard((b) => (b && b.id === board.id ? { ...b, filters } : b));
+            }}
           />
           <span className="ml-auto">
             <Menu

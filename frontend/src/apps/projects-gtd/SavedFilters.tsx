@@ -17,6 +17,7 @@ export function SavedFilters({
   boardId,
   saved,
   filter,
+  canEdit,
   onApply,
   onSaved,
   onError,
@@ -24,6 +25,7 @@ export function SavedFilters({
   boardId: number;
   saved: SavedFilter[];
   filter: Filter;
+  canEdit: boolean;
   onApply: (filter: Filter) => void;
   onSaved: (saved: SavedFilter[]) => void;
   onError: (message: string) => void;
@@ -61,6 +63,7 @@ export function SavedFilters({
           className="bc-input w-auto py-1.5 text-[14px]"
           aria-label="Saved filters"
           value={name}
+          disabled={pending}
           onChange={(event) => {
             const entry = saved.find((item) => item.name === event.target.value);
             if (entry) {
@@ -77,7 +80,7 @@ export function SavedFilters({
           ))}
         </select>
       )}
-      {nonempty && (
+      {canEdit && nonempty && (
         <button
           type="button"
           className="bc-btn bc-btn-sm text-[14px]"
@@ -87,7 +90,7 @@ export function SavedFilters({
           Save filter
         </button>
       )}
-      {name && (
+      {canEdit && name && (
         <button
           type="button"
           className="bc-btn bc-btn-sm text-[14px]"

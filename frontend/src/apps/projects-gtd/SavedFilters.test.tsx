@@ -9,6 +9,7 @@ const api = vi.hoisted(() => ({
   saveFilter: vi.fn(),
   removeFilter: vi.fn(),
   getBoard: vi.fn(),
+  updateItem: vi.fn(),
   getProject: async () => null,
   getRules: async () => [],
 }));
@@ -43,13 +44,14 @@ afterEach(() => {
   host.remove();
   vi.restoreAllMocks();
 });
-async function render(entries: SavedFilter[] = saved, current = filter) {
+async function render(entries: SavedFilter[] = saved, current = filter, canEdit = true) {
   await act(async () =>
     root.render(
       <SavedFilters
         boardId={7}
         saved={entries}
         filter={current}
+        canEdit={canEdit}
         onApply={onApply}
         onSaved={onSaved}
         onError={onError}
@@ -152,6 +154,7 @@ it('disables Remove while pending and reports the server error', async () => {
   await render();
   await act(async () => remove()!.click());
   expect(remove()!.disabled).toBe(true);
+  expect(host.querySelector('select')!.disabled).toBe(true);
   await act(async () => fail(new Error('Remove failed')));
   expect(onError).toHaveBeenCalledWith('Remove failed');
   expect(onSaved).not.toHaveBeenCalled();
@@ -171,4 +174,43 @@ it('reports a failed save and lets the person cancel naming', async () => {
   api.saveFilter.mockResolvedValue(saved);
   await act(async () => button().click());
   expect(onError).toHaveBeenLastCalledWith('');
+});
+
+it('applies saved filters on an archived project without offering to change them', async () => {
+  await render(saved, filter, false);
+  expect(host.querySelector('select')!.value).toBe('Quotes');
+  expect(host.querySelector('button')).toBeNull();
+});
+
+it('keeps a filter saved while an older board load was still on its way', async () => {
+  const router = createMemoryRouter([{ path: '/p/:id', Component: BoardPage }], { initialEntries: ['/p/7'] });
+  const board = {
+    id: 7,
+    status: 'active',
+    columns: [],
+    labels: [],
+    wormholes: [{ id: 5, title: 'Elsewhere', column_id: 1 }],
+    filters: [],
+  };
+  localStorage.setItem('bc-filter-7', JSON.stringify(filter));
+  vi.spyOn(window, 'prompt').mockReturnValue('Quotes');
+  api.saveFilter.mockResolvedValue([saved[0]]);
+  let answer!: (value: unknown) => void;
+  api.getBoard.mockResolvedValueOnce(board).mockReturnValueOnce(
+    new Promise((resolve) => {
+      answer = resolve;
+    }),
+  );
+  const named = (text: string) => [...host.querySelectorAll('button')].find((b) => b.textContent === text)!;
+  try {
+    await act(async () => root.render(<RouterProvider router={router} />));
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label^="Close"]')!.click());
+    expect(api.getBoard).toHaveBeenCalledTimes(2);
+    await act(async () => named('Save filter').click());
+    await act(async () => answer(board));
+    expect(host.querySelector<HTMLSelectElement>('select[aria-label="Saved filters"]')?.value).toBe('Quotes');
+  } finally {
+    router.dispose();
+    localStorage.removeItem('bc-filter-7');
+  }
 });

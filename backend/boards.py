@@ -424,6 +424,8 @@ def _saved(raw: str) -> list[dict]:
 def save_filter(list_id: int, board_ref, name: str, filter: dict) -> list[dict]:
     with db.transaction() as conn:
         board = _board(conn, list_id, board_ref)
+        if board["status"] != "active":
+            raise ValidationError("This project is archived. Restore it first.")
         name = _name(name)
         saved = _saved(board["filters"])
         entry = {"name": name, "filter": filter}
@@ -444,6 +446,8 @@ def save_filter(list_id: int, board_ref, name: str, filter: dict) -> list[dict]:
 def remove_filter(list_id: int, board_ref, name: str) -> list[dict]:
     with db.transaction() as conn:
         board = _board(conn, list_id, board_ref)
+        if board["status"] != "active":
+            raise ValidationError("This project is archived. Restore it first.")
         name = _name(name)
         saved = [entry for entry in _saved(board["filters"]) if entry["name"].casefold() != name.casefold()]
         conn.execute(

@@ -421,6 +421,16 @@ def test_saved_filters_are_board_settings(L, B):
     assert db.get_db().execute("SELECT COUNT(*) FROM events").fetchone()[0] == events
 
 
+def test_an_archived_project_keeps_its_saved_filters_unchanged(L, B):
+    saved = boards.save_filter(L, B, "Soon", {"due": "week"})
+    boards.update_board(L, B, {"status": "archived"})
+    with pytest.raises(ValidationError, match="archived"):
+        boards.save_filter(L, B, "Later", {"due": "none"})
+    with pytest.raises(ValidationError, match="archived"):
+        boards.remove_filter(L, B, "Soon")
+    assert boards.get_board(L, B)["filters"] == saved
+
+
 def test_template_filters_stay_on_the_original_board(L, B):
     boards.update_board(L, B, {"template": True})
     boards.save_filter(L, B, "Soon", {"due": "week"})
