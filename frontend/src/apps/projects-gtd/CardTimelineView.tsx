@@ -143,7 +143,7 @@ export function CardTimelineView({
           <button
             key={key}
             type="button"
-            className="bc-btn bc-btn-sm"
+            className={`bc-btn bc-btn-sm ${zoom === key ? 'border-bc-blue bg-bc-highlight' : ''}`}
             aria-pressed={zoom === key}
             onClick={() => setZoom(key)}
           >
