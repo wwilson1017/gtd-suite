@@ -41,6 +41,7 @@ export function SavedFilters({
     if (target === null) return;
     writing.current = true;
     setPending(true);
+    onError(''); // an earlier failure is over once the person tries again
     try {
       const next = await (save ? saveFilter(boardId, target, filter) : removeFilter(boardId, target));
       onSaved(next);

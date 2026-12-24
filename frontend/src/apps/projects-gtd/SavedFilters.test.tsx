@@ -168,4 +168,7 @@ it('reports a failed save and lets the person cancel naming', async () => {
   await act(async () => button().click());
   expect(onError).toHaveBeenCalledWith('Save failed');
   expect(button().disabled).toBe(false);
+  api.saveFilter.mockResolvedValue(saved);
+  await act(async () => button().click());
+  expect(onError).toHaveBeenLastCalledWith('');
 });
