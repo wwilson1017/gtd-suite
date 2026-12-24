@@ -787,8 +787,9 @@ function BoardContent({ boardId }: { boardId: number }) {
 
   const reload = useCallback((): Promise<Board | null> => {
     let savesBefore = 0;
-    // After this board's pending background saves, so coming back mid-save loads the newest pick.
+    // After this board's pending background and filter saves, so coming back mid-save loads the newest.
     return saved(boardId)
+      .then(() => saved(`filters:${boardId}`))
       .then(() => {
         savesBefore = filterSaves;
         return getBoard(boardId);

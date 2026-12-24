@@ -214,3 +214,40 @@ it('keeps a filter saved while an older board load was still on its way', async 
     localStorage.removeItem('bc-filter-7');
   }
 });
+
+it('loads the board after a pending filter save when the person leaves and comes back', async () => {
+  const router = createMemoryRouter(
+    [
+      { path: '/p/:id', Component: BoardPage },
+      { path: '/', element: null },
+    ],
+    { initialEntries: ['/p/7'] },
+  );
+  localStorage.setItem('bc-filter-7', JSON.stringify(filter));
+  vi.spyOn(window, 'prompt').mockReturnValue('Quotes');
+  const board = { id: 7, status: 'active', columns: [], labels: [], filters: [] as SavedFilter[] };
+  api.getBoard.mockImplementation(async () => ({ ...board }));
+  let finish!: () => void;
+  api.saveFilter.mockReturnValue(
+    new Promise<SavedFilter[]>((resolve) => {
+      finish = () => {
+        board.filters = [saved[0]];
+        resolve(board.filters);
+      };
+    }),
+  );
+  try {
+    await act(async () => root.render(<RouterProvider router={router} />));
+    const save = [...host.querySelectorAll('button')].find((b) => b.textContent === 'Save filter')!;
+    await act(async () => save.click());
+    await act(async () => router.navigate('/'));
+    await act(async () => router.navigate('/p/7'));
+    expect(api.getBoard).toHaveBeenCalledTimes(1);
+    await act(async () => finish());
+    expect(api.getBoard).toHaveBeenCalledTimes(2);
+    expect(host.querySelector<HTMLSelectElement>('select[aria-label="Saved filters"]')?.value).toBe('Quotes');
+  } finally {
+    router.dispose();
+    localStorage.removeItem('bc-filter-7');
+  }
+});

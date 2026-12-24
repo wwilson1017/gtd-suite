@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { apiErrorMessage } from '../../core/api/client';
 import { removeFilter, saveFilter } from './api';
+import { saveInOrder } from './Background';
 import type { Filter, SavedFilter } from './types';
 
 function equal(a: Filter, b: Filter): boolean {
@@ -45,8 +46,10 @@ export function SavedFilters({
     setPending(true);
     onError(''); // an earlier failure is over once the person tries again
     try {
-      const next = await (save ? saveFilter(boardId, target, filter) : removeFilter(boardId, target));
-      onSaved(next);
+      // Queued outside the page, so leaving and coming back mid-write loads the board after it.
+      await saveInOrder(`filters:${boardId}`, async () => {
+        onSaved(await (save ? saveFilter(boardId, target, filter) : removeFilter(boardId, target)));
+      });
       setChosen(save ? target.trim() : '');
     } catch (error) {
       onError(apiErrorMessage(error, 'Could not update saved filters'));
