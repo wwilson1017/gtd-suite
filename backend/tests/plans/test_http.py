@@ -108,6 +108,8 @@ def test_route_table_is_exactly_the_planned_surface(client):
         ("POST", f"{a}/columns/{{column_id}}/sort"),
         ("GET", f"{a}/boards/{{board_id}}/labels"),
         ("POST", f"{a}/boards/{{board_id}}/labels"),
+        ("POST", f"{a}/boards/{{board_id}}/filters"),
+        ("POST", f"{a}/boards/{{board_id}}/filters/remove"),
         ("PUT", f"{a}/labels/{{label_id}}"),
         # Projects GTD as Basecamp (project_routes.py)
         ("GET", f"{a}/home"),
@@ -185,6 +187,8 @@ def test_route_table_is_exactly_the_planned_surface(client):
         ("GET", f"{a}/sites/{{site_id}}/views"),
         ("GET", f"{a}/sites/{{site_id}}/data"),
         ("DELETE", f"{a}/sites/{{site_id}}/data"),
+        ("PUT", f"{a}/sites/{{site_id}}/data/{{record_id}}"),
+        ("DELETE", f"{a}/sites/{{site_id}}/data/{{record_id}}"),
         # Notes GTD (note_routes.py)
         ("GET", f"{a}/notes"),
         ("POST", f"{a}/notes"),

@@ -51,7 +51,7 @@ export function checkShortName(id: number, name?: string): Promise<{ name: strin
   return todoFetch(`/sites/${id}/short-name${name === undefined ? '' : `?name=${encodeURIComponent(name)}`}`);
 }
 
-/** Gone for good: the one delete in the suite, and only here, never from an agent. */
+/** Only the person in the Sites app can delete a page or link. */
 export function deleteSite(id: number): Promise<void> {
   return send('DELETE', `/sites/${id}`).then(() => undefined);
 }
@@ -62,6 +62,19 @@ export function readSiteData(id: number, before?: number): Promise<SiteRecords> 
 
 export function clearSiteData(id: number): Promise<void> {
   return send('DELETE', `/sites/${id}/data`).then(() => undefined);
+}
+
+/** Replace one owner record's whole object (the editor holds all of it). */
+export function updateSiteRecord(
+  id: number,
+  recordId: number,
+  data: Record<string, unknown>,
+): Promise<{ id: number; at: string; updated: string }> {
+  return send('PUT', `/sites/${id}/data/${recordId}`, { data, replace: true });
+}
+
+export function removeSiteRecord(id: number, recordId: number): Promise<void> {
+  return send('DELETE', `/sites/${id}/data/${recordId}`).then(() => undefined);
 }
 
 // A one-use link the browser downloads itself, streaming to disk: a Blob would hold a

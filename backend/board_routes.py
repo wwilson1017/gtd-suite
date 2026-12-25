@@ -16,6 +16,8 @@ X-List (router.active_owner), same-origin non-GETs, no-store, no DELETE routes.
     POST /columns/{id}/archive-cards archive all its cards
     POST /columns/{id}/sort          sort its cards once: due, created, newest or title
     GET  /boards/{id}/labels         the project's labels   POST: add one
+    POST /boards/{id}/filters        save a named filter
+    POST /boards/{id}/filters/remove remove a named filter
     PUT  /labels/{id}                rename, recolour, archive / restore a label
     POST /boards/{id}/cards          add a card
     GET  /cards/{id}                 one card, archived or not
@@ -48,6 +50,8 @@ from backend.models import (
     ColumnCreate,
     ColumnSort,
     ColumnUpdate,
+    FilterName,
+    FilterSave,
     LabelCreate,
     LabelUpdate,
     RuleCreate,
@@ -129,6 +133,16 @@ def list_labels(board_id: int, status: str = "active", owner: int = Depends(acti
 @router.post("/boards/{board_id}/labels")
 def create_label(board_id: int, body: LabelCreate, owner: int = Depends(active_owner)):
     return _call(boards.create_label, owner, board_id, body.name, body.color)
+
+
+@router.post("/boards/{board_id}/filters")
+def save_filter(board_id: int, body: FilterSave, owner: int = Depends(active_owner)):
+    return {"filters": _call(boards.save_filter, owner, board_id, body.name, body.filter.model_dump())}
+
+
+@router.post("/boards/{board_id}/filters/remove")
+def remove_filter(board_id: int, body: FilterName, owner: int = Depends(active_owner)):
+    return {"filters": _call(boards.remove_filter, owner, board_id, body.name)}
 
 
 @router.put("/labels/{label_id}")

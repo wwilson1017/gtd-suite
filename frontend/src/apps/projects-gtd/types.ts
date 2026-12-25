@@ -1,6 +1,20 @@
 // Projects GTD — the shapes backend/boards.py answers with.
 import type { TodoProjectStatus } from '../todo-gtd/types';
 
+export interface Filter {
+  text: string;
+  person: string;
+  label: string;
+  due: '' | 'overdue' | 'week' | 'none';
+  /** Trello's "marked complete" filter; missing in a filter saved before it existed. */
+  done?: '' | 'open' | 'done';
+}
+
+export interface SavedFilter {
+  name: string;
+  filter: Filter;
+}
+
 export interface Label {
   id: number;
   name: string;
@@ -88,6 +102,8 @@ export interface Board {
   wormholes?: Wormhole[];
   /** A palette colour or gradient behind the columns, or '' (Background.tsx). */
   background?: string;
+  /** Named filters saved with the board (backend/boards.py save_filter). */
+  filters?: SavedFilter[];
 }
 
 export interface Wormhole {

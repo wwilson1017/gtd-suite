@@ -3,6 +3,8 @@
 // and list-changed answers the same way for both apps.
 import { todoFetch } from '../todo-gtd/api';
 import type {
+  Filter,
+  SavedFilter,
   TrelloImport,
   ActivityEvent,
   Board,
@@ -38,6 +40,16 @@ export function createBoard(name: string, notes = '', tools?: string[]): Promise
 
 export function getBoard(id: number): Promise<Board> {
   return todoFetch<Board>(`/boards/${id}`);
+}
+
+export function saveFilter(boardId: number, name: string, filter: Filter): Promise<SavedFilter[]> {
+  return send<{ filters: SavedFilter[] }>('POST', `/boards/${boardId}/filters`, { name, filter }).then(
+    (r) => r.filters,
+  );
+}
+
+export function removeFilter(boardId: number, name: string): Promise<SavedFilter[]> {
+  return send<{ filters: SavedFilter[] }>('POST', `/boards/${boardId}/filters/remove`, { name }).then((r) => r.filters);
 }
 
 export function updateBoard(

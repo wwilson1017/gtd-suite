@@ -202,6 +202,23 @@ class ColumnSort(BaseModel):
     by: str = Field(max_length=MAX_SHORT_CHARS)
 
 
+class BoardFilter(BaseModel):
+    text: str = Field(default="", max_length=200)
+    person: str = Field(default="", max_length=MAX_SHORT_CHARS)
+    label: str = Field(default="", max_length=MAX_SHORT_CHARS)
+    due: Literal["", "overdue", "week", "none"] = ""
+    done: Literal["", "open", "done"] = ""
+
+
+class FilterSave(BaseModel):
+    name: str = Field(max_length=MAX_SHORT_CHARS)
+    filter: BoardFilter
+
+
+class FilterName(BaseModel):
+    name: str = Field(max_length=MAX_SHORT_CHARS)
+
+
 class LabelCreate(BaseModel):
     name: str = Field(default="", max_length=MAX_SHORT_CHARS)
     color: str = Field(default="", max_length=MAX_SHORT_CHARS)
@@ -451,6 +468,11 @@ class SiteUpdate(BaseModel):
     note: str | None = Field(default=None, max_length=500)
     folder: str | None = Field(default=None, max_length=60)
     expires: str | None = Field(default=None, max_length=40)
+
+
+class SiteRecordUpdate(BaseModel):
+    data: dict
+    replace: bool = False
 
 
 # ── Notes GTD (notes.py) ──────────────────────────────────────────────────────
