@@ -9,6 +9,7 @@ each. Work columns can carry a colour, an On Hold section and a soft card limit
 assignees, a start and a due date, the project's labels, a cover colour; a card
 in Done is complete. A card's subtasks, comments and boosts are recordings
 (recordings.py) tied to it by card_id.
+A board keeps its saved filters (a setting, limited to MAX_FILTERS).
 
 It is apart from the todo app's GTD projects (service.py); the account, its links
 and its caps' rules are shared. Like service.py, every function takes the
@@ -68,6 +69,7 @@ CARD_FIELDS = frozenset(
 )
 LABEL_FIELDS = frozenset({"name", "color", "status"})
 MAX_LABELS = 30
+MAX_FILTERS = 20
 SORTS = {
     "due": "c.due_date IS NULL, c.due_date, c.id",
     "created": "c.created_at, c.id",
@@ -415,6 +417,45 @@ def _shape_cards(conn, list_id: int, rows) -> list[dict]:
 # ── Boards ────────────────────────────────────────────────────────────────────
 
 
+def _saved(raw: str) -> list[dict]:
+    return json.loads(raw or "[]")
+
+
+def save_filter(list_id: int, board_ref, name: str, filter: dict) -> list[dict]:
+    with db.transaction() as conn:
+        board = _board(conn, list_id, board_ref)
+        if board["status"] != "active":
+            raise ValidationError("This project is archived. Restore it first.")
+        name = _name(name)
+        saved = _saved(board["filters"])
+        entry = {"name": name, "filter": filter}
+        for i, existing in enumerate(saved):
+            if existing["name"].casefold() == name.casefold():
+                saved[i] = entry
+                break
+        else:
+            if len(saved) >= MAX_FILTERS:
+                raise ValidationError(f"A project has at most {MAX_FILTERS} saved filters. Remove one first.")
+            saved.append(entry)
+        conn.execute(
+            "UPDATE boards SET filters = ? WHERE id = ? AND list_id = ?", (json.dumps(saved), board["id"], list_id)
+        )
+        return saved
+
+
+def remove_filter(list_id: int, board_ref, name: str) -> list[dict]:
+    with db.transaction() as conn:
+        board = _board(conn, list_id, board_ref)
+        if board["status"] != "active":
+            raise ValidationError("This project is archived. Restore it first.")
+        name = _name(name)
+        saved = [entry for entry in _saved(board["filters"]) if entry["name"].casefold() != name.casefold()]
+        conn.execute(
+            "UPDATE boards SET filters = ? WHERE id = ? AND list_id = ?", (json.dumps(saved), board["id"], list_id)
+        )
+        return saved
+
+
 def list_boards(list_id: int, status: str = "active") -> list[dict]:
     """The list's boards, newest change first, each with its columns and how many
     active cards each holds."""
@@ -434,6 +475,7 @@ def list_boards(list_id: int, status: str = "active") -> list[dict]:
         )
     }
     for board in boards:
+        board.pop("filters", None)
         board["columns"] = [
             {"id": c["id"], "name": c["name"], "kind": c["kind"], "color": c["color"], "cards": counts.get(c["id"], 0)}
             for c in _columns(conn, board["id"])
@@ -443,13 +485,16 @@ def list_boards(list_id: int, status: str = "active") -> list[dict]:
     return boards
 
 
-def get_board(list_id: int, ref, *, snippets: bool = False) -> dict:
+def get_board(list_id: int, ref, *, snippets: bool = False, source: str = "ui") -> dict:
     """A board's card table: its active columns in order (Triage, Not now, the work
     columns, Done), each holding its active cards in order, and the project's
     labels. `snippets` (the agent's overview) cuts each card's notes to
     SNIPPET_CHARS and Done to its first DONE_SHOWN cards."""
     conn = db.get_db()
     board = _board(conn, list_id, ref)
+    raw = board.pop("filters")
+    if not snippets and source != "agent":
+        board["filters"] = _saved(raw)
     board["sample"] = bool(board["sample"])
     columns = _columns(conn, board["id"])
     by_column: dict[int, list] = {c["id"]: [] for c in columns}
@@ -567,7 +612,7 @@ def create_board(
     starts it empty as Basecamp 5 does."""
     with db.transaction() as conn:
         board_id = create_board_in(conn, list_id, name, notes, columns, tools=tools, source=source, client=client)
-    return get_board(list_id, board_id)
+    return get_board(list_id, board_id, source=source)
 
 
 def update_board(list_id: int, ref, fields: dict) -> dict:

@@ -107,6 +107,8 @@ def test_route_table_is_exactly_the_planned_surface(client):
         ("POST", f"{a}/columns/{{column_id}}/sort"),
         ("GET", f"{a}/boards/{{board_id}}/labels"),
         ("POST", f"{a}/boards/{{board_id}}/labels"),
+        ("POST", f"{a}/boards/{{board_id}}/filters"),
+        ("POST", f"{a}/boards/{{board_id}}/filters/remove"),
         ("PUT", f"{a}/labels/{{label_id}}"),
         # Projects GTD as Basecamp (project_routes.py)
         ("GET", f"{a}/home"),
