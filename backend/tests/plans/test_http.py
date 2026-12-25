@@ -184,6 +184,8 @@ def test_route_table_is_exactly_the_planned_surface(client):
         ("GET", f"{a}/sites/{{site_id}}/views"),
         ("GET", f"{a}/sites/{{site_id}}/data"),
         ("DELETE", f"{a}/sites/{{site_id}}/data"),
+        ("PUT", f"{a}/sites/{{site_id}}/data/{{record_id}}"),
+        ("DELETE", f"{a}/sites/{{site_id}}/data/{{record_id}}"),
         # Notes GTD (note_routes.py)
         ("GET", f"{a}/notes"),
         ("POST", f"{a}/notes"),
