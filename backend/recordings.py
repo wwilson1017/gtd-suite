@@ -174,6 +174,8 @@ ACTIONS = {
     "started": "started the project",
     "copied": "copied",
     "chatted": "chatted in",
+    "mirrored": "mirrored",
+    "unmirrored": "removed the mirror of",
 }
 
 

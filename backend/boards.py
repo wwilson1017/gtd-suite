@@ -9,6 +9,8 @@ each. Work columns can carry a colour, an On Hold section and a soft card limit
 assignees, a start and a due date, the project's labels, a cover colour; a card
 in Done is complete. A card's subtasks, comments and boosts are recordings
 (recordings.py) tied to it by card_id.
+A mirror is a placement in another project's column, read from the one card.
+Removed mirrors are archived and can be brought back.
 A board keeps its saved filters (a setting, limited to MAX_FILTERS).
 
 It is apart from the todo app's GTD projects (service.py); the account, its links
@@ -404,7 +406,9 @@ def _shape_cards(conn, list_id: int, rows) -> list[dict]:
             counts[r["card_id"]]["steps_done"] += r["n"] if r["done"] else 0
         elif r["type"] == "comment":
             counts[r["card_id"]]["comments_count"] += r["n"]
+    mirrors = _mirrors_of(conn, list_id, ids)
     for c in cards:
+        c["mirrors"] = mirrors.get(c["id"], [])
         c["assignees"] = [who[i] for i in json.loads(c.pop("assignee_ids") or "[]") if i in who]
         c["labels"] = [labels[i] for i in json.loads(c.pop("label_ids") or "[]") if i in labels]
         c["on_hold"] = bool(c["on_hold"])
@@ -497,20 +501,31 @@ def get_board(list_id: int, ref, *, snippets: bool = False, source: str = "ui") 
         board["filters"] = _saved(raw)
     board["sample"] = bool(board["sample"])
     columns = _columns(conn, board["id"])
-    by_column: dict[int, list] = {c["id"]: [] for c in columns}
+    by_column = {c["id"]: c for c in columns}
+    for col in columns:
+        col.update(has_on_hold=bool(col["has_on_hold"]), done=col["kind"] == "done", cards=[], mirrors=[])
     rows = conn.execute(
         f"{_CARD} WHERE c.board_id = ? AND c.status = 'active' ORDER BY c.position, c.id", (board["id"],)
     ).fetchall()
+    # Mirrors sit below the column's own cards, oldest placement first. Keep the home column on the card.
+    rows.extend(
+        conn.execute(
+            "SELECT home.*, m.column_id AS mirror_column_id FROM card_mirrors m "
+            f"JOIN ({_CARD} WHERE c.list_id = ? AND c.status = 'active' AND b.status = 'active') home "
+            "ON home.id = m.card_id WHERE m.list_id = ? AND m.board_id = ? AND m.status = 'active' "
+            "ORDER BY m.updated_at, m.id",
+            (list_id, list_id, board["id"]),
+        )
+    )
     for card in _shape_cards(conn, list_id, rows):
         if snippets and len(card["notes"]) > SNIPPET_CHARS:
             card["notes"] = card["notes"][:SNIPPET_CHARS] + "…"
             card["notes_cut"] = True
-        if card["column_id"] in by_column:
-            by_column[card["column_id"]].append(card)
-    board["columns"] = [
-        {**c, "has_on_hold": bool(c["has_on_hold"]), "done": c["kind"] == "done", "cards": by_column[c["id"]]}
-        for c in columns
-    ]
+        destination = card.pop("mirror_column_id", None)
+        col = by_column.get(destination if destination is not None else card["column_id"])
+        if col is not None:
+            col["mirrors" if destination is not None else "cards"].append(card)
+    board["columns"] = columns
     done = next((c for c in board["columns"] if c["done"]), None)
     if snippets and done and len(done["cards"]) > DONE_SHOWN:
         done["more_cards"] = len(done["cards"]) - DONE_SHOWN
@@ -538,6 +553,26 @@ def _wormholes(conn, list_id: int, board_id: int) -> list[dict]:
             (list_id, board_id),
         )
     ]
+
+
+def _mirrors_of(conn, list_id: int, card_ids: list[int]) -> dict[int, list[dict]]:
+    """Where each card is mirrored now, by project name; archived projects and columns are hidden."""
+    out: dict[int, list[dict]] = {}
+    if not card_ids:
+        return out
+    for row in conn.execute(
+        "SELECT m.card_id, b.id AS project_id, b.name AS project_name, "
+        "col.id AS column_id, col.name AS column_name FROM card_mirrors m "
+        "JOIN boards b ON b.id = m.board_id JOIN board_columns col ON col.id = m.column_id "
+        f"WHERE m.list_id = ? AND m.card_id IN ({','.join('?' * len(card_ids))}) "
+        "AND m.status = 'active' AND b.status = 'active' AND col.status = 'active' "
+        "ORDER BY lower(b.name), b.id",
+        (list_id, *card_ids),
+    ):
+        entry = dict(row)
+        card_id = entry.pop("card_id")
+        out.setdefault(card_id, []).append(entry)
+    return out
 
 
 def _add_fixed_in(conn, list_id: int, board_id: int, now: str) -> None:
@@ -731,6 +766,13 @@ def update_column(list_id: int, column_id: int, fields: dict) -> dict:
         if status == "archived" and col["status"] == "active":
             if _card_ids(conn, column_id):
                 raise ValidationError("Move or archive this column's cards first")
+            if conn.execute(
+                "SELECT EXISTS (SELECT 1 FROM card_mirrors m JOIN cards c ON c.id = m.card_id "
+                "JOIN boards b ON b.id = c.board_id WHERE m.list_id = ? AND m.board_id = ? AND m.column_id = ? "
+                "AND m.status = 'active' AND c.status = 'active' AND b.status = 'active')",
+                (list_id, board_id, column_id),
+            ).fetchone()[0]:
+                raise ValidationError("Move or remove this column's mirrored cards first")
             active.remove(column_id)
         elif status == "active" and col["status"] == "archived":
             if len(_columns(conn, board_id)) >= common.MAX_COLUMNS:
@@ -1198,6 +1240,12 @@ def move_card(
         if (col["kind"] == "done") != card["completed"]:
             sets["completed_at"] = common.now_iso() if col["kind"] == "done" else None
         if target["id"] != card["board_id"]:
+            # The card is on that board itself now: its mirror there goes.
+            conn.execute(
+                "UPDATE card_mirrors SET status = 'archived', updated_at = ? "
+                "WHERE card_id = ? AND board_id = ? AND status = 'active'",
+                (common.now_iso(), card_id, target["id"]),
+            )
             sets["label_ids"] = json.dumps(_carry_labels(conn, list_id, target["id"], card["labels"]))
             conn.execute(
                 "UPDATE recordings SET board_id = ? WHERE card_id = ? AND list_id = ?", (target["id"], card_id, list_id)
@@ -1237,6 +1285,80 @@ def move_card(
             _fire(list_id, target["id"], "card_completed", card_id, col["id"])
     if spawned:
         _fire(list_id, target["id"], "card_added", spawned, None)
+    return get_card(list_id, card_id)
+
+
+def mirror_card(
+    list_id: int,
+    card_id: int,
+    board,
+    column=None,
+    *,
+    remove: bool = False,
+    source: str = "ui",
+    client: str | None = None,
+) -> dict:
+    """Show one card on another project's board too (Triage by default; never Done).
+    Again moves the mirror; remove archives it; mirroring again brings it back to
+    Triage unless a column is named. Fires no rules and leaves the card's version alone."""
+    if isinstance(board, bool):  # a command's JSON true is not project 1
+        raise ValidationError("Name the project by its id or name")
+    with db.transaction() as conn:
+        card = get_card(list_id, card_id)
+        target = _board(conn, list_id, board)
+        if target["id"] == card["board_id"]:
+            raise ValidationError("A mirror goes on another project; within this one, move the card")
+        row = conn.execute(
+            "SELECT * FROM card_mirrors WHERE card_id = ? AND board_id = ? AND list_id = ?",
+            (card_id, target["id"], list_id),
+        ).fetchone()
+        now = common.now_iso()
+        if remove:
+            if row is None or row["status"] != "active":
+                raise NotFoundError(f"Card {card_id} has no mirror on {target['name']}")
+            conn.execute("UPDATE card_mirrors SET status = 'archived', updated_at = ? WHERE id = ?", (now, row["id"]))
+            _trail(
+                conn, list_id, card["board_id"], "unmirrored", source, client, card_id=card_id, detail=target["name"]
+            )
+        else:
+            if card["status"] != "active":
+                raise ValidationError("This card is archived. Restore it before mirroring it.")
+            if _board(conn, list_id, card["board_id"])["status"] != "active":
+                raise ValidationError("This card's project is archived. Restore it before mirroring its cards.")
+            if target["status"] != "active":
+                raise ValidationError("That project is archived. Restore it first.")
+            col = (
+                _column(conn, list_id, target["id"], column)
+                if column not in (None, "")
+                else _kind_column(conn, target["id"], "triage")
+            )
+            if col["kind"] == "done":
+                raise ValidationError("A mirror can't sit in Done: a card is finished in its own project")
+            shown = row is not None and row["status"] == "active"
+            if row is None:
+                conn.execute(
+                    "INSERT INTO card_mirrors (list_id, card_id, board_id, column_id, status, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, 'active', ?, ?)",
+                    (list_id, card_id, target["id"], col["id"], now, now),
+                )
+            else:
+                conn.execute(
+                    "UPDATE card_mirrors SET column_id = ?, status = 'active', updated_at = ? WHERE id = ?",
+                    (col["id"], now, row["id"]),
+                )
+            if not shown:
+                _trail(
+                    conn,
+                    list_id,
+                    card["board_id"],
+                    "mirrored",
+                    source,
+                    client,
+                    card_id=card_id,
+                    detail=f"{col['name']} in {target['name']}",
+                )
+        for board_id in (card["board_id"], target["id"]):
+            _touch(conn, "boards", board_id, {})
     return get_card(list_id, card_id)
 
 

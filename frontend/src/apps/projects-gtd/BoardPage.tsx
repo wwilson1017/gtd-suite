@@ -45,6 +45,7 @@ import { CardTableView } from './CardTableView';
 import { CardTimelineView } from './CardTimelineView';
 import { dropIndex, moveLocal } from './boardOps';
 import { CardSheet } from './CardSheet';
+import { MirrorList } from './Mirrors';
 import { LabelsEditor } from './LabelsEditor';
 import { AddWormhole, WormholeTarget } from './Wormholes';
 import { SavedFilters } from './SavedFilters';
@@ -365,6 +366,7 @@ interface ColumnProps {
   column: Column;
   color: string;
   cards: Card[];
+  mirrors: Card[];
   today: string;
   showNames: boolean;
   work: Column[];
@@ -535,7 +537,7 @@ function ColumnView(p: ColumnProps) {
     return (
       <Slim
         label={column.name}
-        count={column.cards.length}
+        count={column.cards.length + (column.mirrors?.length ?? 0)}
         color={color}
         onClick={p.onCollapse}
         onDrop={() => p.onDrop(column.id, null)}
@@ -694,6 +696,7 @@ function ColumnView(p: ColumnProps) {
           />
         ))}
       </ul>
+      <MirrorList mirrors={p.mirrors} column={column} board={board} today={today} reload={reload} setError={setError} />
       {board.status === 'active' && <AddCard board={board} column={column} onAdded={reload} setError={setError} />}
       {column.has_on_hold && (
         <div
@@ -1039,6 +1042,7 @@ function BoardContent({ boardId }: { boardId: number }) {
     column,
     color,
     cards: shown.get(column.id) ?? [],
+    mirrors: (column.mirrors ?? []).filter((card) => matches(card, filter, me?.id, today)),
     today,
     showNames,
     work,
@@ -1312,7 +1316,7 @@ function BoardContent({ boardId }: { boardId: number }) {
             ) : (
               <Slim
                 label={later.name}
-                count={later.cards.length}
+                count={later.cards.length + (later.mirrors?.length ?? 0)}
                 color=""
                 onClick={() => setNotNow(true)}
                 onDrop={() => void drop(later.id, null, false)}

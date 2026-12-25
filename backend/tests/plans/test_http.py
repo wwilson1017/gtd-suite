@@ -96,6 +96,7 @@ def test_route_table_is_exactly_the_planned_surface(client):
         ("PUT", f"{a}/cards/{{card_id}}"),
         ("GET", f"{a}/cards/{{card_id}}"),
         ("POST", f"{a}/cards/{{card_id}}/move"),
+        ("POST", f"{a}/cards/{{card_id}}/mirror"),
         ("POST", f"{a}/cards/{{card_id}}/copy"),
         ("GET", f"{a}/card-templates"),
         ("GET", f"{a}/boards/{{board_id}}/rules"),

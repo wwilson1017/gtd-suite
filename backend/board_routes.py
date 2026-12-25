@@ -23,6 +23,7 @@ X-List (router.active_owner), same-origin non-GETs, no-store, no DELETE routes.
     GET  /cards/{id}                 one card, archived or not
     PUT  /cards/{id}                 edit, complete / re-open, hold, archive / restore a card
     POST /cards/{id}/move            move a card to a column and position, on or off hold, or to a project
+    POST /cards/{id}/mirror          show a card on another board, move its mirror or take it off
     POST /cards/{id}/copy            copy a card (or make one from a card template)
     GET  /boards/{id}/rules          its automation: rules, card buttons, board buttons   POST: add one
     PUT  /rules/{id}                 change, archive or restore a rule or button
@@ -42,6 +43,7 @@ from backend.models import (
     BoardUpdate,
     CardCopy,
     CardCreate,
+    CardMirror,
     CardMove,
     CardUpdate,
     ColumnCards,
@@ -195,6 +197,11 @@ def move_card(card_id: int, body: CardMove, owner: int = Depends(active_owner)):
         on_hold=body.on_hold,
         version=body.version,
     )
+
+
+@router.post("/cards/{card_id}/mirror")
+def mirror_card(card_id: int, body: CardMirror, owner: int = Depends(active_owner)):
+    return _call(boards.mirror_card, owner, card_id, body.project_id, body.column_id, remove=body.remove)
 
 
 @router.get("/card-templates")
