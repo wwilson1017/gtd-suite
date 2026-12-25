@@ -1,6 +1,20 @@
 // Projects GTD — the shapes backend/boards.py answers with.
 import type { TodoProjectStatus } from '../todo-gtd/types';
 
+export interface Filter {
+  text: string;
+  person: string;
+  label: string;
+  due: '' | 'overdue' | 'week' | 'none';
+  /** Trello's "marked complete" filter; missing in a filter saved before it existed. */
+  done?: '' | 'open' | 'done';
+}
+
+export interface SavedFilter {
+  name: string;
+  filter: Filter;
+}
+
 export interface Label {
   id: number;
   name: string;
@@ -9,7 +23,16 @@ export interface Label {
 
 export type ColumnKind = 'triage' | 'not_now' | 'column' | 'done';
 
+export interface CardMirror {
+  project_id: number;
+  project_name: string;
+  column_id: number;
+  column_name: string;
+}
+
 export interface Card {
+  /** The other projects this card is mirrored on (backend/boards.py mirror_card). */
+  mirrors?: CardMirror[];
   id: number;
   board_id: number;
   board_name: string;
@@ -59,6 +82,8 @@ export interface Column {
   card_limit?: number | null;
   description?: string;
   cards: Card[];
+  /** Cards of other projects shown here: mirrors, below its own cards. */
+  mirrors?: Card[];
 }
 
 export interface Board {
@@ -77,6 +102,8 @@ export interface Board {
   wormholes?: Wormhole[];
   /** A palette colour or gradient behind the columns, or '' (Background.tsx). */
   background?: string;
+  /** Named filters saved with the board (backend/boards.py save_filter). */
+  filters?: SavedFilter[];
 }
 
 export interface Wormhole {
@@ -94,7 +121,7 @@ export interface BoardSummary {
   status: 'active' | 'archived';
   updated_at: string;
   cards: number;
-  columns: { id: number; name: string; cards: number }[];
+  columns: { id: number; name: string; cards: number; kind?: ColumnKind }[];
   /** A project template: new projects can start from it. */
   template?: number;
   /** One of the sample projects (backend/samples.py). */

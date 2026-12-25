@@ -703,7 +703,17 @@ def _update_card(ctx, args, body):
 
 
 def _move_card(ctx, args, body):
-    _known(body, ("column", "position", "project", "on_hold", "copy"))
+    _known(body, ("column", "position", "project", "on_hold", "copy", "mirror"))
+    if "mirror" in body and not isinstance(body["mirror"], bool):
+        raise ValidationError("mirror must be true or false")
+    if body.get("mirror"):
+        if body.get("copy") or body.get("project") in (None, ""):
+            raise ValidationError("mirror needs project (the other project to show the card on), and not copy")
+        return {
+            "card": boards.mirror_card(
+                ctx.list_id, args["id"], body["project"], body.get("column") or None, source="agent", client=ctx.client
+            )
+        }
     if body.get("copy"):
         return {
             "card": boards.copy_card(
@@ -733,6 +743,20 @@ def _move_card(ctx, args, body):
 
 def _card_status(status: str):
     def run(ctx, args, body):
+        _known(body, ("mirror_on",))
+        if "mirror_on" in body:
+            if not body["mirror_on"] or not str(body["mirror_on"]).strip():
+                raise ValidationError("mirror_on needs a project")
+            return {
+                "card": boards.mirror_card(
+                    ctx.list_id,
+                    args["id"],
+                    body["mirror_on"],
+                    remove=status == "archived",
+                    source="agent",
+                    client=ctx.client,
+                )
+            }
         return {
             "card": boards.update_card(ctx.list_id, args["id"], {"status": status}, source="agent", client=ctx.client)
         }
@@ -870,7 +894,8 @@ _BOARD_COMMANDS = {
         args=_CARD_ID,
         body='{"column": required, "position": "top", "bottom" or a 0-based index, '
         '"on_hold": true or false, "project": another project to move it to, "copy": true '
-        "to copy it there instead (column optional)}",
+        'to copy it there instead (column optional), "mirror": true to show it on "project" too '
+        "instead of moving it (column optional, not Done)}",
         example={
             "request": "POST LINK?cmd=MOVE_CARD&id=7",
             "body": {"column": "Done"},
@@ -882,7 +907,7 @@ _BOARD_COMMANDS = {
         True,
         _card_status("archived"),
         args=_CARD_ID,
-        body="none: send no body, or {}",
+        body='none, or {"mirror_on": a project}: only the card\'s mirror there (the card stays)',
         example={
             "request": "POST LINK?cmd=ARCHIVE_CARD&id=7",
             "response": {"ok": True, "card": {**_CARD_EXAMPLE, "status": "archived"}},
@@ -893,7 +918,7 @@ _BOARD_COMMANDS = {
         True,
         _card_status("active"),
         args=_CARD_ID,
-        body="none: send no body, or {}",
+        body='none, or {"mirror_on": a project}: only the card\'s mirror there (the card stays)',
         example={"request": "POST LINK?cmd=RESTORE_CARD&id=7", "response": {"ok": True, "card": _CARD_EXAMPLE}},
     ),
 }

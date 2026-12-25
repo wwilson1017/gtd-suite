@@ -24,6 +24,8 @@ const api = vi.hoisted(() => ({
   readSiteData: vi.fn(),
   readSiteViews: vi.fn(),
   clearSiteData: vi.fn(),
+  updateSiteRecord: vi.fn(),
+  removeSiteRecord: vi.fn(),
   listSites: vi.fn(),
   copySite: vi.fn(),
   createPage: vi.fn(),
@@ -518,6 +520,132 @@ describe('Sites', () => {
     });
     expect(api.clearSiteData).toHaveBeenCalledWith(PAGE.id);
     expect(host.querySelectorAll('pre').length).toBe(0);
+    expect(host.textContent).toContain('No records yet.');
+  });
+
+  it('edits an owner record and removes a record after a confirm', async () => {
+    await show({}, [{ ...PAGE, records: 2 }]);
+    const owner = { id: 7, by: 'owner', at: 'then', data: { ack: true } };
+    const visitor = { id: 9, by: 'visitor', at: 'then', data: { answer: 'yes' } };
+    api.readSiteData.mockResolvedValue({ records: [owner, visitor], next: 7, more: false });
+    const click = async (label: string) =>
+      act(async () => {
+        button(label).click();
+      });
+    const buttons = (label: string) => [...host.querySelectorAll('button')].filter((b) => b.textContent === label);
+    const editor = () => host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Record JSON"]');
+    await click('Data off · 2 records');
+    await click('Records');
+    expect(buttons('Edit')).toHaveLength(1);
+    expect(buttons('Remove')).toHaveLength(2);
+    await click('Edit');
+    expect(editor()?.value).toBe(JSON.stringify(owner.data, null, 2));
+    await act(async () => {
+      type(editor()!, 'not json');
+    });
+    await click('Save');
+    expect(host.querySelector('[role=alert]')?.textContent).toContain('not valid JSON');
+    expect(api.updateSiteRecord).not.toHaveBeenCalled();
+    for (const bad of ['{"n":1e400}', '{"nested":{"n":1e400}}', 'null', '[]', '42']) {
+      await act(async () => {
+        type(editor()!, bad);
+      });
+      await click('Save');
+      expect(host.querySelector('[role=alert]')?.textContent).toContain('JSON object with finite numbers');
+      expect(api.updateSiteRecord).not.toHaveBeenCalled();
+    }
+    await act(async () => {
+      type(editor()!, '{"items":[{"n":9007199254740993}]}');
+    });
+    await click('Save');
+    expect(host.querySelector('[role=alert]')?.textContent).toContain('number too large to edit here safely');
+    expect(api.updateSiteRecord).not.toHaveBeenCalled();
+    expect(editor()?.value).toContain('9007199254740993');
+    await act(async () => {
+      type(editor()!, '{"ack":false}');
+    });
+    api.updateSiteRecord.mockResolvedValue({ id: 7, at: 'then', updated: 'now' });
+    await click('Save');
+    expect(api.updateSiteRecord).toHaveBeenCalledWith(PAGE.id, 7, { ack: false });
+    expect(editor()).toBeNull();
+    expect(host.querySelector('pre')?.textContent).toBe(JSON.stringify({ ack: false }, null, 2));
+    expect(host.textContent).toContain('updated now');
+    await click('Edit');
+    await click('Records');
+    expect(editor()).toBeNull();
+    await click('Edit');
+    await click('Cancel');
+    expect(editor()).toBeNull();
+
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal('confirm', confirm);
+    await act(async () => {
+      buttons('Remove')[1].click();
+    });
+    expect(confirm).toHaveBeenCalledWith('Remove record #9? It cannot be brought back.');
+    expect(api.removeSiteRecord).not.toHaveBeenCalled();
+    confirm.mockReturnValue(true);
+    api.removeSiteRecord.mockResolvedValue(undefined);
+    api.listSites.mockResolvedValueOnce({ sites: [{ ...PAGE, records: 1 }], caps: { pages: 5, links: 0 } });
+    const loads = api.listSites.mock.calls.length;
+    await act(async () => {
+      buttons('Remove')[1].click();
+    });
+    expect(api.removeSiteRecord).toHaveBeenCalledWith(PAGE.id, 9);
+    expect(host.textContent).not.toContain('#9');
+    expect(host.textContent).toContain('Data off · 1 record');
+    expect(api.listSites).toHaveBeenCalledTimes(loads + 1);
+
+    await click('Edit');
+    await click('Remove');
+    expect(editor()).toBeNull();
+    expect(host.textContent).toContain('No records yet.');
+    await click('Records');
+    await click('Edit');
+    api.clearSiteData.mockResolvedValue(undefined);
+    await click('Clear all');
+    expect(editor()).toBeNull();
+    expect(host.textContent).toContain('No records yet.');
+  });
+
+  it.each([2 ** 60, Infinity])('refuses to edit an unsafe integer parsed as %s', async (order) => {
+    await show({}, [{ ...PAGE, records: 2 }]);
+    const owner = { id: 7, by: 'owner', at: 'then', data: { status: 'new', items: [{ order }] } };
+    api.readSiteData.mockResolvedValue({ records: [owner], next: 7, more: false });
+    for (const label of ['Data off · 2 records', 'Records', 'Edit']) {
+      await act(async () => {
+        button(label).click();
+      });
+    }
+    expect(host.querySelector('textarea[aria-label="Record JSON"]')).toBeNull();
+    expect(host.querySelector('[role=alert]')?.textContent).toContain('number too large to edit here safely');
+  });
+
+  it('does not call a page empty while older records remain', async () => {
+    await show({}, [{ ...PAGE, records: 2 }]);
+    vi.stubGlobal(
+      'confirm',
+      vi.fn(() => true),
+    );
+    const newest = { id: 8, by: 'visitor', at: 'now', data: { answer: 'yes' } };
+    const oldest = { id: 2, by: 'owner', at: 'then', data: { ack: true } };
+    api.readSiteData
+      .mockResolvedValueOnce({ records: [newest], next: 8, more: true })
+      .mockResolvedValueOnce({ records: [oldest], next: 2, more: false });
+    api.removeSiteRecord.mockResolvedValue(undefined);
+    const click = (label: string) =>
+      act(async () => {
+        button(label).click();
+      });
+    await click('Data off · 2 records');
+    await click('Records');
+    await click('Remove');
+    expect(host.textContent).not.toContain('#8');
+    expect(host.textContent).not.toContain('No records yet.');
+    await click('Older records');
+    expect(api.readSiteData).toHaveBeenLastCalledWith(PAGE.id, 8);
+    expect(host.textContent).toContain('#2');
+    await click('Remove');
     expect(host.textContent).toContain('No records yet.');
   });
 

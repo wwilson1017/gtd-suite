@@ -251,7 +251,8 @@ CREATE TABLE IF NOT EXISTS site_data (
     by         TEXT NOT NULL CHECK(by IN ('visitor','owner')),
     created_at TEXT NOT NULL,
     body       TEXT NOT NULL,
-    bytes      INTEGER NOT NULL
+    bytes      INTEGER NOT NULL,
+    updated_at TEXT                        -- step 51: the last owner update, or NULL
 );
 CREATE INDEX IF NOT EXISTS idx_site_data_site ON site_data(site_id, id);
 
@@ -263,6 +264,7 @@ CREATE TABLE IF NOT EXISTS site_data_fields (
     value     TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_site_data_fields ON site_data_fields(site_id, key, value, record_id);
+CREATE INDEX IF NOT EXISTS idx_site_data_fields_record ON site_data_fields(record_id);
 
 CREATE TABLE IF NOT EXISTS boards (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -280,7 +282,8 @@ CREATE TABLE IF NOT EXISTS boards (
     template    INTEGER NOT NULL DEFAULT 0,  -- a project template (step 11): new projects copy it
     folder      TEXT NOT NULL DEFAULT '',    -- step 13: the Home folder it sits in (Basecamp 5's), or none
     sample      INTEGER NOT NULL DEFAULT 0,  -- step 14: one of the sample projects (samples.py)
-    background  TEXT NOT NULL DEFAULT ''     -- step 49: the card table's background (boards.BACKGROUNDS), or none
+    background  TEXT NOT NULL DEFAULT '',    -- step 49: the card table's background (boards.BACKGROUNDS) or none
+    filters     TEXT NOT NULL DEFAULT '[]'   -- step 50: saved filters [{{name, filter}}] (boards.save_filter)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_boards_list_name ON boards(list_id, lower(name));
 
@@ -331,6 +334,22 @@ CREATE TABLE IF NOT EXISTS cards (
     template       INTEGER NOT NULL DEFAULT 0      -- a card template: new cards copy it
 );
 CREATE INDEX IF NOT EXISTS idx_cards_column ON cards(column_id, position);
+
+-- A card shown on another project's board too (Trello's mirror): a placement of the
+-- one card, never a copy. One per card and board; removed = archived.
+-- ON DELETE CASCADE: after a rollback, a version that does not know the table can still delete a list.
+CREATE TABLE IF NOT EXISTS card_mirrors (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    list_id     INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+    card_id     INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE,
+    board_id    INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
+    column_id   INTEGER NOT NULL REFERENCES board_columns(id) ON DELETE CASCADE,
+    status      TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','archived')),
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    UNIQUE (card_id, board_id)
+);
+CREATE INDEX IF NOT EXISTS idx_card_mirrors_board ON card_mirrors(board_id, status);
 
 -- A project's labels (Trello's), shared by its cards. Never deleted: archived.
 CREATE TABLE IF NOT EXISTS labels (
@@ -909,6 +928,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
     47. `sites.owner_expires_at`: optional owner expiry, indexed for published sites only.
     48. Sites views by day: `site_views` is a new table (in _SCHEMA); nothing here.
     49. `boards.background` (in _BOARD_COLUMNS): a plain added column; no board has a background yet.
+    50. `boards.filters` (in _BOARD_COLUMNS): existing boards start with no saved filters.
+    51. `site_data.updated_at` stays NULL until the first owner update. _SCHEMA adds
+        idx_site_data_fields_record for updates and removals.
+    51. Mirrored cards: `card_mirrors` is a new table (in _SCHEMA); nothing here.
     52. Sites history: version, version_by and version_at. Existing pages start at version 1
         with updated_at as the best available version_at. site_versions is new in _SCHEMA.
     """
@@ -1206,6 +1229,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
                     "(SELECT 1 FROM api_keys WHERE list_id = ai_tools.list_id AND name = ai_tools.name "
                     "AND last_used_at IS NOT NULL)"
                 )
+            if "updated_at" not in {r["name"] for r in conn.execute("PRAGMA table_info(site_data)")}:
+                conn.execute("ALTER TABLE site_data ADD COLUMN updated_at TEXT")
             # Step 52: backfill the version time only on the first run.
             have = {r["name"] for r in conn.execute("PRAGMA table_info(sites)")}
             for name, declaration in (
@@ -1368,6 +1393,7 @@ _BOARD_COLUMNS = {
     "folder": "TEXT NOT NULL DEFAULT ''",
     "sample": "INTEGER NOT NULL DEFAULT 0",
     "background": "TEXT NOT NULL DEFAULT ''",
+    "filters": "TEXT NOT NULL DEFAULT '[]'",
 }
 
 

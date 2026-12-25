@@ -16,11 +16,14 @@ X-List (router.active_owner), same-origin non-GETs, no-store, no DELETE routes.
     POST /columns/{id}/archive-cards archive all its cards
     POST /columns/{id}/sort          sort its cards once: due, created, newest or title
     GET  /boards/{id}/labels         the project's labels   POST: add one
+    POST /boards/{id}/filters        save a named filter
+    POST /boards/{id}/filters/remove remove a named filter
     PUT  /labels/{id}                rename, recolour, archive / restore a label
     POST /boards/{id}/cards          add a card
     GET  /cards/{id}                 one card, archived or not
     PUT  /cards/{id}                 edit, complete / re-open, hold, archive / restore a card
     POST /cards/{id}/move            move a card to a column and position, on or off hold, or to a project
+    POST /cards/{id}/mirror          show a card on another board, move its mirror or take it off
     POST /cards/{id}/copy            copy a card (or make one from a card template)
     GET  /boards/{id}/rules          its automation: rules, card buttons, board buttons   POST: add one
     PUT  /rules/{id}                 change, archive or restore a rule or button
@@ -40,12 +43,15 @@ from backend.models import (
     BoardUpdate,
     CardCopy,
     CardCreate,
+    CardMirror,
     CardMove,
     CardUpdate,
     ColumnCards,
     ColumnCreate,
     ColumnSort,
     ColumnUpdate,
+    FilterName,
+    FilterSave,
     LabelCreate,
     LabelUpdate,
     RuleCreate,
@@ -129,6 +135,16 @@ def create_label(board_id: int, body: LabelCreate, owner: int = Depends(active_o
     return _call(boards.create_label, owner, board_id, body.name, body.color)
 
 
+@router.post("/boards/{board_id}/filters")
+def save_filter(board_id: int, body: FilterSave, owner: int = Depends(active_owner)):
+    return {"filters": _call(boards.save_filter, owner, board_id, body.name, body.filter.model_dump())}
+
+
+@router.post("/boards/{board_id}/filters/remove")
+def remove_filter(board_id: int, body: FilterName, owner: int = Depends(active_owner)):
+    return {"filters": _call(boards.remove_filter, owner, board_id, body.name)}
+
+
 @router.put("/labels/{label_id}")
 def update_label(label_id: int, body: LabelUpdate, owner: int = Depends(active_owner)):
     return _call(boards.update_label, owner, label_id, body.model_dump(exclude_unset=True))
@@ -181,6 +197,11 @@ def move_card(card_id: int, body: CardMove, owner: int = Depends(active_owner)):
         on_hold=body.on_hold,
         version=body.version,
     )
+
+
+@router.post("/cards/{card_id}/mirror")
+def mirror_card(card_id: int, body: CardMirror, owner: int = Depends(active_owner)):
+    return _call(boards.mirror_card, owner, card_id, body.project_id, body.column_id, remove=body.remove)
 
 
 @router.get("/card-templates")

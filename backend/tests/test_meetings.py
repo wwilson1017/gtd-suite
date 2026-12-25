@@ -314,6 +314,17 @@ def test_refresh_rebuilds_restored_markdown_pages_as_html(lid):
     check_pages(lid)
 
 
+def test_refresh_makes_pages_switched_to_markdown_html_again(lid):
+    create(lid)
+    s = state(lid)
+    pages = [s["meeting"], s["setup"], *s["builders"].values()]
+    for page_id in pages:
+        sites.update(lid, page_id, content="# Notes", fmt="markdown")
+    run(lid, "refresh")
+    assert [row(p)["format"] for p in pages] == ["html"] * len(pages)
+    check_pages(lid)
+
+
 def test_add_host_and_its_retry(lid):
     create(lid)
     made = run(lid, "add_host", host="Cy")

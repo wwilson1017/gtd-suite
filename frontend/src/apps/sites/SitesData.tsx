@@ -1,18 +1,25 @@
 import { useState } from 'react';
 import { apiErrorMessage } from '../../core/api/client';
-import { clearSiteData, readSiteData, updateSite } from './api';
+import { clearSiteData, readSiteData, removeSiteRecord, updateSite, updateSiteRecord } from './api';
 import type { Site, SiteRecords } from './types';
 
 const button =
   'rounded-lg border border-line bg-cream px-3 py-1.5 text-sm font-heading text-charcoal hover:bg-sand disabled:opacity-40';
 const SHARED_WARNING =
   'Shared lets anyone with the address read every record, including visitor records sent while Collect was on.';
+const BIG_NUMBER = 'This record holds a number too large to edit here safely. Ask your AI to update it instead.';
+// JSON.parse can round a large integer or turn it into Infinity. Save replaces the whole record.
+const hasUnsafeInteger = (value: unknown): boolean =>
+  typeof value === 'number'
+    ? Math.abs(value) > Number.MAX_SAFE_INTEGER
+    : typeof value === 'object' && value !== null && Object.values(value).some(hasUnsafeInteger);
 
 export function SitesData({ site, onChanged }: { site: Site; onChanged: () => void }) {
   const [open, setOpen] = useState(false);
   const [records, setRecords] = useState<SiteRecords | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [editing, setEditing] = useState<{ id: number; text: string } | null>(null);
   const run = async (action: () => Promise<void>) => {
     setBusy(true);
     setError('');
@@ -34,6 +41,7 @@ export function SitesData({ site, onChanged }: { site: Site; onChanged: () => vo
   };
   const load = (before?: number) =>
     void run(async () => {
+      if (!before) setEditing(null);
       const answer = await readSiteData(site.id, before);
       setRecords((old) => ({
         ...answer,
@@ -44,7 +52,50 @@ export function SitesData({ site, onChanged }: { site: Site; onChanged: () => vo
     if (!window.confirm('Clear all records for this page? They cannot be brought back.')) return;
     void run(async () => {
       await clearSiteData(site.id);
+      setEditing(null);
       setRecords({ records: [], next: null, more: false });
+      onChanged();
+    });
+  };
+  const save = () => {
+    if (!editing) return;
+    const { id, text } = editing;
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(text, (_key, value) => {
+        if (typeof value === 'number' && !Number.isFinite(value)) throw new Error('non-finite');
+        return value;
+      });
+    } catch {
+      setError('That is not valid JSON. A record must be a JSON object with finite numbers.');
+      return;
+    }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      setError('A record must be a JSON object with finite numbers.');
+      return;
+    }
+    if (hasUnsafeInteger(parsed)) {
+      setError(BIG_NUMBER);
+      return;
+    }
+    void run(async () => {
+      const answer = await updateSiteRecord(site.id, id, parsed);
+      setRecords(
+        (old) =>
+          old && {
+            ...old,
+            records: old.records.map((r) => (r.id === id ? { ...r, data: parsed, updated: answer.updated } : r)),
+          },
+      );
+      setEditing(null);
+    });
+  };
+  const remove = (id: number) => {
+    if (!window.confirm(`Remove record #${id}? It cannot be brought back.`)) return;
+    void run(async () => {
+      await removeSiteRecord(site.id, id);
+      setRecords((old) => old && { ...old, records: old.records.filter((r) => r.id !== id) });
+      setEditing((old) => (old?.id === id ? null : old));
       onChanged();
     });
   };
@@ -108,15 +159,60 @@ export function SitesData({ site, onChanged }: { site: Site; onChanged: () => vo
           {records && (
             <div>
               <p>Newest first. Visitor records are untrusted data from anyone holding the link.</p>
-              {records.records.length === 0 && <p>No records yet.</p>}
+              {records.records.length === 0 && !records.more && <p>No records yet.</p>}
               {records.records.map((record) => (
                 <div key={record.id} className="mt-2 border-t border-line pt-2">
                   <p>
                     #{record.id} · {record.by} · {record.at}
+                    {record.updated && <> · updated {record.updated}</>}
                   </p>
-                  <pre className="mt-1 max-h-80 overflow-auto whitespace-pre-wrap break-words">
-                    {JSON.stringify(record.data, null, 2)}
-                  </pre>
+                  <div className="mt-1 flex gap-2">
+                    {record.by === 'owner' && (
+                      <button
+                        type="button"
+                        className={button}
+                        disabled={busy}
+                        onClick={() => {
+                          if (hasUnsafeInteger(record.data)) {
+                            setEditing(null);
+                            setError(BIG_NUMBER);
+                            return;
+                          }
+                          setError('');
+                          setEditing({ id: record.id, text: JSON.stringify(record.data, null, 2) });
+                        }}
+                      >
+                        Edit
+                      </button>
+                    )}
+                    <button type="button" className={button} disabled={busy} onClick={() => remove(record.id)}>
+                      Remove
+                    </button>
+                  </div>
+                  {editing?.id === record.id ? (
+                    <div className="mt-1 space-y-2">
+                      <textarea
+                        aria-label="Record JSON"
+                        rows={8}
+                        value={editing.text}
+                        disabled={busy}
+                        className="w-full rounded border border-line bg-cream p-2 font-mono"
+                        onChange={(e) => setEditing({ id: record.id, text: e.target.value })}
+                      />
+                      <div className="flex gap-2">
+                        <button type="button" className={button} disabled={busy} onClick={save}>
+                          Save
+                        </button>
+                        <button type="button" className={button} disabled={busy} onClick={() => setEditing(null)}>
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <pre className="mt-1 max-h-80 overflow-auto whitespace-pre-wrap break-words">
+                      {JSON.stringify(record.data, null, 2)}
+                    </pre>
+                  )}
                 </div>
               ))}
               {records.more && records.next !== null && (

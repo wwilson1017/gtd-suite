@@ -52,7 +52,7 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_context, get_http_headers
 from fastmcp.server.middleware import Middleware
-from pydantic import Field
+from pydantic import Field, StrictBool
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse
 from starlette.routing import Route
@@ -1084,9 +1084,23 @@ def card_move(
     project: _arg(str | None, "Another project to move it to; " + _PROJECT_REF) = None,
     on_hold: _arg(bool | None, "Into the column's On Hold section (true) or out of it") = None,
     copy: _arg(bool, "Copy it there instead (an open copy, with its subtasks, not its comments)") = False,
+    mirror: _arg(
+        StrictBool,
+        "Show the same card on `project` too. Choose any column except Done ('' for Triage). "
+        "Repeat with another column to move the mirror.",
+    ) = False,
 ) -> dict:
     """Move a card to a column and position. Moving it to Done completes it;
-    moving it out of Done re-opens it. With copy, the card stays and a copy goes."""
+    moving it out of Done re-opens it. With copy, the card stays and a copy goes.
+    With mirror, the card stays and also shows on `project`."""
+    if mirror:
+        if copy or project in (None, ""):
+            raise ValidationError("mirror needs project (the other project to show the card on), and not copy")
+        return {
+            "card": boards.mirror_card(
+                _list_id.get(), id, project, column or None, source="agent", client=_client_name()
+            )
+        }
     if copy:
         return {
             "card": boards.copy_card(
@@ -1104,9 +1118,21 @@ def card_move(
 def card_archive(
     id: _arg(int, _ID.format("Card")),
     restore: _arg(bool, "true brings an archived card back") = False,
+    mirror_on: _arg(
+        str | None,
+        "Project id or name. Archive only the mirror there. With restore, bring that mirror back.",
+    ) = None,
 ) -> dict:
     """Archive a card: it leaves the board, and nothing is deleted. restore=true
     brings it back to its column."""
+    if mirror_on is not None:
+        if not mirror_on.strip():
+            raise ValidationError("mirror_on needs a project")
+        return {
+            "card": boards.mirror_card(
+                _list_id.get(), id, mirror_on, remove=not restore, source="agent", client=_client_name()
+            )
+        }
     status = "active" if restore else "archived"
     return {"card": boards.update_card(_list_id.get(), id, {"status": status}, source="agent", client=_client_name())}
 

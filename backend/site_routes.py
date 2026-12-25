@@ -3,7 +3,7 @@
 Same rules as router.build_router: a signed-in browser on the list it names in
 X-List (router.active_owner), same-origin non-GETs, no-store. DELETE here is the
 Sites delete exception in the app (stored pages cost money, and the
-person decides); agents can only unpublish.
+person decides). Agents can unpublish pages and update owner records.
 
     GET    /sites[?kind=page|link]   the pages and links, newest change first, and the caps
     POST   /sites                    a new page
@@ -18,6 +18,8 @@ person decides); agents can only unpublish.
     POST   /sites/{id}/versions/{version}/restore  restore as one more version
     GET    /sites/{id}/data           records newest first, before cursor
     DELETE /sites/{id}/data           clear records (the browser only)
+    PUT    /sites/{id}/data/{record}  change one owner record (merge, or replace: true)
+    DELETE /sites/{id}/data/{record}  remove one record (the browser only)
 """
 
 import contextlib
@@ -35,7 +37,7 @@ from fastapi.responses import JSONResponse, FileResponse
 from fastapi.routing import APIRoute
 
 from backend import agent_cmd, common, sites, db, settings, objectstore, ratelimit
-from backend.models import AppSwitch, SiteCreate, SiteLinkCreate, SiteUpdate
+from backend.models import AppSwitch, SiteCreate, SiteLinkCreate, SiteRecordUpdate, SiteUpdate
 from backend.router import _NO_STORE, _call, active_owner
 
 # A whole page as JSON, with room for escaping (as Agent Commands allows).
@@ -214,6 +216,17 @@ def site_version(site_id: int, version: int, owner: int = Depends(active_owner))
 @router.post("/sites/{site_id}/versions/{version}/restore")
 def restore_version(site_id: int, version: int, owner: int = Depends(active_owner)):
     return _call(sites.restore, owner, site_id, version)
+
+
+@router.put("/sites/{site_id}/data/{record_id}")
+def update_record(site_id: int, record_id: int, body: SiteRecordUpdate, owner: int = Depends(active_owner)):
+    return _call(sites.update_record, owner, site_id, record_id, body.data, replace=body.replace, browser=True)
+
+
+@router.delete("/sites/{site_id}/data/{record_id}")
+def delete_record(site_id: int, record_id: int, owner: int = Depends(active_owner)):
+    _call(sites.delete_record, owner, site_id, record_id)
+    return {"ok": True}
 
 
 _zip_slot = threading.Lock()
