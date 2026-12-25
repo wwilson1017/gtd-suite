@@ -22,6 +22,7 @@ import { parseTags, withOwnArea } from '../util';
 import { PeopleInput } from './PeopleInput';
 import { nextActionCopyText, todoCopyText } from '../copyText';
 import { CopyButton } from './CopyButton';
+import { NoteLinks } from './NoteLinks';
 
 // The context picker's option values are INDICES into `contextOptions`, never the
 // context strings — the same reason TriageCard.tsx gives: a context a user really
@@ -365,6 +366,7 @@ function TodoFields({ form, todo, projects, contexts, set, pick, leave, commit }
           onChange={(e) => set({ notes: e.target.value })}
           {...on('notes')}
         />
+        <NoteLinks notes={form.notes} />
       </div>
       <div className="grid grid-cols-2 gap-3">
         <div>
