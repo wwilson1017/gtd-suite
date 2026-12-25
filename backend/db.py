@@ -182,7 +182,10 @@ CREATE TABLE IF NOT EXISTS sites (
     data_read_at  TEXT,
     data_bytes    INTEGER NOT NULL DEFAULT 0,
     data_records  INTEGER NOT NULL DEFAULT 0,
-    owner_expires_at TEXT  -- step 47: the owner's expiry (sites.expire_due); NULL = never
+    owner_expires_at TEXT,  -- step 47: the owner's expiry (sites.expire_due); NULL = never
+    version       INTEGER NOT NULL DEFAULT 1,  -- step 52: content version
+    version_by    TEXT NOT NULL DEFAULT '',    -- empty = original author
+    version_at    TEXT                         -- NULL = created_at
 );
 CREATE INDEX IF NOT EXISTS idx_sites_list ON sites(list_id, kind);
 
@@ -222,6 +225,24 @@ CREATE TABLE IF NOT EXISTS site_files (
     PRIMARY KEY(site_id, path)
 );
 CREATE INDEX IF NOT EXISTS idx_site_files_hash ON site_files(list_id, sha256);
+
+-- Earlier page states, pruned inside the write. A folder stores only its manifest.
+CREATE TABLE IF NOT EXISTS site_versions (
+    site_id INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,
+    list_id INTEGER NOT NULL REFERENCES lists(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    layout  TEXT NOT NULL,
+    title   TEXT NOT NULL,
+    format  TEXT NOT NULL,
+    body    TEXT NOT NULL,
+    bytes   INTEGER NOT NULL,  -- stored body or manifest
+    size    INTEGER NOT NULL,  -- page size
+    legacy_path INTEGER NOT NULL,
+    by      TEXT NOT NULL,
+    at      TEXT NOT NULL,
+    PRIMARY KEY (site_id, version)
+);
+CREATE INDEX IF NOT EXISTS idx_site_versions_list ON site_versions(list_id);
 
 CREATE TABLE IF NOT EXISTS site_data (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -911,6 +932,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     51. `site_data.updated_at` stays NULL until the first owner update. _SCHEMA adds
         idx_site_data_fields_record for updates and removals.
     51. Mirrored cards: `card_mirrors` is a new table (in _SCHEMA); nothing here.
+    52. Sites history: version, version_by and version_at. Existing pages start at version 1
+        with updated_at as the best available version_at. site_versions is new in _SCHEMA.
     """
     from backend import brain, lists, sites  # here, not at the top: lists imports this module
 
@@ -1208,6 +1231,17 @@ def _migrate(conn: sqlite3.Connection) -> None:
                 )
             if "updated_at" not in {r["name"] for r in conn.execute("PRAGMA table_info(site_data)")}:
                 conn.execute("ALTER TABLE site_data ADD COLUMN updated_at TEXT")
+            # Step 52: backfill the version time only on the first run.
+            have = {r["name"] for r in conn.execute("PRAGMA table_info(sites)")}
+            for name, declaration in (
+                ("version", "INTEGER NOT NULL DEFAULT 1"),
+                ("version_by", "TEXT NOT NULL DEFAULT ''"),
+                ("version_at", "TEXT"),
+            ):
+                if name not in have:
+                    conn.execute(f"ALTER TABLE sites ADD COLUMN {name} {declaration}")
+            if "version" not in have:
+                conn.execute("UPDATE sites SET version_at = updated_at WHERE kind = 'page'")
             # After the rebuild: SQLite refuses to drop a table a trigger names.
             for trigger in _rev_triggers():
                 conn.execute(trigger)

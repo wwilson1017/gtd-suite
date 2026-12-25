@@ -90,6 +90,8 @@ mcp_server.INSTRUCTIONS["sites"] = (
     "report, a menu, a write-up, a prototype), publish it with site_publish as Markdown or a "
     "whole HTML page, and give them the address from the answer. To change a page, publish "
     "again with its id: the address stays, so update rather than publish a copy. "
+    "Each change of content, format or title keeps the previous version. Use site_history to list or read "
+    "versions and site_restore to bring one back without republishing. Folder versions need their files to be kept. "
     "Use site_copy when the user wants a second page at a new address. "
     "Making a presentation? Call site_deck_guide first. "
     "Setting up a morning meeting (a daily deck that a different host builds each day), or building "
@@ -359,7 +361,15 @@ def site_edit(
     content and address stay. Only what is given changes."""
     return {
         "site": sites.update(
-            _list_id.get(), id, title=title, note=note, expires=expires, folder=folder, data=data, short_name=short_name
+            _list_id.get(),
+            id,
+            title=title,
+            note=note,
+            expires=expires,
+            folder=folder,
+            data=data,
+            short_name=short_name,
+            by=sites.by_agent(_client_name()),
         )
     }
 
@@ -393,6 +403,29 @@ def site_list(
 def site_get(id: _arg(int, _ID)) -> dict:
     """One page (with its content) or short link."""
     return {"site": sites.get_site(_list_id.get(), id)}
+
+
+@_tool("A page's history", read_only=True, app="sites")
+def site_history(
+    id: _arg(int, "The page's id"),
+    version: _arg(int | None, "One version's number, to get its content or file list") = None,
+) -> dict:
+    """A page's versions, newest first, with title, format, size, author, time and availability.
+    With version, return that one with its content or file list."""
+    if version is not None:
+        return {"version": sites.get_version(_list_id.get(), id, version)}
+    return {"versions": sites.history(_list_id.get(), id)}
+
+
+@_tool("Restore a page's version", read_only=False, app="sites")
+def site_restore(
+    id: _arg(int, "The page's id"),
+    version: _arg(int, "The version to bring back, from site_history"),
+) -> dict:
+    """Bring content, format and title back as one more version. Never republishes.
+    A folder version can be restored while its files are kept. History keeps the
+    newest 20 earlier versions up to 6 MB a page."""
+    return {"page": sites.restore(_list_id.get(), id, version, by=sites.by_agent(_client_name()))}
 
 
 @_tool("Read a page's data", read_only=True, app="sites")
@@ -496,6 +529,7 @@ _EDIT_FIELDS = ("title", "note", "folder", "data", "short_name", "expires")
 _SITE_ID = {"id": Arg("integer", "the page's or link's id", required=True)}
 _PAGE = {
     "id": 3,
+    "version": 1,
     "kind": "page",
     "code": "k7Qm2xPa9R",
     "name": "menu",
@@ -611,6 +645,7 @@ def _edit(ctx, args, body):
             folder=body.get("folder"),
             data=body.get("data"),
             short_name=body.get("short_name"),
+            by=sites.by_agent(ctx.client),
         )
     }
 
@@ -660,6 +695,17 @@ def _own_address(ctx, args, body):
 def _data_add(ctx, args, body):
     agent_cmd._known(body, ("data",))
     return sites.add_record(args["id"], "owner", body.get("data"), list_id=ctx.list_id)
+
+
+def _history(ctx, args, body):
+    if args.get("version") is not None:
+        return {"version": sites.get_version(ctx.list_id, args["id"], args["version"])}
+    return {"versions": sites.history(ctx.list_id, args["id"])}
+
+
+def _restore(ctx, args, body):
+    agent_cmd._known(body, ())
+    return {"page": sites.restore(ctx.list_id, args["id"], args["version"], by=sites.by_agent(ctx.client))}
 
 
 def _data_update(ctx, args, body):
@@ -734,6 +780,49 @@ COMMANDS = {
                 ],
             },
             "response": {"ok": True, "status": "upload", "site": _PAGE, "missing": []},
+        },
+    ),
+    "SITE_HISTORY": Command(
+        "A page's versions, newest first. Add version to get one with its content or file list.",
+        False,
+        _history,
+        args={
+            "id": Arg("integer", "the page's id", required=True),
+            "version": Arg("integer", "one version, to get its content or file list"),
+        },
+        example={
+            "request": "GET LINK?cmd=SITE_HISTORY&id=3",
+            "response": {
+                "ok": True,
+                "versions": [
+                    {
+                        "version": 1,
+                        "layout": "body",
+                        "title": "Lunch menu",
+                        "format": "markdown",
+                        "bytes": 512,
+                        "by": "n8n",
+                        "at": "2026-10-12T15:04:05.000Z",
+                        "current": True,
+                        "available": True,
+                    }
+                ],
+            },
+        },
+    ),
+    "RESTORE_SITE": Command(
+        "Bring content, format and title back as one more version. Never republishes. "
+        "A folder version can be restored while its files are kept.",
+        True,
+        _restore,
+        args={
+            "id": Arg("integer", "the page's id", required=True),
+            "version": Arg("integer", "the version to bring back, from SITE_HISTORY", required=True),
+        },
+        body="none: send no body, or {}",
+        example={
+            "request": "POST LINK?cmd=RESTORE_SITE&id=3&version=1",
+            "response": {"ok": True, "page": {**_PAGE, "version": 3}},
         },
     ),
     "SITE_DATA": Command(
@@ -949,7 +1038,7 @@ def _guide(ctx, row, today) -> dict:
     return {
         "reaches": ["Simple Sites pages and short links"],
         "about": "Simple Sites publishes pages and short links at short addresses: SITES, "
-        "SITE, PUBLISH, COPY_SITE, SHORTEN, UNPUBLISH and REPUBLISH.",
+        "SITE, PUBLISH, COPY_SITE, SHORTEN, UNPUBLISH, REPUBLISH, SITE_HISTORY and RESTORE_SITE.",
         "reads": {"sites": f"{ctx.mcp['url']}?cmd=SITES"},
         "limits": {
             "pages_per_list": caps[0],
@@ -966,6 +1055,10 @@ def _guide(ctx, row, today) -> dict:
             "deck": "DECK_GUIDE: read the presentation guide and copy its HTML template before making a deck",
             "morning_meeting": "MEETING_GUIDE: read it before setting up a morning meeting (MEETING_SETUP) or building a day's deck",
             "file_sync": "SITE_SYNC: " + sites.SYNC_NEXT,
+            "history": "SITE_HISTORY lists versions (add &version= for content or files). "
+            "RESTORE_SITE brings one back without republishing. Folder versions need their files to be kept. "
+            f"Changes to content, format or title keep the newest {sites.HISTORY_KEEP} earlier versions, "
+            f"up to {sites.HISTORY_MAX_BYTES // 1_000_000} MB a page.",
             "page_data": _DATA_GUIDE,
             "fill_template": _FILL_GUIDE,
             "publish": "PUBLISH, then give the user the address from the answer",

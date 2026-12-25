@@ -282,6 +282,38 @@ def test_refresh_saves_a_template_and_never_turns_a_link_back_on(lid):
     assert [r["title"] for r in records(lid, s["store"]) if r["kind"] == "template"] == [TEMPLATE["title"], "New"]
 
 
+def test_history_keeps_served_pages_only_and_attributes_refreshes(lid):
+    create(lid, client="Creator")
+    s = state(lid)
+    assert all(p["version"] == 1 for p in sites.list_sites(lid))
+    assert not db.get_db().execute("SELECT 1 FROM site_versions").fetchone()
+    run(lid, "refresh", client="Updater")
+    assert not db.get_db().execute("SELECT 1 FROM site_versions").fetchone()
+    board_links.link(lid, boards.list_boards(lid)[0]["id"], "off")
+    run(lid, "refresh", client="Updater")
+    for sid in (s["meeting"], *s["builders"].values()):
+        assert [(v["version"], v["by"]) for v in sites.history(lid, sid)] == [(2, "Updater"), (1, "Creator")]
+    before = {p["id"]: p["version"] for p in sites.list_sites(lid)}
+    run(lid, "revoke_host", host=ANA)
+    assert {p["id"]: p["version"] for p in sites.list_sites(lid)} == before
+
+
+def test_refresh_rebuilds_restored_markdown_pages_as_html(lid):
+    create(lid)
+    s = state(lid)
+    pages = [s["meeting"], s["setup"], s["builders"][ANA]]
+    for sid in pages:
+        sites.update(lid, sid, content="Notes", fmt="markdown")
+        sites.restore(lid, sid, 1)
+        sites.restore(lid, sid, 2)
+    run(lid, "refresh", client="Updater")
+    for sid in pages:
+        current, prior = sites.history(lid, sid)[:2]
+        assert current["format"] == "html" and current["by"] == "Updater"
+        assert prior["format"] == "markdown"
+    check_pages(lid)
+
+
 def test_refresh_makes_pages_switched_to_markdown_html_again(lid):
     create(lid)
     s = state(lid)
@@ -296,6 +328,9 @@ def test_refresh_makes_pages_switched_to_markdown_html_again(lid):
 def test_add_host_and_its_retry(lid):
     create(lid)
     made = run(lid, "add_host", host="Cy")
+    s = state(lid)
+    assert row(s["builders"]["Cy"])["version"] == 1
+    assert [r[0] for r in db.get_db().execute("SELECT site_id FROM site_versions")] == [s["setup"]]
     assert [b["host"] for b in made["builders"]] == [ANA, ODD, "Cy"]
     assert run(lid, "add_host", host="Cy")["builders"] == made["builders"]
     s = check_pages(lid)
@@ -584,6 +619,8 @@ def test_repair_after_a_restore_from_before_the_meeting(lid, capsys):
     with pytest.raises(ValidationError, match="send `template` too"):
         run(lid, "repair", hosts=[ANA])
     run(lid, "repair", hosts=[ANA], template=TEMPLATE)
+    assert all(p["version"] == 1 for p in sites.list_sites(lid))
+    assert not db.get_db().execute("SELECT 1 FROM site_versions").fetchone()
     s = check_pages(lid)
     assert [r["kind"] for r in records(lid, s["store"])] == ["template", "nextup"]
 

@@ -148,6 +148,8 @@ def test_one_page_per_date_taken_down_refuses_deleted_makes_new(kit):
     first = finish(kit.builder, {"date": "2026-11-30", "v": 1})
     again = finish(kit.builder, {"date": "2026-11-30", "v": 2})
     assert again["url"] == first["url"] and '"v": 2' in content(kit.lid, first["url"])
+    history = sites.history(kit.lid, outputs()[0][2])
+    assert [(v["version"], v["by"]) for v in history] == [(2, "builder"), (1, "builder")]
     other = finish(kit.builder, {"date": "2026-12-01"})
     assert other["url"] != first["url"]
     (out_id,) = [s["id"] for s in sites.list_sites(kit.lid) if s["address"] == first["url"]]
@@ -158,6 +160,17 @@ def test_one_page_per_date_taken_down_refuses_deleted_makes_new(kit):
     assert (kit.template["id"], "2026-11-30", out_id) not in outputs()
     fresh = finish(kit.builder, {"date": "2026-11-30"})
     assert fresh["url"] not in (first["url"], other["url"])
+
+
+def test_filling_over_markdown_restores_html_and_credits_the_agent(kit):
+    record = {"date": "2026-11-30"}
+    finish(kit.builder, record)
+    sid = outputs()[0][2]
+    sites.update(kit.lid, sid, content="Notes", fmt="markdown")
+    sites.fill_template(kit.lid, kit.template["id"], record, source_client="Writer")
+    current, prior, first = sites.history(kit.lid, sid)
+    assert current["format"] == "html" and current["by"] == "Writer"
+    assert prior["format"] == "markdown" and first["by"] == "builder"
 
 
 def test_refilling_a_page_switched_to_markdown_makes_it_html_again(kit):

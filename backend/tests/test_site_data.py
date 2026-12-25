@@ -496,6 +496,7 @@ def test_migration_is_idempotent_and_old_snapshot_restores(acct, data_page):
 
     snapshot = backup.snapshot()
     with sqlite3.connect(snapshot) as conn:
+        conn.execute("DROP TABLE site_versions")
         conn.execute("DROP TABLE site_data_fields")
         conn.execute("DROP TABLE site_data")
         # Rebuild the old definition: SQLite DROP COLUMN can swallow the closing
@@ -529,6 +530,9 @@ def test_migration_is_idempotent_and_old_snapshot_restores(acct, data_page):
                 "fills",
                 "owner_key",
                 "last_fill_at",
+                "version",
+                "version_by",
+                "version_at",
             )
         )
         conn.execute(sql.replace("sites (", "old_sites (", 1))
@@ -538,6 +542,8 @@ def test_migration_is_idempotent_and_old_snapshot_restores(acct, data_page):
     visitor(data_page, {})
     restore_list.restore(snapshot, acct["id"], db.db_path())
     assert sites.get_site(acct["id"], data_page["id"])["data"] == "off"
+    restored = db.get_db().execute("SELECT * FROM sites WHERE id = ?", (data_page["id"],)).fetchone()
+    assert restored["version"] == 1 and restored["version_at"] == restored["updated_at"]
     with sqlite3.connect(snapshot, isolation_level=None) as conn:
         conn.row_factory = sqlite3.Row
         conn.executescript(db._SCHEMA)

@@ -162,6 +162,8 @@ def _restore_site_state(conn, list_id: int, live_sites: dict) -> None:
         for row in conn.execute("SELECT id FROM snap.sites WHERE list_id = ? AND short_name IS NOT NULL", (list_id,)):
             if row[0] not in live_sites:
                 print(f"Warning: restored site {row[0]} has no short name; snapshot names are not reclaimed.")
+    if "version" not in snapshot_columns:
+        conn.execute("UPDATE main.sites SET version_at = updated_at WHERE list_id = ? AND kind = 'page'", (list_id,))
     if "size" not in snapshot_columns:
         conn.execute("UPDATE main.sites SET size = bytes WHERE list_id = ?", (list_id,))
     if "legacy_path" not in snapshot_columns:

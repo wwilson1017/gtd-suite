@@ -2,7 +2,7 @@
 // app's fetch, which names the session's list (X-List) and handles signed-out,
 // put-away and list-changed answers the same way for every app.
 import { todoFetch } from '../todo-gtd/api';
-import type { Site, SiteCaps, SiteFolder, SiteRecords, SiteViews } from './types';
+import type { Site, SiteCaps, SiteFolder, SiteRecords, SiteVersion, SiteViews } from './types';
 
 function send<T>(method: string, sub: string, body?: unknown): Promise<T> {
   return todoFetch<T>(sub, { method, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -87,4 +87,16 @@ export async function downloadZip(id: number): Promise<void> {
 
 export function readSiteViews(id: number, days: number): Promise<SiteViews> {
   return todoFetch(`/sites/${id}/views?days=${days}`);
+}
+
+export function listSiteVersions(id: number): Promise<{ versions: SiteVersion[] }> {
+  return todoFetch(`/sites/${id}/versions`);
+}
+
+export function getSiteVersion(id: number, version: number): Promise<SiteVersion> {
+  return todoFetch(`/sites/${id}/versions/${version}`);
+}
+
+export function restoreSiteVersion(id: number, version: number): Promise<Site> {
+  return send('POST', `/sites/${id}/versions/${version}/restore`);
 }

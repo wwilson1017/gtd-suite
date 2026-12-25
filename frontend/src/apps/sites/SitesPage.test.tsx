@@ -18,6 +18,9 @@ const todoApi = vi.hoisted(() => ({
 }));
 vi.mock('../todo-gtd/api', () => todoApi);
 const api = vi.hoisted(() => ({
+  listSiteVersions: vi.fn(),
+  getSiteVersion: vi.fn(),
+  restoreSiteVersion: vi.fn(),
   readSiteData: vi.fn(),
   readSiteViews: vi.fn(),
   clearSiteData: vi.fn(),
@@ -111,6 +114,107 @@ afterEach(async () => {
 });
 
 describe('Sites', () => {
+  const old = {
+    version: 1,
+    layout: 'body',
+    available: true,
+    title: 'Old title',
+    format: 'html',
+    bytes: 50,
+    by: 'you',
+    at: '2026-11-01T12:00:00.000Z',
+    current: false,
+  };
+  const current = { ...old, version: 2, title: 'New title', by: 'Writer', current: true };
+
+  it("lists a page's versions, shows an old one as text, and restores after confirmation", async () => {
+    api.listSiteVersions.mockResolvedValue({ versions: [current, old] });
+    const content = '<b>old</b><script>window.x=1</script>';
+    api.getSiteVersion.mockResolvedValue({ ...old, content });
+    api.restoreSiteVersion.mockResolvedValue({ ...PAGE, version: 3 });
+    await show({}, [{ ...PAGE, version: 2 }]);
+    expect(api.listSiteVersions).not.toHaveBeenCalled();
+    await act(async () => button('History · v2').click());
+    expect(api.listSiteVersions).toHaveBeenCalledWith(3);
+    expect(host.textContent).toContain('v2 · New title · Writer');
+    expect(host.textContent).toContain('v1 · Old title · you');
+    expect(host.textContent).toContain('Keeps the newest 20 earlier versions, up to 6 MB a page.');
+    expect([...host.querySelectorAll('button')].filter((b) => b.textContent === 'Restore')).toHaveLength(1);
+    await act(async () => button('View source').click());
+    expect(api.getSiteVersion).toHaveBeenCalledWith(3, 1);
+    expect(host.querySelector('pre')?.textContent).toBe(content);
+    expect(host.querySelector('pre b')).toBeNull();
+    expect(host.querySelector('pre script')).toBeNull();
+    expect(host.querySelector('iframe')).toBeNull();
+    vi.stubGlobal(
+      'confirm',
+      vi.fn(() => false),
+    );
+    await act(async () => button('Restore').click());
+    expect(api.restoreSiteVersion).not.toHaveBeenCalled();
+    vi.stubGlobal(
+      'confirm',
+      vi.fn(() => true),
+    );
+    api.listSites.mockResolvedValue({ sites: [{ ...PAGE, version: 3 }], caps: { pages: 5, links: 0 } });
+    await act(async () => button('Restore').click());
+    expect(api.restoreSiteVersion).toHaveBeenCalledWith(3, 1);
+    expect(api.listSites).toHaveBeenCalledTimes(2);
+    expect(api.listSiteVersions).toHaveBeenCalledTimes(2);
+    expect(button('History · v3')).toBeDefined();
+    expect(host.querySelector('pre')).toBeNull();
+  });
+
+  it('reloads open history when the page version changes and shows load failures', async () => {
+    api.listSiteVersions.mockRejectedValueOnce(new Error('network'));
+    await show({}, [{ ...PAGE, version: 1 }]);
+    await act(async () => button('History · v1').click());
+    expect(host.querySelector('[role=alert]')).not.toBeNull();
+    api.listSiteVersions.mockResolvedValue({ versions: [current] });
+    api.updateSite.mockResolvedValue({ ...PAGE, version: 2 });
+    api.listSites.mockResolvedValue({ sites: [{ ...PAGE, version: 2 }], caps: { pages: 5, links: 0 } });
+    await act(async () => button('Take down').click());
+    expect(api.listSiteVersions).toHaveBeenCalledTimes(2);
+    expect(host.textContent).toContain('v2 · New title');
+    expect(host.querySelector('[role=alert]')).toBeNull();
+  });
+
+  it('says so when a folder has not finished its first upload', async () => {
+    api.listSiteVersions.mockResolvedValue({ versions: [] });
+    await show({}, [{ ...PAGE, version: 1, file_count: 0 }]);
+    await act(async () => button('History · v1').click());
+    expect(host.textContent).toContain('Nothing published yet.');
+    expect(host.textContent).not.toContain('Loading history');
+    api.listSiteVersions.mockResolvedValue({ versions: [{ ...current, version: 1 }] });
+    api.updateSite.mockResolvedValue({ ...PAGE, version: 1 });
+    api.listSites.mockResolvedValue({
+      sites: [{ ...PAGE, version: 1, file_count: 2 }],
+      caps: { pages: 5, links: 0 },
+    });
+    await act(async () => button('Take down').click());
+    expect(host.textContent).toContain('v1 · New title');
+  });
+
+  it('only offers restore for folder versions whose files are kept and never shows source for them', async () => {
+    const folder = { ...old, layout: 'files', format: '', file_count: 2 };
+    const gone = { ...folder, available: false, file_count: 1 };
+    api.listSiteVersions.mockResolvedValue({
+      versions: [{ ...current, version: 3 }, { ...folder, version: 2 }, gone],
+    });
+    await show({}, [{ ...PAGE, version: 3 }]);
+    await act(async () => button('History · v3').click());
+    expect(host.textContent).toContain('2 files');
+    expect(host.textContent).toContain('1 file · files no longer kept');
+    expect(host.textContent).not.toContain('View source');
+    expect([...host.querySelectorAll('button')].filter((b) => b.textContent === 'Restore')).toHaveLength(1);
+    vi.stubGlobal(
+      'confirm',
+      vi.fn(() => true),
+    );
+    await act(async () => button('Restore').click());
+    expect(api.restoreSiteVersion).toHaveBeenCalledWith(3, 2);
+  });
+
   it('loads daily views on demand and offers only the returned ranges', async () => {
     await show();
     expect(api.readSiteViews).not.toHaveBeenCalled();

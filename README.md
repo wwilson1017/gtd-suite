@@ -14,7 +14,9 @@ can read and write your todos, notes, projects, pages and memory.
 - **Simple Sites**: publish a page or a short link in one step. Set `expires` to a duration
   such as `7d` or an ISO date or date-time to take it down automatically. You can put it
   back up at the same address. A signed media URL shared before expiry can keep working
-  for up to 12 hours.
+  for up to 12 hours. Each change of content, format or title keeps the previous version.
+  Use History in the app or `site_history` and `site_restore` to bring one back. Each page
+  keeps up to 20 earlier versions within 6 MB, always keeping the most recent one.
 - **Common Brain**: one memory that every AI you use reads and writes.
 
 ## Connect your AI
