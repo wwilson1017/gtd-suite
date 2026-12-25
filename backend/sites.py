@@ -1416,7 +1416,7 @@ def _fill_in(conn, list_id: int, template_id, record: dict, source: str, source_
         existing = _row(conn, list_id, mapped[0], "page")
         if existing["status"] != "published" or _owner_expired(existing, common.to_iso(now)):
             raise FillConflict("The owner took this meeting down. Nothing was stored.")
-        return _update_in(conn, list_id, mapped[0], content=output, title=title or None)
+        return _update_in(conn, list_id, mapped[0], content=output, fmt="html", title=title or None)
     content, size = _content(output, _page_bytes(conn, list_id))
     page = _publish_in(
         conn, list_id, content, size, "html", "", _title(title, content, "html"), "", "", None, source, source_client
