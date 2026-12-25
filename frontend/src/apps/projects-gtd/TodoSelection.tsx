@@ -6,6 +6,7 @@ import { apiErrorMessage } from '../../core/api/client';
 import { completeItem, moveItem, updateItem, type Todoset } from './api';
 import { usePeople } from './ProjectsShell';
 import type { Item } from './types';
+import { savedFirst } from './ui';
 
 export interface TodoSelect {
   selecting: boolean;
@@ -124,7 +125,12 @@ export function TodoSelectionBar({
         type="button"
         className="bc-btn bc-btn-sm"
         disabled={!todos.length}
-        onClick={() => void each((t) => completeItem(t.id, true), 'Could not complete them all.')}
+        onClick={() =>
+          void each(
+            (t) => savedFirst(`item:${t.id}`).then(() => completeItem(t.id, true)),
+            'Could not complete them all.',
+          )
+        }
       >
         Complete
       </button>

@@ -462,7 +462,7 @@ describe('the "From Projects GTD" group', () => {
     });
     await show();
     vi.useFakeTimers(); // the filter box settles a quarter second after the last key
-    const input = container.querySelector<HTMLInputElement>('input[placeholder="Filter…"]')!;
+    const input = container.querySelector<HTMLInputElement>('input[placeholder="Search list…"]')!;
     const type = (text: string) =>
       act(async () => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text);

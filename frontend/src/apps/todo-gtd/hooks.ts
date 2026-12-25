@@ -1,7 +1,9 @@
 // Todo GTD — shared page plumbing.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { updateTodo } from './api';
-import { toast } from './toast';
+import { inTurn } from '../../shared/autosave/useDraft';
+import { todoKey } from './todoDraft';
+import { toast } from '../../shared/toast/toast';
 import type { Todo, TodoStatus } from './types';
 import { dropUndo, queueUndo, takeAll, takeEntry, type UndoEntry } from './undoQueue';
 import { refreshMeta } from './useTodoMeta';
@@ -175,7 +177,8 @@ function focusIdOf(entry: UndoEntry): number | undefined {
 
 async function revertEntry(entry: UndoEntry): Promise<boolean> {
   try {
-    await updateTodo(entry.id, entry.restore);
+    // In turn with any save of an open editor, whose draft takes in the answer.
+    await inTurn(todoKey(entry.id), () => updateTodo(entry.id, entry.restore));
     return true;
   } catch {
     const still = { filed: "it's still filed", deleted: "it's still deleted", done: "it's still marked done" }[

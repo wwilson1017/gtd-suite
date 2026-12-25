@@ -50,8 +50,9 @@ export const getOverview = () => brainFetch<Overview>('/brain');
 export const getArchive = () => brainFetch<{ memories: Memory[]; pages: PageSummary[] }>('/brain/archive');
 export const getChanges = (limit = 200) =>
   brainFetch<{ changes: Change[] }>(`/brain/changes?limit=${limit}`).then((r) => r.changes);
-export const getMemory = (id: number) => brainFetch<Memory>(`/brain/memories/${id}`);
-export const getPage = (id: number) => brainFetch<Page>(`/brain/pages/${id}`);
+/** `brain`: the one an editor opened in, so a save after a brain switch still reaches it. */
+export const getMemory = (id: number, brain?: number | null) => brainFetch<Memory>(`/brain/memories/${id}`, {}, brain);
+export const getPage = (id: number, brain?: number | null) => brainFetch<Page>(`/brain/pages/${id}`, {}, brain);
 export const getHistory = (kind: 'memory' | 'page', id: number) =>
   brainFetch<{ versions: Version[] }>(`/brain/history/${kind}/${id}`).then((r) => r.versions);
 export const searchBrain = (q: string) => brainFetch<SearchResult>(`/brain/search?q=${encodeURIComponent(q)}`);
@@ -71,13 +72,19 @@ export const addMemory = (text: string) =>
 export const updateMemory = (
   id: number,
   fields: Partial<Pick<Memory, 'text' | 'locked' | 'status'>> & { version?: number; review_on?: string },
-) => send<Memory>('PUT', `/memories/${id}`, fields);
+  brain?: number | null,
+) => send<Memory>('PUT', `/memories/${id}`, fields, brain);
 export const createPage = (fields: { path: string; title?: string; body?: string; format?: string }) =>
   send<Page>('POST', '/pages', fields);
 export const updatePage = (
   id: number,
-  fields: Partial<Pick<Page, 'title' | 'body' | 'format' | 'path' | 'status'>> & { version?: number },
-) => send<Page>('PUT', `/pages/${id}`, fields);
+  fields: Partial<Pick<Page, 'title' | 'body' | 'format' | 'path' | 'status'>> & {
+    version?: number;
+    /** The person confirmed a save that takes `confidential: true` off (else a 400 asks). */
+    allow_visible?: boolean;
+  },
+  brain?: number | null,
+) => send<Page>('PUT', `/pages/${id}`, fields, brain);
 export const restore = (kind: 'memory' | 'page', id: number, version: number) =>
   send<Memory | Page>('POST', '/restore', { kind, id, version });
 /** For good, with its whole history: the person's own, never an AI's. */
@@ -238,8 +245,15 @@ export interface BrainsView {
   link_brains: number[];
 }
 export const getBrains = () => todoFetch<BrainsView>('/brains');
-export const saveBrain = (fields: BrainSettings, id?: number) =>
-  todoFetch<Brain>(id ? `/brains/${id}` : '/brains', { method: id ? 'PUT' : 'POST', body: JSON.stringify(fields) });
+/** A new brain takes every setting; an edit sends only the ones that changed. */
+export function saveBrain(fields: BrainSettings): Promise<Brain>;
+export function saveBrain(fields: Partial<BrainSettings>, id: number): Promise<Brain>;
+export function saveBrain(fields: Partial<BrainSettings>, id?: number) {
+  return todoFetch<Brain>(id ? `/brains/${id}` : '/brains', {
+    method: id ? 'PUT' : 'POST',
+    body: JSON.stringify(fields),
+  });
+}
 export const setBrainStatus = (id: number, status: 'archive' | 'restore') =>
   todoFetch<Brain>(`/brains/${id}/${status}`, { method: 'POST' });
 export const setLinkBrains = (brains: number[]) =>

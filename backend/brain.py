@@ -1238,10 +1238,36 @@ def write_page_in(
     )
 
 
-def update_page(brain_id: int, page_id: int, fields: dict, version: int | None = None, by: str = YOU) -> dict:
-    """The app's page save, by id: title, body, format, path or status."""
+class ConfidentialRemoved(Exception):
+    """The browser's save would make a confidential page visible to folder-limited keys."""
+
+
+def update_page(
+    brain_id: int,
+    page_id: int,
+    fields: dict,
+    version: int | None = None,
+    by: str = YOU,
+    *,
+    allow_visible: bool = False,
+) -> dict:
+    """The app's page save, by id: title, body, format, path or status. A body that would
+    turn `confidential` off (as it would be stored, secrets blanked) is refused unless
+    `allow_visible`: a half-edited frontmatter block must not show the page to every key.
+    A stale version is a 409 first, so a confirmation is only asked of the current page."""
     with db.transaction() as conn:
         page = _page_row(conn, brain_id, page_id)
+        body = fields.get("body")
+        if (
+            not allow_visible
+            and body is not None
+            and page["confidential"]
+            and (version is None or version == page["version"])
+            and not confidential(_blank_secrets(_body(body))[0])
+        ):
+            raise ConfidentialRemoved(
+                "This change takes confidential: true off the page, so keys limited to folders could read it."
+            )
         return write_page_in(
             conn,
             brain_id,

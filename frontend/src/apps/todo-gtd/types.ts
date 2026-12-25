@@ -36,6 +36,8 @@ export interface Todo {
   source_client?: string | null;
   created_at: string;
   updated_at: string;
+  /** The change counter: goes up on every write. The server always sends it; demo and test rows may not. */
+  rev?: number;
   completed_at: string | null;
 }
 
@@ -46,6 +48,8 @@ export interface TodoArea {
   status: 'active' | 'dropped';
   created_at: string;
   updated_at: string;
+  /** The change counter: goes up on every write. The server always sends it; demo and test rows may not. */
+  rev?: number;
 }
 
 export interface TodoProject {
@@ -61,6 +65,8 @@ export interface TodoProject {
   open_count: number;
   created_at: string;
   updated_at: string;
+  /** The change counter: goes up on every write. The server always sends it; demo and test rows may not. */
+  rev?: number;
 }
 
 /** A Todo project's home in Projects GTD (backend/project_links.py), each side as it is now. */

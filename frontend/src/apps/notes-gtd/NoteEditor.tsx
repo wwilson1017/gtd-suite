@@ -1,18 +1,15 @@
 // Notes GTD — one note, open: its title and markdown body, saved as you go (after
-// a pause in typing, on leaving a field, on close). Writes run one at a time, each
-// naming the version the last one returned, so a save never overwrites what an
-// agent wrote meanwhile: that answer is a 409, and the person picks whose text
-// stays. Their draft stays on screen until they do.
-import { useEffect, useId, useRef, useState } from 'react';
-import { ApiError, apiErrorMessage } from '../../core/api/client';
+// a pause in typing, on leaving a field, on close, on Back). The draft lives in the
+// shared draft store: writes run one at a time, each naming the version the last one
+// returned, so a save never overwrites what an agent wrote meanwhile: that answer is a
+// 409, and the person picks whose text stays. Their draft stays on screen until they do.
+import { useEffect, useId, useState } from 'react';
+import { ConflictNote } from '../../shared/autosave/ConflictNote';
+import { SaveStatus } from '../../shared/autosave/SaveStatus';
+import { useDraft } from '../../shared/autosave/useDraft';
 import { getNote, updateNote } from './api';
 import { ColorPicker, editedBy, NOTE_BG, quickCls } from './NoteCard';
 import type { Note } from './types';
-
-/** How long typing must pause before the draft saves. */
-const PAUSE_MS = 1500;
-
-type Flags = Partial<Pick<Note, 'pinned' | 'color' | 'status'>>;
 
 interface Props {
   note: Note;
@@ -22,125 +19,37 @@ interface Props {
 }
 
 export function NoteEditor({ note: opened, onClose, onChanged }: Props) {
-  const [note, setNote] = useState(opened);
-  const [title, setTitle] = useState(opened.title);
-  const [body, setBody] = useState(opened.body);
-  // The note as it stands after someone else's change, while the person decides.
-  const [conflict, setConflict] = useState<Note | null>(null);
+  // Every copy the editor takes from the server (a save, a reload) reaches the grid, also
+  // one that lands after Back has closed the editor.
+  const saved = (write: Promise<Note>) => write.then((n) => (onChanged(n), n));
+  const d = useDraft(`note:${opened.id}`, {
+    record: opened,
+    open: (n: Note) => ({ title: n.title, body: n.body }),
+    // The server trims a title; a body is kept as typed.
+    payload: (v) => ({ title: v.title.trim(), body: v.body }),
+    write: (fields, latest) => saved(updateNote(latest.id, { ...fields, version: latest.version })),
+    reload: (latest) => saved(getNote(latest.id)),
+    text: () => ['title', 'body'],
+  });
+  const note = d.latest;
   const [colors, setColors] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
   const titleId = useId();
-  // A queued write reads these when it runs, not when it was queued.
-  const server = useRef(opened);
-  const draft = useRef({ title: opened.title, body: opened.body });
-  const queue = useRef<Promise<unknown>>(Promise.resolve());
-  // Bumped by a refused write: writes queued behind it are dropped.
-  const generation = useRef(0);
-  const halted = useRef(false);
-
-  const adopt = (next: Note) => {
-    server.current = next;
-    setNote(next);
-    onChanged(next);
-  };
-
-  /** What the draft changes, against the server's copy (the server trims, so this does too). */
-  const changes = () => {
-    const out: { title?: string; body?: string } = {};
-    if (draft.current.title.trim() !== server.current.title.trim()) out.title = draft.current.title.trim();
-    if (draft.current.body.trim() !== server.current.body.trim()) out.body = draft.current.body;
-    return out;
-  };
-
-  const attempt = async (flags: Flags): Promise<boolean> => {
-    const fields = { ...changes(), ...flags };
-    if (Object.keys(fields).length === 0) return true;
-    setBusy(true);
-    setError('');
-    try {
-      adopt(await updateNote(opened.id, { ...fields, version: server.current.version }));
-      return true;
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 409) {
-        generation.current += 1;
-        halted.current = true;
-        try {
-          setConflict(await getNote(opened.id));
-        } catch (err) {
-          halted.current = false;
-          setError(apiErrorMessage(err, 'This note changed elsewhere and could not be reloaded. Try again.'));
-        }
-      } else {
-        setError(apiErrorMessage(e, 'Could not save. Try again.'));
-      }
-      return false;
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  /** Queue a write of the draft (and `flags`); resolves to whether it was taken. */
-  const save = (flags: Flags = {}): Promise<boolean> => {
-    const mine = generation.current;
-    const job = queue.current.then(() => (mine === generation.current && !halted.current ? attempt(flags) : false));
-    queue.current = job;
-    return job;
-  };
 
   const close = async () => {
-    if (await save()) onClose();
+    if (await d.close()) onClose();
   };
-
-  // Save once typing pauses; `save` reads the refs, so only typing restarts the wait.
-  useEffect(() => {
-    if (title === server.current.title && body === server.current.body) return;
-    const timer = setTimeout(() => void save(), PAUSE_MS);
-    return () => clearTimeout(timer);
-  }, [title, body]);
-
-  // Leaving without close (browser Back) still saves the draft.
-  useEffect(
-    () => () => {
-      void save();
-    },
-    [],
-  );
+  const flag = (fields: Partial<Pick<Note, 'pinned' | 'color' | 'status'>>) =>
+    d.run((latest) => saved(updateNote(latest.id, { ...fields, version: latest.version })));
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') void close();
+      if (e.key === 'Escape' && !e.isComposing) void close();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  const edit = (field: 'title' | 'body', value: string) => {
-    draft.current = { ...draft.current, [field]: value };
-    (field === 'title' ? setTitle : setBody)(value);
-  };
-
-  const useTheirs = () => {
-    if (!conflict) return;
-    adopt(conflict);
-    draft.current = { title: conflict.title, body: conflict.body };
-    setTitle(conflict.title);
-    setBody(conflict.body);
-    setConflict(null);
-    halted.current = false;
-  };
-
-  const keepMine = () => {
-    if (!conflict) return;
-    server.current = conflict;
-    setNote(conflict);
-    setConflict(null);
-    halted.current = false;
-    void save();
-  };
-
   const archived = note.status === 'archived';
-  const who = conflict?.edited_by ? `by ${conflict.edited_by}` : 'in another window or device';
 
   return (
     <div
@@ -157,12 +66,12 @@ export function NoteEditor({ note: opened, onClose, onChanged }: Props) {
         <div className="flex items-start gap-2">
           <input
             id={titleId}
-            value={title}
+            value={d.draft.title}
             maxLength={500}
             placeholder="Title"
             aria-label="Title"
-            onChange={(e) => edit('title', e.target.value)}
-            onBlur={() => void save()}
+            onChange={(e) => d.edit({ title: e.target.value })}
+            onBlur={(e) => d.leave(e, 'title')}
             className="min-w-0 flex-1 rounded-lg bg-transparent px-1 py-1 font-heading text-lg font-bold text-charcoal focus:outline-none"
           />
           <button
@@ -175,32 +84,14 @@ export function NoteEditor({ note: opened, onClose, onChanged }: Props) {
           </button>
         </div>
 
-        {conflict && (
-          <div role="alert" className="mt-2 rounded-lg border border-brand bg-cream p-3 text-sm text-charcoal">
-            <p>Changed {who} while you were editing. Your text is still here.</p>
-            <div className="mt-2 flex gap-2">
-              <button
-                type="button"
-                onClick={useTheirs}
-                className="rounded-lg border border-line bg-cream px-3 py-1.5 font-heading hover:bg-sand"
-              >
-                Use theirs
-              </button>
-              <button
-                type="button"
-                onClick={keepMine}
-                className="rounded-lg bg-brand-dark px-3 py-1.5 font-heading text-white hover:bg-brand-deep"
-              >
-                Keep mine
-              </button>
-            </div>
-          </div>
+        {d.conflict && (
+          <ConflictNote editedBy={d.conflict.edited_by} onUseTheirs={d.useTheirs} onKeepMine={d.keepMine} />
         )}
 
         <textarea
-          value={body}
-          onChange={(e) => edit('body', e.target.value)}
-          onBlur={() => void save()}
+          value={d.draft.body}
+          onChange={(e) => d.edit({ body: e.target.value })}
+          onBlur={(e) => d.leave(e, 'body')}
           aria-label="Note"
           maxLength={1_000_000}
           rows={14}
@@ -208,25 +99,24 @@ export function NoteEditor({ note: opened, onClose, onChanged }: Props) {
           className="mt-2 min-h-[40vh] w-full flex-1 resize-y rounded-lg bg-transparent px-1 py-1 font-mono text-base leading-relaxed text-charcoal focus:outline-none sm:text-[13px]"
         />
 
-        {error && (
-          <p role="alert" className="mt-2 text-sm text-brand-ink">
-            {error}
-          </p>
-        )}
         {colors && (
           <div className="mt-2">
             <ColorPicker
               value={note.color}
               onPick={(c) => {
                 setColors(false);
-                void save({ color: c });
+                void flag({ color: c });
               }}
             />
           </div>
         )}
         <div className="mt-2 flex flex-wrap items-center gap-1">
           {!archived && (
-            <button type="button" className={quickCls} onClick={() => void save({ pinned: !note.pinned })}>
+            <button
+              type="button"
+              className={quickCls}
+              onClick={() => void d.run((l) => saved(updateNote(l.id, { pinned: !l.pinned, version: l.version })))}
+            >
               {note.pinned ? 'Unpin' : 'Pin'}
             </button>
           )}
@@ -236,15 +126,30 @@ export function NoteEditor({ note: opened, onClose, onChanged }: Props) {
           <button
             type="button"
             className={quickCls}
-            onClick={() =>
-              void save({ status: archived ? 'active' : 'archived' }).then((ok) => {
-                if (ok && !archived) onClose();
-              })
-            }
+            onClick={async () => {
+              // The text is saved first, so archiving never drops it.
+              if (!(await d.close())) return;
+              if ((await flag({ status: archived ? 'active' : 'archived' })) && !archived) onClose();
+            }}
           >
             {archived ? 'Restore' : 'Archive'}
           </button>
-          <span className="ml-auto text-xs text-muted">{busy ? 'Saving…' : editedBy(note)}</span>
+          <span className="ml-auto flex flex-wrap items-center gap-x-2 text-xs text-muted">
+            {/* While the conflict note asks, it is the one announcement: no second voice. */}
+            {!d.conflict && (
+              <SaveStatus
+                status={d.status}
+                errorMessage={d.error}
+                // A failed Pin, Colour or Archive is pressed again; Try again only re-sends text.
+                onRetry={d.retry ? () => void d.save() : undefined}
+                onDiscard={() => {
+                  d.discard();
+                  onClose();
+                }}
+              />
+            )}
+            <span>{editedBy(note)}</span>
+          </span>
         </div>
       </div>
     </div>

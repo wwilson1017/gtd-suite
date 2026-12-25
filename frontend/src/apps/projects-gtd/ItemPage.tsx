@@ -4,9 +4,12 @@
 // fields (assigned to, dates, notes, subtasks); a to-do list its to-dos and groups;
 // an event its dates and repeat; a check-in question its schedule and the answers
 // day by day; a link the address it points at.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ApiError, apiErrorMessage } from '../../core/api/client';
+import { ConflictNote } from '../../shared/autosave/ConflictNote';
+import { SaveStatus } from '../../shared/autosave/SaveStatus';
+import { flushDrafts, useDraft, type Draft } from '../../shared/autosave/useDraft';
 import {
   boostItem,
   bubbleUp,
@@ -28,7 +31,7 @@ import { MoveCopyDialog } from './MoveCopy';
 import { scheduleText } from './CheckinsPage';
 import { CATEGORIES } from './MessageBoardPage';
 import { ProjectsShell, usePeople } from './ProjectsShell';
-import { SUBTASK_CHANGED, SubtaskRow } from './SubtaskRow';
+import { SubtaskRow } from './SubtaskRow';
 import { todayStr } from '../todo-gtd/util';
 import { AddTodo, changeDates, CompletedToggle, dropTodo, TodoRow } from './TodosPage';
 import type { Item, Person, Project, Thread, Tool } from './types';
@@ -126,15 +129,29 @@ const SPOTLIGHTABLE = new Set<Item['type']>([
 // The types whose page centres its title over a body, as Basecamp draws a message.
 const CENTRED = new Set<Item['type']>(['message', 'document', 'answer']);
 
-function PeoplePicker({ value, onChange }: { value: Person[]; onChange: (ids: (number | string)[]) => void }) {
+type PersonId = number | string;
+
+/** `ids` the people picked; `known` names the ones already saved (an archived person too). */
+function PeoplePicker({
+  ids,
+  known,
+  onChange,
+}: {
+  ids: PersonId[];
+  known: Person[];
+  onChange: (ids: PersonId[]) => void;
+}) {
   const { people } = usePeople();
-  const ids = value.map((p) => p.id);
-  const others = people.filter((p) => !ids.includes(p.id));
+  const value = ids.flatMap((id) => {
+    const p = known.find((k) => k.id === id) ?? people.find((k) => k.id === id || (id === 'me' && k.kind === 'me'));
+    return p ? [{ id, p }] : [];
+  });
+  const others = people.filter((p) => !ids.includes(p.id) && !(p.kind === 'me' && ids.includes('me')));
   return (
     <div className="flex flex-wrap items-center gap-1.5">
-      {value.map((p) => (
+      {value.map(({ id, p }) => (
         <span
-          key={p.id}
+          key={id}
           className="inline-flex items-center gap-1 rounded-full bg-bc-wash py-0.5 pl-0.5 pr-2 text-[15px]"
         >
           <Avatar person={p} size={22} />
@@ -143,7 +160,7 @@ function PeoplePicker({ value, onChange }: { value: Person[]; onChange: (ids: (n
             type="button"
             aria-label={`Unassign ${p.name}`}
             className="ml-0.5 text-bc-faint hover:text-bc-ink"
-            onClick={() => onChange(ids.filter((i) => i !== p.id))}
+            onClick={() => onChange(ids.filter((i) => i !== id))}
           >
             ×
           </button>
@@ -180,17 +197,7 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 }
 
 /** A to-do's subtasks: each checks off on its own. */
-function Subtasks({
-  todo,
-  steps,
-  reload,
-  onConflict,
-}: {
-  todo: Item;
-  steps: Item[];
-  reload: () => void;
-  onConflict: () => void;
-}) {
+function Subtasks({ todo, steps, reload }: { todo: Item; steps: Item[]; reload: () => void }) {
   const [title, setTitle] = useState('');
   const add = async () => {
     if (!title.trim()) return;
@@ -208,7 +215,8 @@ function Subtasks({
             readOnly={todo.status !== 'active'}
             onToggle={() => void completeItem(s.id, !s.completed).then(reload)}
             onChanged={reload}
-            onConflict={onConflict}
+            // Completing the to-do copies a repeating one with its subtasks: their edits go first.
+            group={`item:${todo.id}`}
           />
         ))}
       </ul>
@@ -235,165 +243,299 @@ function Subtasks({
   );
 }
 
-function EditForm({
-  item,
-  onSave,
-  onCancel,
-}: {
-  item: Item;
-  onSave: (fields: ItemFields) => Promise<void>;
-  onCancel: () => void;
-}) {
-  const [title, setTitle] = useState(item.title);
-  const [body, setBody] = useState(item.body);
-  const [category, setCategory] = useState(item.category);
-  const [color, setColor] = useState(item.color);
-  const [url, setUrl] = useState(item.url ?? '');
-  const fields: ItemFields = item.type === 'answer' ? {} : { title: title.trim() };
-  if (item.type !== 'todolist_group' && item.type !== 'question') fields.body = body;
-  if (item.type === 'message') fields.category = category;
-  if (['todolist', 'todolist_group', 'document', 'link'].includes(item.type)) fields.color = color;
-  if (item.type === 'link' || item.type === 'door' || item.type === 'schedule_entry') fields.url = url.trim();
+interface ItemForm {
+  title: string;
+  body: string;
+  category: string;
+  color: string;
+  url: string;
+}
+
+const COLOURED: Item['type'][] = ['todolist', 'todolist_group', 'document', 'link'];
+const LINKED: Item['type'][] = ['link', 'door', 'schedule_entry'];
+
+/** The message `write` refuses with when a scheduled message stopped being a draft while it was
+ *  open: it posted itself (and may since be archived or trashed). */
+const POSTED_MEANWHILE =
+  'This message was posted, or put away, while you were editing. Try again to change it as it is now.';
+
+/** An action that found an edit here it could not save first. */
+const UNSAVED_FIRST = 'That wasn’t done: an edit here isn’t saved yet. Finish it first (Edit opens it again).';
+
+/** Is the cursor of this text box on a line with an "@" (a mention still being typed)? */
+function onMention(box: HTMLTextAreaElement | null) {
+  if (!box || document.activeElement !== box) return false;
+  const { value, selectionStart: at } = box;
+  const end = value.indexOf('\n', at);
+  return value.slice(value.lastIndexOf('\n', at - 1) + 1, end < 0 ? undefined : end).includes('@');
+}
+
+/** An item's text, saved as it is typed: the title and body after a pause, the rest on leaving
+ *  or at once. Close ends it; a refused or clashing save keeps it open. */
+function EditForm({ item, onClose }: { item: Item; onClose: () => void }) {
+  const type = item.type;
+  const body = useRef<HTMLTextAreaElement>(null);
+  // Try again after the message posted itself: the change goes onto the posted message.
+  const accepted = useRef(false);
+  const d = useDraft<Item, ItemForm>(`item:${item.id}`, {
+    record: item,
+    open: (r) => ({ title: r.title, body: r.body, category: r.category, color: r.color, url: r.url ?? '' }),
+    payload: (f) => ({
+      ...(type !== 'answer' && { title: f.title.trim() || undefined }),
+      ...(type !== 'todolist_group' && type !== 'question' && { body: f.body }),
+      ...(type === 'message' && { category: f.category }),
+      ...(COLOURED.includes(type) && { color: f.color }),
+      // An event's join link may be cleared; a link's address may not.
+      ...(LINKED.includes(type) && { url: f.url.trim() || (type === 'schedule_entry' ? '' : undefined) }),
+    }),
+    write: async (fields, latest, opened) => {
+      if (opened.status === 'drafted' && latest.status !== 'drafted' && !accepted.current)
+        throw new ApiError(422, null, POSTED_MEANWHILE);
+      return updateItem(latest.id, { ...fields, version: latest.version });
+    },
+    reload: async (latest) => (await getItem(latest.id)).recording,
+    // A scheduled message posts what is saved, so its text waits for leaving or Close. A body
+    // whose cursor is on a line with "@" waits too: "@Sam" saved mid "@Samantha" notifies Sam.
+    text: () =>
+      item.status === 'drafted' && item.post_at ? [] : onMention(body.current) ? ['title'] : ['title', 'body'],
+    group: `item:${item.id}`,
+  });
+  const f = d.draft;
+  const pick = (patch: Partial<ItemForm>) => {
+    d.edit(patch);
+    void d.save(...Object.keys(patch));
+  };
+  const finish = async () => {
+    if (await d.close()) onClose();
+  };
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        void onSave(fields);
+        void finish();
       }}
     >
-      {item.type === 'message' && (
+      {type === 'message' && (
         <div className="mb-3 flex flex-wrap gap-2">
           {CATEGORIES.map((c) => (
             <button
               key={c}
               type="button"
-              aria-pressed={category === c}
-              onClick={() => setCategory(category === c ? '' : c)}
-              className={`rounded-full border px-3 py-1 text-[14px] ${category === c ? 'border-bc-blue bg-bc-highlight' : 'border-bc-line'}`}
+              aria-pressed={f.category === c}
+              onClick={() => pick({ category: f.category === c ? '' : c })}
+              className={`rounded-full border px-3 py-1 text-[14px] ${f.category === c ? 'border-bc-blue bg-bc-highlight' : 'border-bc-line'}`}
             >
               {c}
             </button>
           ))}
         </div>
       )}
-      {item.type !== 'answer' && (
+      {type !== 'answer' && (
         <input
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
+          value={f.title}
+          onChange={(e) => d.edit({ title: e.target.value })}
+          onBlur={(e) => d.leave(e, 'title')}
           aria-label="Title"
           maxLength={500}
           className="bc-input bc-title text-[26px]"
         />
       )}
-      {(item.type === 'link' || item.type === 'door' || item.type === 'schedule_entry') && (
+      {LINKED.includes(type) && (
         <input
-          value={url}
-          onChange={(e) => setUrl(e.target.value)}
-          aria-label={item.type === 'schedule_entry' ? 'Join link' : 'Address'}
+          value={f.url}
+          onChange={(e) => d.edit({ url: e.target.value })}
+          onBlur={(e) => d.leave(e, 'url')}
+          aria-label={type === 'schedule_entry' ? 'Join link' : 'Address'}
           maxLength={500}
-          placeholder={item.type === 'schedule_entry' ? 'Join link (Zoom, Meet…), optional' : ''}
+          placeholder={type === 'schedule_entry' ? 'Join link (Zoom, Meet…), optional' : ''}
           className="bc-input mt-3"
         />
       )}
-      {item.type !== 'todolist_group' && item.type !== 'question' && (
+      {type !== 'todolist_group' && type !== 'question' && (
         <textarea
-          value={body}
-          onChange={(e) => setBody(e.target.value)}
+          ref={body}
+          value={f.body}
+          onChange={(e) => d.edit({ body: e.target.value })}
+          onBlur={(e) => d.leave(e, 'body')}
           aria-label="Body"
-          rows={item.type === 'message' || item.type === 'document' ? 12 : 5}
+          rows={type === 'message' || type === 'document' ? 12 : 5}
           maxLength={20000}
           placeholder="Markdown works"
           className="bc-input mt-3 text-[17px]"
         />
       )}
-      {['todolist', 'todolist_group', 'document', 'link'].includes(item.type) && (
+      {COLOURED.includes(type) && (
         <div className="mt-3">
-          <ColorPicker value={color} onChange={setColor} />
+          <ColorPicker value={f.color} onChange={(color) => pick({ color })} />
         </div>
       )}
-      <div className="sticky top-2 mt-3 flex gap-2">
-        <button type="submit" className="bc-btn bc-btn-primary" disabled={item.type !== 'answer' && !title.trim()}>
-          Save changes
+      {d.conflict && <ConflictNote onUseTheirs={d.useTheirs} onKeepMine={d.keepMine} />}
+      <div className="sticky top-2 mt-3 flex flex-wrap items-center gap-2">
+        <button type="submit" className="bc-btn bc-btn-primary">
+          Close
         </button>
-        <button type="button" className="bc-btn" onClick={onCancel}>
-          Cancel
-        </button>
+        <SaveStatus
+          status={d.status}
+          errorMessage={d.error}
+          onRetry={
+            d.retry
+              ? () => {
+                  if (d.error === POSTED_MEANWHILE) accepted.current = true;
+                  void d.save();
+                }
+              : undefined
+          }
+          onDiscard={() => {
+            d.discard();
+            onClose();
+          }}
+        />
       </div>
     </form>
   );
 }
 
-/** An event's when, repeat, join link and circle, each saved as it changes. */
-function EventFields({ item, save }: { item: Item; save: (f: ItemFields) => void }) {
+/** A small draft's trouble: a clash to settle, or a refused or lost save to try again. */
+function Unsaved<D>({ d }: { d: Draft<Item, D> }) {
+  return (
+    <>
+      {d.conflict && <ConflictNote onUseTheirs={d.useTheirs} onKeepMine={d.keepMine} />}
+      {d.error && (
+        <SaveStatus
+          status={d.status}
+          errorMessage={d.error}
+          className="block"
+          onRetry={d.retry ? () => void d.save() : undefined}
+        />
+      )}
+    </>
+  );
+}
+
+interface EventForm {
+  dates: { starts_on: string; ends_on: string };
+  all_day: boolean;
+  starts_at: string;
+  ends_at: string;
+  repeat: string;
+  repeat_until: string;
+  highlighted: boolean;
+}
+
+/** An event's when, repeat, join link and circle: dates and times saved on leaving them (a date
+ *  input reports a whole date after each digit of the year), the rest at once. */
+function EventFields({ item, onSaved }: { item: Item; onSaved: () => void }) {
+  const d = useDraft<Item, EventForm>(`item:${item.id}:event`, {
+    record: item,
+    open: (r) => ({
+      dates: { starts_on: r.starts_on ?? '', ends_on: r.due_on ?? '' },
+      all_day: r.all_day ?? true,
+      starts_at: r.starts_at ?? '',
+      ends_at: r.ends_at ?? '',
+      repeat: r.repeat ?? '',
+      repeat_until: r.repeat_until ?? '',
+      highlighted: !!r.highlighted,
+    }),
+    payload: (f) => ({
+      dates: f.dates.starts_on ? { starts_on: f.dates.starts_on, ends_on: f.dates.ends_on || null } : undefined,
+      all_day: f.all_day,
+      starts_at: f.starts_at || null,
+      ends_at: f.ends_at || null,
+      repeat: f.repeat || null,
+      repeat_until: f.repeat_until || null,
+      highlighted: f.highlighted,
+    }),
+    // The start and end travel together and name the version: sent over an end somebody else
+    // just changed, they would put the old one back.
+    write: (fields, latest) => {
+      const { dates, ...rest } = fields;
+      return updateItem(
+        latest.id,
+        dates ? { ...rest, ...(dates as ItemFields), version: latest.version } : (rest as ItemFields),
+      );
+    },
+    reload: async (latest) => (await getItem(latest.id)).recording,
+    group: `item:${item.id}`,
+    onSaved,
+  });
+  const f = d.draft;
+  const pick = (patch: Partial<EventForm>) => {
+    d.edit(patch);
+    void d.save(...Object.keys(patch));
+  };
   return (
     <>
       <Field label="When">
         <div className="flex flex-wrap items-center gap-2">
           <input
             type="date"
-            value={item.starts_on ?? ''}
+            value={f.dates.starts_on}
             aria-label="Starts"
             className="bc-input w-auto py-1"
-            onChange={(e) =>
-              e.target.value &&
-              save({
-                starts_on: e.target.value,
-                ...(item.due_on && item.due_on < e.target.value ? { ends_on: e.target.value } : {}),
-              })
-            }
+            onChange={(e) => {
+              const start = e.target.value;
+              // An end before the new start moves with it.
+              const end = f.dates.ends_on && start && f.dates.ends_on < start ? start : f.dates.ends_on;
+              d.edit({ dates: { starts_on: start, ends_on: end } });
+            }}
+            onBlur={(e) => d.leave(e, 'dates')}
           />
           <span className="text-bc-subtle">to</span>
           <input
             type="date"
-            value={item.due_on ?? ''}
-            min={item.starts_on ?? undefined}
+            value={f.dates.ends_on}
+            min={f.dates.starts_on || undefined}
             aria-label="Ends"
             className="bc-input w-auto py-1"
-            onChange={(e) => save({ ends_on: e.target.value || null })}
+            onChange={(e) => d.edit({ dates: { ...f.dates, ends_on: e.target.value } })}
+            onBlur={(e) => d.leave(e, 'dates')}
           />
           <label className="flex items-center gap-1.5 text-[15px]">
             <input
               type="checkbox"
               className="bc-checkbox"
-              checked={item.all_day ?? true}
+              checked={f.all_day}
               onChange={(e) =>
-                save(
+                pick(
                   e.target.checked
-                    ? { all_day: true, starts_at: null, ends_at: null }
+                    ? { all_day: true, starts_at: '', ends_at: '' }
                     : { all_day: false, starts_at: '09:00', ends_at: '10:00' },
                 )
               }
             />
             All day
           </label>
-          {!item.all_day && (
+          {!f.all_day && (
             <>
               <input
                 type="time"
-                value={item.starts_at ?? ''}
+                value={f.starts_at}
                 aria-label="From"
                 className="bc-input w-auto py-1"
-                onChange={(e) => save({ starts_at: e.target.value || null })}
+                onChange={(e) => d.edit({ starts_at: e.target.value })}
+                onBlur={(e) => d.leave(e, 'starts_at')}
               />
               <span>–</span>
               <input
                 type="time"
-                value={item.ends_at ?? ''}
+                value={f.ends_at}
                 aria-label="Until"
                 className="bc-input w-auto py-1"
-                onChange={(e) => save({ ends_at: e.target.value || null })}
+                onChange={(e) => d.edit({ ends_at: e.target.value })}
+                onBlur={(e) => d.leave(e, 'ends_at')}
               />
             </>
           )}
         </div>
+        <Unsaved d={d} />
       </Field>
       <Field label="Repeats">
         <div className="flex flex-wrap items-center gap-2">
           <select
-            value={item.repeat ?? ''}
+            value={f.repeat}
             aria-label="Repeat"
             className="bc-input w-auto py-1"
-            onChange={(e) => save({ repeat: e.target.value || null })}
+            onChange={(e) => pick({ repeat: e.target.value })}
           >
             {REPEATS.map(([v, l]) => (
               <option key={v} value={v}>
@@ -401,15 +543,16 @@ function EventFields({ item, save }: { item: Item; save: (f: ItemFields) => void
               </option>
             ))}
           </select>
-          {item.repeat && (
+          {f.repeat && (
             <>
               <span className="text-bc-subtle">until</span>
               <input
                 type="date"
-                value={item.repeat_until ?? ''}
+                value={f.repeat_until}
                 aria-label="Repeat until"
                 className="bc-input w-auto py-1"
-                onChange={(e) => save({ repeat_until: e.target.value || null })}
+                onChange={(e) => d.edit({ repeat_until: e.target.value })}
+                onBlur={(e) => d.leave(e, 'repeat_until')}
               />
             </>
           )}
@@ -429,11 +572,99 @@ function EventFields({ item, save }: { item: Item; save: (f: ItemFields) => void
           <input
             type="checkbox"
             className="bc-checkbox"
-            checked={!!item.highlighted}
-            onChange={(e) => save({ highlighted: e.target.checked })}
+            checked={f.highlighted}
+            onChange={(e) => pick({ highlighted: e.target.checked })}
           />
           Circle it on the calendar
         </label>
+      </Field>
+    </>
+  );
+}
+
+interface TodoForm {
+  starts_on: string;
+  due_on: string;
+  assignee_ids: PersonId[];
+  repeat: string;
+}
+
+/** A to-do's people, dates and repeat: people and repeat saved at once, a date on leaving it.
+ *  They send no version, as before: the last write wins. */
+function TodoFields({ item, onSaved }: { item: Item; onSaved: () => void }) {
+  const { reload: reloadPeople } = usePeople();
+  const d = useDraft<Item, TodoForm>(`item:${item.id}:todo`, {
+    record: item,
+    open: (r) => ({
+      starts_on: r.starts_on ?? '',
+      due_on: r.due_on ?? '',
+      assignee_ids: r.assignees.map((p) => p.id),
+      repeat: r.repeat ?? '',
+    }),
+    payload: (f) => ({
+      starts_on: f.starts_on || null,
+      due_on: f.due_on || null,
+      assignee_ids: f.assignee_ids,
+      repeat: f.repeat || null,
+    }),
+    write: (fields, latest) => updateItem(latest.id, fields),
+    // The server names each person by id ("me" too): show what it kept.
+    settle: (_, sent) => ('assignee_ids' in sent ? ['assignee_ids'] : []),
+    group: `item:${item.id}`,
+    onSaved,
+  });
+  const f = d.draft;
+  return (
+    <>
+      <Field label="Assigned to">
+        <PeoplePicker
+          ids={f.assignee_ids}
+          known={d.latest.assignees}
+          onChange={(ids) => {
+            d.edit({ assignee_ids: ids });
+            void d.save('assignee_ids').then(reloadPeople);
+          }}
+        />
+      </Field>
+      <Field label="Due on">
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="date"
+            value={f.starts_on}
+            aria-label="Starts on"
+            className="bc-input w-auto py-1"
+            onChange={(e) => d.edit({ starts_on: e.target.value })}
+            onBlur={(e) => d.leave(e, 'starts_on')}
+          />
+          <span className="text-bc-subtle">to</span>
+          <input
+            type="date"
+            value={f.due_on}
+            aria-label="Due on"
+            className="bc-input w-auto py-1"
+            onChange={(e) => d.edit({ due_on: e.target.value })}
+            onBlur={(e) => d.leave(e, 'due_on')}
+          />
+        </div>
+        <Unsaved d={d} />
+      </Field>
+      <Field label="Repeats">
+        <select
+          value={f.repeat}
+          aria-label="Repeat"
+          className="bc-input w-auto py-1"
+          onChange={(e) => {
+            d.edit({ repeat: e.target.value });
+            void d.save('repeat');
+          }}
+        >
+          {REPEATS.map(([v, l]) => (
+            <option key={v} value={v}>
+              {l}
+            </option>
+          ))}
+        </select>
+        {f.repeat && <span className="ml-2 text-[14px] text-bc-subtle">Finishing it adds the next one.</span>}
       </Field>
     </>
   );
@@ -446,6 +677,15 @@ function QuestionView({ item, save, reload }: { item: Item; save: (f: ItemFields
   const [answering, setAnswering] = useState(false);
   const [body, setBody] = useState('');
   const [error, setError] = useState('');
+  // The time is saved on leaving it, like a date: what is typed stays until then.
+  const t = useDraft<Item, { time: string }>(`item:${item.id}:time`, {
+    record: item,
+    open: (r) => ({ time: r.time ?? '09:00' }),
+    payload: (f) => ({ time: f.time || undefined }),
+    write: (fields, latest) => updateItem(latest.id, fields),
+    group: `item:${item.id}`,
+    onSaved: reload,
+  });
   const loadAnswers = useCallback(() => {
     getAnswers(item.id).then(setDays, () => {});
   }, [item.id]);
@@ -475,16 +715,22 @@ function QuestionView({ item, save, reload }: { item: Item; save: (f: ItemFields
           {!item.paused && (
             <input
               type="time"
-              value={item.time ?? '09:00'}
+              value={t.draft.time}
               aria-label="Time"
               className="bc-input w-auto py-1"
-              onChange={(e) => e.target.value && save({ time: e.target.value })}
+              onChange={(e) => t.edit({ time: e.target.value })}
+              onBlur={(e) => t.leave(e, 'time')}
             />
           )}
         </div>
+        <Unsaved d={t} />
       </Field>
       <Field label="Who's asked">
-        <PeoplePicker value={item.assignees} onChange={(ids) => save({ assignee_ids: ids })} />
+        <PeoplePicker
+          ids={item.assignees.map((p) => p.id)}
+          known={item.assignees}
+          onChange={(ids) => save({ assignee_ids: ids })}
+        />
       </Field>
       <div className="mt-6">
         {answering ? (
@@ -563,10 +809,13 @@ export function ItemPage() {
   const id = Number(useParams().id);
   const [thread, setThread] = useState<Thread | null>(null);
   const [project, setProject] = useState<Project | null>(null);
-  // The version the open edit form started from, or null when it is closed. A refresh moves
-  // `item.version` on while the form still holds the text typed over the old one.
-  const [editing, setEditing] = useState<number | null>(null);
+  const [editing, setEditing] = useState(false);
   const [moving, setMoving] = useState<'move' | 'copy' | null>(null);
+  // From an action (completing, copying, moving, posting, archiving) until its answer: a
+  // repeating to-do is copied, subtasks and all, from what is saved, so what is typed here is
+  // saved first and nothing more can be typed until then.
+  const [locked, setLocked] = useState(false);
+  const busy = useRef(false);
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
   const [quietHere, setQuietHere] = useState(false); // "Don't notify me" on this item
@@ -644,30 +893,39 @@ export function ItemPage() {
   if (tool) crumbs.push({ label: toolEntry?.title ?? TOOL_NAME[tool], to: `/p/${item.board_id}/${TOOL_PATH[tool]}` });
   for (const a of thread.ancestors) crumbs.push({ label: a.title, to: `/i/${a.id}` });
 
-  const save = async (fields: ItemFields) => {
+  // The edit form, the to-do's or event's fields and the subtasks: what an action saves first.
+  const group = `item:${id}`;
+  const lock = (on: boolean) => {
+    busy.current = on;
+    setLocked(on);
+  };
+  /** Save what is typed here, then `act`, with the page held until its answer. */
+  const first = async (act: () => Promise<boolean>) => {
+    if (busy.current) return false;
+    lock(true);
+    setNote('');
     try {
-      await updateItem(id, { ...fields, version: editing ?? item.version });
-      setEditing(null);
-      setNote('');
-      load();
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 409) {
-        // The form stays open with the text typed; Save again replaces their change, Cancel shows it.
-        setNote(
-          'Someone (maybe your AI) changed this while you were editing. Your text is still here: Save again to replace their change, or Cancel to see it.',
-        );
-        try {
-          const latest = await getItem(id);
-          setThread(latest);
-          // Unless Cancel was pressed meanwhile.
-          setEditing((open) => (open === null ? null : latest.recording.version));
-        } catch {
-          load();
-        }
-      } else {
-        setNote(apiErrorMessage(e, 'Could not save.'));
-      }
+      if (await flushDrafts(group)) return await act();
+      setNote(UNSAVED_FIRST);
+      return false;
+    } finally {
+      lock(false);
     }
+  };
+  // Move and Copy keep the page held while their dialog is open: they act on what is saved.
+  const openMoving = async (mode: 'move' | 'copy') => {
+    if (busy.current) return;
+    lock(true);
+    setNote('');
+    if (await flushDrafts(group)) setMoving(mode);
+    else {
+      setNote(UNSAVED_FIRST);
+      lock(false);
+    }
+  };
+  const endMoving = () => {
+    setMoving(null);
+    lock(false);
   };
   // A field saved as it changes (an event's dates, a question's schedule).
   const quick = async (fields: ItemFields) => {
@@ -679,14 +937,15 @@ export function ItemPage() {
     }
   };
   const setStatus = async (status: Item['status'], message: string) => {
-    await updateItem(id, { status });
-    setNote(message);
-    load();
-  };
-  const assign = async (ids: (number | string)[]) => {
-    await updateItem(id, { assignee_ids: ids });
-    reloadPeople();
-    load();
+    try {
+      await updateItem(id, { status });
+      setNote(message);
+      load();
+      return true;
+    } catch (e) {
+      setNote(apiErrorMessage(e, 'Could not change that.'));
+      return false;
+    }
   };
   const kids = thread.children ?? [];
   if (item.type === 'checklist') {
@@ -730,7 +989,7 @@ export function ItemPage() {
                 🔖 {item.bookmarked ? 'Bookmarked' : 'Bookmark'}
               </button>
               {item.status !== 'trashed' && (
-                <button type="button" className="bc-btn bc-btn-sm" onClick={() => setEditing(item.version)}>
+                <button type="button" className="bc-btn bc-btn-sm" disabled={locked} onClick={() => setEditing(true)}>
                   Edit
                 </button>
               )}
@@ -763,12 +1022,12 @@ export function ItemPage() {
                   {
                     label: 'Move…',
                     hidden: !MOVABLE.has(item.type) || item.status !== 'active',
-                    onClick: () => setMoving('move'),
+                    onClick: () => void openMoving('move'),
                   },
                   {
                     label: 'Copy…',
                     hidden: !MOVABLE.has(item.type) || item.status === 'trashed',
-                    onClick: () => setMoving('copy'),
+                    onClick: () => void openMoving('copy'),
                   },
                   { label: 'View the change log', onClick: () => navigate(`/activity?item=${id}`) },
                   { label: 'View the activity', onClick: () => navigate(`/activity?project=${item.board_id}`) },
@@ -801,14 +1060,18 @@ export function ItemPage() {
                     label: 'Archive',
                     hidden: item.status !== 'active',
                     onClick: () =>
-                      void setStatus('archived', 'Archived. It is out of the way, and Restore brings it back.'),
+                      void first(() =>
+                        setStatus('archived', 'Archived. It is out of the way, and Restore brings it back.'),
+                      ),
                   },
                   {
                     label: 'Put in the trash',
                     danger: true,
                     hidden: item.status === 'trashed' || item.status === 'drafted',
                     onClick: () =>
-                      void setStatus('trashed', 'In the trash. Nothing is ever deleted: Restore brings it back.'),
+                      void first(() =>
+                        setStatus('trashed', 'In the trash. Nothing is ever deleted: Restore brings it back.'),
+                      ),
                   },
                   {
                     label: 'Restore',
@@ -829,9 +1092,9 @@ export function ItemPage() {
           <MoveCopyDialog
             item={item}
             mode={moving}
-            onCancel={() => setMoving(null)}
+            onCancel={endMoving}
             onDone={(made) => {
-              setMoving(null);
+              endMoving();
               if (moving === 'copy') {
                 setNote('Copied. This is the copy.');
                 navigate(`/i/${made.id}`);
@@ -860,7 +1123,15 @@ export function ItemPage() {
             <button
               type="button"
               className="bc-btn bc-btn-primary bc-btn-sm ml-auto"
-              onClick={() => void setStatus('active', 'Posted.')}
+              disabled={locked}
+              // What is typed is saved first; the form then closes on the posted message.
+              onClick={() =>
+                void first(async () => {
+                  if (!(await setStatus('active', 'Posted.'))) return false;
+                  setEditing(false);
+                  return true;
+                })
+              }
             >
               Post this message
             </button>
@@ -875,9 +1146,15 @@ export function ItemPage() {
           </p>
         )}
 
-        <article className="mx-auto max-w-3xl">
-          {editing !== null ? (
-            <EditForm item={item} onSave={save} onCancel={() => setEditing(null)} />
+        <fieldset disabled={locked} className="mx-auto min-w-0 max-w-3xl">
+          {editing ? (
+            <EditForm
+              item={item}
+              onClose={() => {
+                setEditing(false);
+                load();
+              }}
+            />
           ) : (
             <>
               <header>
@@ -888,7 +1165,18 @@ export function ItemPage() {
                       className="bc-checkbox mt-3 scale-125"
                       checked={item.completed}
                       aria-label="Completed"
-                      onChange={() => void completeItem(id, !item.completed).then(load)}
+                      onChange={() =>
+                        void first(async () => {
+                          try {
+                            await completeItem(id, !item.completed);
+                          } catch (e) {
+                            setNote(apiErrorMessage(e, 'Could not save that.'));
+                            return false;
+                          }
+                          load();
+                          return true;
+                        })
+                      }
                     />
                     <h1
                       className={`bc-title text-[26px] sm:text-[30px] ${item.completed ? 'text-bc-subtle line-through' : ''}`}
@@ -965,16 +1253,12 @@ export function ItemPage() {
 
               {item.type === 'schedule_entry' && (
                 <div className="mt-4">
-                  <EventFields item={item} save={(f) => void quick(f)} />
+                  <EventFields item={item} onSaved={load} />
                   <Field label="Notes">
                     {item.body ? (
                       <Body text={item.body} />
                     ) : (
-                      <button
-                        type="button"
-                        className="text-[15px] text-bc-faint"
-                        onClick={() => setEditing(item.version)}
-                      >
+                      <button type="button" className="text-[15px] text-bc-faint" onClick={() => setEditing(true)}>
                         Add notes…
                       </button>
                     )}
@@ -986,62 +1270,12 @@ export function ItemPage() {
 
               {item.type === 'todo' && (
                 <div className="mt-4">
-                  <Field label="Assigned to">
-                    <PeoplePicker value={item.assignees} onChange={(ids) => void assign(ids)} />
-                  </Field>
-                  <Field label="Due on">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <input
-                        type="date"
-                        value={item.starts_on ?? ''}
-                        aria-label="Starts on"
-                        className="bc-input w-auto py-1"
-                        onChange={(e) =>
-                          void updateItem(id, { starts_on: e.target.value || null })
-                            .then(load)
-                            .catch((err) => setNote(apiErrorMessage(err, 'Could not save the date.')))
-                        }
-                      />
-                      <span className="text-bc-subtle">to</span>
-                      <input
-                        type="date"
-                        value={item.due_on ?? ''}
-                        aria-label="Due on"
-                        className="bc-input w-auto py-1"
-                        onChange={(e) =>
-                          void updateItem(id, { due_on: e.target.value || null })
-                            .then(load)
-                            .catch((err) => setNote(apiErrorMessage(err, 'Could not save the date.')))
-                        }
-                      />
-                    </div>
-                  </Field>
-                  <Field label="Repeats">
-                    <select
-                      value={item.repeat ?? ''}
-                      aria-label="Repeat"
-                      className="bc-input w-auto py-1"
-                      onChange={(e) => void quick({ repeat: e.target.value || null })}
-                    >
-                      {REPEATS.map(([v, l]) => (
-                        <option key={v} value={v}>
-                          {l}
-                        </option>
-                      ))}
-                    </select>
-                    {item.repeat && (
-                      <span className="ml-2 text-[14px] text-bc-subtle">Finishing it adds the next one.</span>
-                    )}
-                  </Field>
+                  <TodoFields item={item} onSaved={load} />
                   <Field label="Notes">
                     {item.body ? (
                       <Body text={item.body} />
                     ) : (
-                      <button
-                        type="button"
-                        className="text-[15px] text-bc-faint"
-                        onClick={() => setEditing(item.version)}
-                      >
+                      <button type="button" className="text-[15px] text-bc-faint" onClick={() => setEditing(true)}>
                         Add extra details or attach a link…
                       </button>
                     )}
@@ -1052,10 +1286,6 @@ export function ItemPage() {
                       steps={kids}
                       reload={() => {
                         setNote('');
-                        load();
-                      }}
-                      onConflict={() => {
-                        setNote(SUBTASK_CHANGED);
                         load();
                       }}
                     />
@@ -1150,7 +1380,7 @@ export function ItemPage() {
               onRemoveBoost={(b) => removeBoost(b).then(load)}
             />
           )}
-        </article>
+        </fieldset>
       </Perma>
     </ProjectsShell>
   );

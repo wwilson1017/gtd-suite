@@ -51,7 +51,7 @@ import { TriageCard } from './components/TriageCard';
 import { TodoEditSheet } from './components/TodoEditSheet';
 import { UndoPill } from './components/UndoPill';
 import { resetInboxFocus, useInboxFocus, useRowActions, useTodosChanged } from './hooks';
-import { resetToasts, useToasts } from './toast';
+import { resetToasts, useToasts } from '../../shared/toast/toast';
 import type { Todo } from './types';
 import { UNDO_WINDOW_MS, queueUndo, resetUndoQueue } from './undoQueue';
 
@@ -136,6 +136,14 @@ function setValue(el: HTMLSelectElement | HTMLInputElement, value: string) {
     el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }));
   });
 }
+
+/** The server's answers to writes on `item`: the stored row, each write's fields on top of
+ *  the last. The editors keep the answer as the todo's latest row (its title names an undo
+ *  row, its status and context decide one), so it has to be this todo's, not the suite's BASE. */
+const echo = (item: Todo) => {
+  let row = item;
+  updateTodoMock.mockImplementation(async (_id: number, fields: Partial<Todo>) => (row = { ...row, ...fields }));
+};
 
 const renderPill = () =>
   act(() => {
@@ -382,7 +390,7 @@ describe('the other two mark-done surfaces', () => {
       ['Delete ✕', 'dropped', 'Undo deleting “old errand”'],
     ] as const) {
       const item = todo({ id: 73, title: 'old errand', status: 'inbox' });
-      updateTodoMock.mockResolvedValue({ ...item, status });
+      echo(item);
       await act(async () => {
         root.render(
           <>
@@ -421,7 +429,7 @@ describe('the other two mark-done surfaces', () => {
     const status = container.querySelector<HTMLSelectElement>('#tgtd-status');
     if (!status) throw new Error('no status select');
     setValue(status, 'done');
-    await clickAsync(button('Save'));
+    await clickAsync(button('Close'));
 
     expect(rows()).toHaveLength(1);
     await clickAsync(undoFor('renew passport'));
@@ -430,7 +438,7 @@ describe('the other two mark-done surfaces', () => {
 
   it('the edit sheet’s Done button saves the edits, completes the todo and queues the undo', async () => {
     const item = todo({ id: 75, title: 'renew passport', status: 'waiting_for' });
-    updateTodoMock.mockResolvedValue({ ...item, status: 'done' });
+    echo(item);
     const onClose = vi.fn();
     await act(async () => {
       root.render(
@@ -444,11 +452,12 @@ describe('the other two mark-done surfaces', () => {
     setValue(container.querySelector<HTMLInputElement>('#tgtd-due')!, '2026-09-01');
     await clickAsync(button('Done ✓'));
 
-    expect(updateTodoMock).toHaveBeenCalledTimes(1);
-    expect(updateTodoMock).toHaveBeenCalledWith(
-      75,
-      expect.objectContaining({ status: 'done', due_date: '2026-09-01' }),
-    );
+    // The edit is saved first, then the completion: a completion refused (or an edit refused)
+    // never leaves the todo half done, and a repeat is made from the saved row.
+    expect(updateTodoMock.mock.calls).toEqual([
+      [75, { due_date: '2026-09-01' }],
+      [75, { status: 'done' }],
+    ]);
     expect(onClose).toHaveBeenCalled();
     await clickAsync(undoFor('renew passport'));
     expect(updateTodoMock).toHaveBeenLastCalledWith(75, { status: 'waiting_for' });
@@ -459,7 +468,8 @@ describe('the other two mark-done surfaces', () => {
       await act(async () => {
         root.render(<TodoEditSheet todo={item} projects={[]} contexts={[]} onClose={() => {}} onSaved={() => {}} />);
       });
-      expect(findButton('Cancel')).toBeTruthy();
+      // A new todo keeps Cancel; an existing one saves as you go and has Close.
+      expect(findButton(item ? 'Close' : 'Cancel')).toBeTruthy();
       expect(findButton('Done ✓')).toBeUndefined();
     }
   });
@@ -472,7 +482,7 @@ describe('a pending undo is invalidated by any later status write', () => {
 
   it('the edit sheet moving a done todo elsewhere drops its pending undo', async () => {
     const item = todo({ id: 73, title: 'moved on', status: 'someday_maybe' });
-    updateTodoMock.mockResolvedValue({ ...item, status: 'done' });
+    echo({ ...item, status: 'done' });
 
     // Completed from a list a moment ago...
     act(() => {
@@ -497,7 +507,7 @@ describe('a pending undo is invalidated by any later status write', () => {
     const status = container.querySelector<HTMLSelectElement>('#tgtd-status');
     if (!status) throw new Error('no status select');
     setValue(status, 'waiting_for');
-    await clickAsync(button('Save'));
+    await clickAsync(button('Close'));
 
     // The offer is gone; nothing can now overwrite the status just chosen.
     expect(pill()).toBeNull();
@@ -555,10 +565,11 @@ describe('settle-stage fixes', () => {
   });
 
   it('records the repeat rule the completion actually ran under, not the pre-edit one', async () => {
-    // Setting done and ADDING recurrence in one save: the backend spawns from the
-    // post-update row, so undo must warn about the successor it really created.
+    // Setting done and ADDING recurrence in one sitting (the rule saves at once, the status
+    // on Close): the backend spawns from the post-update row, so undo must warn about the
+    // successor it really created.
     const item = todo({ id: 92, title: 'water the plants', status: 'next_action', repeat: '' });
-    updateTodoMock.mockResolvedValue({ ...item, status: 'done', repeat: 'weekly' });
+    echo(item);
     await act(async () => {
       root.render(
         <>
@@ -573,7 +584,7 @@ describe('settle-stage fixes', () => {
     const statusSel = container.querySelector<HTMLSelectElement>('#tgtd-status');
     if (!statusSel) throw new Error('no status select');
     setValue(statusSel, 'done');
-    await clickAsync(button('Save'));
+    await clickAsync(button('Close'));
 
     await clickAsync(undoFor('water the plants'));
 
@@ -685,6 +696,7 @@ function TriageHarness({ item, contexts }: { item: Todo; contexts: string[] }) {
 
 describe('filing an inbox item under a context', () => {
   const renderTriage = async (item: Todo, contexts: string[]) => {
+    echo(item);
     await act(async () => {
       root.render(<TriageHarness item={item} contexts={contexts} />);
     });
@@ -831,9 +843,11 @@ describe('the edit sheet and a pending filing undo', () => {
   // Correctness found this: the drop guard read `status !== 'done'`, which was an
   // accurate stand-in for "the status moved" only while every queued row sat AT
   // done. An inbox-filing row sits at a non-done status, so an unrelated save inside the
-  // window matched it and silently cancelled an undo still on screen.
-  it('survives an unrelated edit that resubmits the same status', async () => {
+  // window matched it and silently cancelled an undo still on screen. The sheet now sends only
+  // what changed, so the status is not resubmitted at all; the row must still survive.
+  it('survives an unrelated edit that leaves the status alone', async () => {
     const item = todo({ id: 101, title: 'sweep the dock', status: 'next_action', context: '@work' });
+    echo(item);
     await act(async () => {
       root.render(<SheetHarness item={item} />);
     });
@@ -845,15 +859,9 @@ describe('the edit sheet and a pending filing undo', () => {
     // Touch something that is not the status at all.
     const title = container.querySelector<HTMLInputElement>('#tgtd-title')!;
     setValue(title, 'sweep the dock properly');
-    await clickAsync(button('Save'));
+    await clickAsync(button('Close'));
 
-    expect(updateTodoMock).toHaveBeenLastCalledWith(
-      101,
-      expect.objectContaining({
-        title: 'sweep the dock properly',
-        status: 'next_action',
-      }),
-    );
+    expect(updateTodoMock).toHaveBeenLastCalledWith(101, { title: 'sweep the dock properly' });
     // Still offered, and still offering to put the filing back.
     expect(rows()).toHaveLength(1);
     await clickAsync(undoFiledFor('sweep the dock'));
@@ -864,6 +872,7 @@ describe('the edit sheet and a pending filing undo', () => {
     // The half the guard exists for: undoing after this would overwrite the
     // destination the user has just deliberately chosen.
     const item = todo({ id: 102, title: 'chase the invoice', status: 'next_action', context: '@calls' });
+    echo(item);
     await act(async () => {
       root.render(<SheetHarness item={item} />);
     });
@@ -873,7 +882,7 @@ describe('the edit sheet and a pending filing undo', () => {
     expect(rows()).toHaveLength(1);
 
     setValue(statusSelect(), 'waiting_for');
-    await clickAsync(button('Save'));
+    await clickAsync(button('Close'));
 
     expect(pill()).toBeNull();
   });
@@ -882,6 +891,7 @@ describe('the edit sheet and a pending filing undo', () => {
     // TriageCard's Edit button opens THIS sheet on the item being triaged, so it
     // is the second way out of the inbox and carries the same mis-click.
     const item = todo({ id: 103, title: 'book the dentist', status: 'inbox', context: '' });
+    echo(item);
     await act(async () => {
       root.render(<SheetHarness item={item} contexts={['@calls']} />);
     });
@@ -889,7 +899,7 @@ describe('the edit sheet and a pending filing undo', () => {
     const ctx = container.querySelector<HTMLSelectElement>('#tgtd-context')!;
     setValue(ctx, '0'); // @calls
     setValue(statusSelect(), 'next_action');
-    await clickAsync(button('Save'));
+    await clickAsync(button('Close'));
 
     expect(rows()).toHaveLength(1);
     expect(rows()[0].textContent).toContain('Context set');
@@ -985,6 +995,7 @@ describe('a later context choice and a pending row', () => {
     // The sheet sees the row AFTER the filing; the queued entry was built from the
     // row before it, which is what undo would put back.
     const item = todo({ id: 121, title: 'order the belts', status: 'next_action', context: '@calls' });
+    echo(item);
     await act(async () => {
       root.render(<SheetHarness item={item} contexts={['@calls', '@errands']} />);
     });
@@ -996,15 +1007,10 @@ describe('a later context choice and a pending row', () => {
     // Status untouched; only the context moves.
     const ctx = container.querySelector<HTMLSelectElement>('#tgtd-context')!;
     setValue(ctx, '1'); // @errands
-    await clickAsync(button('Save'));
+    await clickAsync(button('Close'));
 
-    expect(updateTodoMock).toHaveBeenLastCalledWith(
-      121,
-      expect.objectContaining({
-        context: '@errands',
-        status: 'next_action',
-      }),
-    );
+    // A pick saves at once, and only what changed.
+    expect(updateTodoMock).toHaveBeenLastCalledWith(121, { context: '@errands' });
     // Undoing now would overwrite the context the user just chose.
     expect(pill()).toBeNull();
   });
@@ -1013,6 +1019,7 @@ describe('a later context choice and a pending row', () => {
     // A completion row puts back the status and nothing else, so a context edit
     // does not move the todo off where marking it done left it.
     const item = todo({ id: 122, title: 'shred the box', status: 'done', context: '@home' });
+    echo(item);
     await act(async () => {
       root.render(<SheetHarness item={item} contexts={['@home', '@work']} />);
     });
@@ -1023,7 +1030,7 @@ describe('a later context choice and a pending row', () => {
 
     const ctx = container.querySelector<HTMLSelectElement>('#tgtd-context')!;
     setValue(ctx, '1'); // @work
-    await clickAsync(button('Save'));
+    await clickAsync(button('Close'));
 
     expect(rows()).toHaveLength(1);
     await clickAsync(undoFor('shred the box'));

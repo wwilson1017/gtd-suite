@@ -5,6 +5,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import SearchInput from '../../shared/search/SearchInput';
+import { Toasts } from '../../shared/toast/Toasts';
 import { AppBar } from '../todo-gtd/components/AppBar';
 import { NextStepButton, SettingsGear } from '../todo-gtd/settings/HeaderSetup';
 import { Mark } from './Mark';
@@ -75,6 +76,7 @@ export function BrainShell({ title, children, live = false }: { title?: string; 
         {q.trim() && <SearchResults q={q.trim()} onOpen={() => setQ('')} />}
         <div hidden={!!q.trim()}>{children}</div>
       </main>
+      <Toasts />
     </div>
   );
 }

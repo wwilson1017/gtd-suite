@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import type { FocusEvent } from 'react';
+import { useDraft } from '../../../shared/autosave/useDraft';
 import { updateProject } from '../api';
-import { toast } from '../toast';
 import type { TodoProject } from '../types';
 import { withOwnArea } from '../util';
 
@@ -19,7 +19,7 @@ const fieldCls =
   'min-w-0 rounded-lg border border-line bg-cream px-2 py-1.5 text-sm text-charcoal placeholder:text-muted focus:border-brand focus:outline-none disabled:opacity-50';
 
 /** Area, purpose and outcome as plain controlled inputs. `onCommit` fires when a
- *  value is settled: on blur for the text fields, at once for the area. */
+ *  value is settled: on blur for the text fields (with the blur), at once for the area. */
 export function ProjectFields({
   values,
   areas,
@@ -31,7 +31,7 @@ export function ProjectFields({
   areas: Area[];
   disabled?: boolean;
   onChange: (next: ProjectFieldValues) => void;
-  onCommit?: (next: ProjectFieldValues) => void;
+  onCommit?: (field: keyof ProjectFieldValues, blur?: FocusEvent<HTMLElement>) => void;
 }) {
   return (
     <div className="grid w-full gap-2 sm:grid-cols-2" data-project-fields>
@@ -42,7 +42,7 @@ export function ProjectFields({
         onChange={(e) => {
           const next = { ...values, area_id: e.target.value ? Number(e.target.value) : null };
           onChange(next);
-          onCommit?.(next);
+          onCommit?.('area_id');
         }}
         className={`${fieldCls} sm:col-span-2`}
       >
@@ -61,7 +61,7 @@ export function ProjectFields({
           value={values[f]}
           disabled={disabled}
           onChange={(e) => onChange({ ...values, [f]: e.target.value })}
-          onBlur={() => onCommit?.(values)}
+          onBlur={(e) => onCommit?.(f, e)}
           className={fieldCls}
         />
       ))}
@@ -75,8 +75,9 @@ const valuesOf = (p: TodoProject): ProjectFieldValues => ({
   outcome: p.outcome ?? '',
 });
 
-/** The same fields bound to an EXISTING project: each settled change is written to
- *  the project itself. `onSaved` lets the caller refresh its cached project list. */
+/** The same fields bound to an EXISTING project, saved as they settle: the area at once,
+ *  purpose and outcome on leaving (and when the card goes). `onSaved` lets the caller
+ *  refresh its cached project list. */
 export function ProjectDetails({
   project,
   areas,
@@ -88,34 +89,29 @@ export function ProjectDetails({
   disabled?: boolean;
   onSaved: () => void;
 }) {
-  const saved = valuesOf(project);
-  const [draft, setDraft] = useState(saved);
-  // Re-seed, during render, only the fields whose SAVED value moved (our own write
-  // echoing back, or an edit made elsewhere) — never a field still being typed in,
-  // which is one whose draft no longer matches what it was last seeded with.
-  const [seeded, setSeeded] = useState(saved);
-  const moved = (Object.keys(saved) as (keyof ProjectFieldValues)[]).filter((k) => saved[k] !== seeded[k]);
-  if (moved.length > 0) {
-    setSeeded(saved);
-    setDraft((d) => ({
-      ...d,
-      ...Object.fromEntries(moved.filter((k) => d[k] === seeded[k]).map((k) => [k, saved[k]])),
-    }));
-  }
-
-  const commit = (next: ProjectFieldValues) => {
-    const changed = Object.fromEntries(
-      (Object.keys(next) as (keyof ProjectFieldValues)[]).filter((k) => next[k] !== saved[k]).map((k) => [k, next[k]]),
-    );
-    if (Object.keys(changed).length === 0) return;
-    updateProject(project.id, changed)
-      .then(onSaved)
-      .catch((e) => {
-        toast.error(e instanceof Error ? e.message : 'Could not save the project.');
-      });
-  };
-
+  const d = useDraft(`project:${project.id}`, {
+    record: project,
+    open: valuesOf,
+    payload: (v: ProjectFieldValues) => ({ ...v }),
+    write: (fields, latest) => updateProject(latest.id, fields),
+    onSaved,
+  });
   const options = withOwnArea(areas, project.area_id, project.area_name);
 
-  return <ProjectFields values={draft} areas={options} disabled={disabled} onChange={setDraft} onCommit={commit} />;
+  return (
+    <>
+      <ProjectFields
+        values={d.draft}
+        areas={options}
+        disabled={disabled}
+        onChange={d.edit}
+        onCommit={(field, blur) => (blur ? d.leave(blur, field) : void d.save(field))}
+      />
+      {d.error && (
+        <p role="alert" className="mt-1 text-sm text-brand-ink">
+          {d.error}
+        </p>
+      )}
+    </>
+  );
 }

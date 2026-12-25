@@ -43,6 +43,26 @@ function hasKey(detail: unknown, key: string): boolean {
   return typeof detail === 'object' && detail !== null && key in detail;
 }
 
+/** Set from pagehide to pageshow: a write sent now must outlive the page. */
+let leaving = false;
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => (leaving = true));
+  window.addEventListener('pageshow', () => (leaving = false));
+}
+
+/** A write sent while the page is hidden or closing goes out with keepalive, which the
+ *  browser finishes after the page is gone. Keepalive bodies share a 64 KB budget. */
+function keepalive(options: RequestInit): boolean {
+  const hidden = leaving || (typeof document !== 'undefined' && document.visibilityState === 'hidden');
+  const body = options.body;
+  return (
+    hidden &&
+    (options.method ?? 'GET').toUpperCase() !== 'GET' &&
+    typeof body === 'string' &&
+    new TextEncoder().encode(body).length < 60_000
+  );
+}
+
 async function rawFetch<T>(url: string, options: RequestInit = {}, responseType: 'json' | 'blob' = 'json'): Promise<T> {
   const app = url.startsWith(`${TODO_API_BASE}/`);
   const headers: Record<string, string> = {
@@ -51,7 +71,7 @@ async function rawFetch<T>(url: string, options: RequestInit = {}, responseType:
   };
   const pinned = pinnedListId();
   if (app && url !== SESSION_URL && pinned !== null) headers['X-List'] = String(pinned);
-  const res = await fetch(url, { ...options, headers });
+  const res = await fetch(url, { ...options, headers, ...(keepalive(options) && { keepalive: true }) });
   if (!res.ok) {
     let detail: unknown = res.statusText;
     let message = res.statusText;

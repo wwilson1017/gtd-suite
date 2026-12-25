@@ -493,6 +493,7 @@ class BrainPageUpdate(BaseModel):
     format: str | None = Field(default=None, max_length=20)
     status: str | None = Field(default=None, max_length=MAX_SHORT_CHARS)
     version: int | None = None  # with it, a page changed since is a 409
+    allow_visible: bool = False  # the person confirmed taking confidential: true off
 
 
 class BrainResolve(BaseModel):

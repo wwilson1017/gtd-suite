@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMediaQuery, useMenuLayout } from '../../core/theme/menuLayout';
-import { SwipeAway } from '../../shared/swipe/SwipeAway';
 import { AppBar } from './components/AppBar';
 import { QuickAdd } from './components/QuickAdd';
 import { BottomBar, Sidebar, TopMenu } from './components/ShellMenu';
@@ -10,7 +9,7 @@ import { KeepBanner } from './KeepBanner';
 import { PHONE_QUERY, SIDEBAR_QUERY, shellMode, type ListKey } from './menu';
 import { todoPath } from './publicMode';
 import { NextStepButton, SettingsGear } from './settings/HeaderSetup';
-import { dismissToast, useToasts } from './toast';
+import { Toasts } from '../../shared/toast/Toasts';
 import { useTodoMeta } from './useTodoMeta';
 
 /** A page's identity for the shell: one of the menu's lists, or Settings ('connect', the
@@ -37,7 +36,6 @@ export function TodoShell({ active, hideQuickAdd, onAdded, inlineUndo, children 
   const [query, setQuery] = useState('');
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const toasts = useToasts();
   const inboxCount = filters?.status_counts.inbox ?? 0;
   // The list's own name, when it has one, replaces the generic title in the
   // header and in the tab ('Todos' is PublicTodoApp's generic tab title).
@@ -132,34 +130,9 @@ export function TodoShell({ active, hideQuickAdd, onAdded, inlineUndo, children 
 
       {mode === 'phone' && <BottomBar {...menu} />}
 
-      {/* ONE bottom stack for both transient surfaces. Two independently
-          positioned fixed containers would overlap on a phone, and they co-occur
-          by design: undoing a repeating todo fires the reopened-successor toast at
-          the moment the undo pill is showing. Stacking them in a single flex column
-          makes that impossible by construction, and leaves toasts exactly where
-          they were (centered, max-w-sm) while the pill sits bottom-right from `sm`
-          up.
-
-          `pointer-events-none` on the full-width wrapper is mandatory: without it
-          an invisible bar swallows clicks across the whole viewport. Each child
-          opts back in. On a phone the stack sits above the bottom bar. */}
-      <div className="pointer-events-none fixed inset-x-0 bottom-[calc(var(--bottom-bar)+1rem)] z-50 flex flex-col items-center gap-2 px-4">
-        {toasts.map((t) => (
-          <SwipeAway
-            key={t.id}
-            onDismiss={() => dismissToast(t.id)}
-            role="status"
-            className={`pointer-events-auto w-full max-w-sm rounded-xl border px-4 py-2.5 text-sm shadow-lg ${
-              t.kind === 'error'
-                ? 'border-red-300 bg-red-50 dark:border-red-800 dark:bg-red-950/80 text-charcoal'
-                : 'border-line bg-cream text-charcoal'
-            }`}
-          >
-            {t.text}
-          </SwipeAway>
-        ))}
-        {!inlineUndo && <UndoPill />}
-      </div>
+      {/* One bottom stack for both transient surfaces: undoing a repeating todo fires the
+          reopened-successor toast while the undo pill is showing. */}
+      <Toasts>{!inlineUndo && <UndoPill />}</Toasts>
     </div>
   );
 }

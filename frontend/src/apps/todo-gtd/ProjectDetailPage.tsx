@@ -14,7 +14,7 @@ import { useRowActions, useTodosChanged } from './hooks';
 import { LoadFailed, LoadingRows, TodoShell } from './TodoShell';
 import type { Todo, TodoProject, TodoProjectStatus } from './types';
 import { withOwnArea } from './util';
-import { toast } from './toast';
+import { toast } from '../../shared/toast/toast';
 import { refreshMeta, useTodoMeta } from './useTodoMeta';
 import { InlineTitle } from '../../shared/inline-edit';
 import { apiErrorMessage } from '../../core/api/client';
@@ -194,6 +194,20 @@ export function ProjectDetailPage() {
     }
   };
 
+  /** A notes, purpose or outcome box: saved as typed (after a pause, on leaving, on Escape),
+   * through its own draft, which keeps a refused edit for the next open. The page takes in
+   * only the field written, for the reason `saveField` gives. */
+  const bodySource = (p: TodoProject, field: Exclude<Field, 'name'>) => ({
+    key: `project:${projectId}:${field}`,
+    record: p,
+    field,
+    write: (_: TodoProject, fields: Record<string, unknown>) => updateProject(projectId, fields),
+    onSaved: (saved: TodoProject) => {
+      setProject((cur) => (cur ? { ...cur, [field]: saved[field], updated_at: saved.updated_at } : saved));
+      void refreshMeta();
+    },
+  });
+
   /** The area is a pick, not typed text: write it, then reload the row (its `area_name`
    * and every todo that inherits the area come back with it). */
   const setArea = async (value: string) => {
@@ -293,8 +307,8 @@ export function ProjectDetailPage() {
                 label="Project notes"
                 variant="body"
                 placeholder="Add notes…"
-                onSave={(notes) => saveField('notes', notes)}
-                onCancel={() => clearErrorFor('notes')}
+                source={bodySource(project, 'notes')}
+                pauseSaves
                 className="-ml-1 mt-0.5 whitespace-pre-wrap text-sm text-muted"
               />
             </div>
@@ -357,8 +371,8 @@ export function ProjectDetailPage() {
                   label={`Project ${field}`}
                   variant="body"
                   placeholder={placeholder}
-                  onSave={(value) => saveField(field, value)}
-                  onCancel={() => clearErrorFor(field)}
+                  source={bodySource(project, field)}
+                  pauseSaves
                   className="-ml-1 mt-0.5 whitespace-pre-wrap text-sm text-charcoal"
                 />
               </div>

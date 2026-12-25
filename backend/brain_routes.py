@@ -16,7 +16,8 @@ browser (brain.forget). The agent link has no route to it.
     POST /brain/memories/{id}/forget     forget it for good, with its history
     POST /brain/pages                    a new page
     GET  /brain/pages/{id}               one page
-    PUT  /brain/pages/{id}               title, body, format, path, archive (409 if stale)
+    PUT  /brain/pages/{id}               title, body, format, path, archive (409 if stale; 400
+                                         {confidential_removed} unless allow_visible)
     POST /brain/pages/{id}/forget        forget it for good, with its history
     POST /brain/pages/{id}/share         publish it on Simple Sites
     GET  /brain/history/{kind}/{id}      every version
@@ -130,7 +131,12 @@ def get_page(page_id: int, brain_id: int = Depends(current_brain)):
 def update_page(page_id: int, body: BrainPageUpdate, brain_id: int = Depends(current_brain)):
     fields = body.model_dump(exclude_unset=True)
     version = fields.pop("version", None)
-    return _call(brain.update_page, brain_id, page_id, fields, version)
+    allow = fields.pop("allow_visible", False)
+    try:
+        return _call(brain.update_page, brain_id, page_id, fields, version, allow_visible=allow)
+    except brain.ConfidentialRemoved as e:
+        # Structured, so the app can offer Save anyway.
+        raise HTTPException(400, {"confidential_removed": True, "message": str(e)}, headers=_NO_STORE)
 
 
 @router.post("/pages/{page_id}/forget")

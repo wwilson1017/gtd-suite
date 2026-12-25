@@ -133,6 +133,18 @@ afterEach(async () => {
   vi.resetModules();
 });
 
+const MEMORY_2 = { ...OVERVIEW.memories[1], text: 'Training for a full marathon', version: 2 };
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+/** Typing, as React sees it: through the value setter it watches. */
+async function typeIn(el: HTMLInputElement | HTMLTextAreaElement, text: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')!.set!.call(el, text);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
 async function settle(text: string) {
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline) {
@@ -192,13 +204,14 @@ describe('Root on Common Brain', () => {
     });
     const input = host.querySelector('input[aria-label="The memory"]') as HTMLInputElement;
     expect(input.value).toBe('Training for a full marathon');
-    fetchMock.mockImplementationOnce(async () => new Response('{}', { status: 200 }));
+    await typeIn(input, 'Training for a full marathon in May');
+    fetchMock.mockImplementationOnce(async () => json({ ...MEMORY_2, text: 'Training for a full marathon in May' }));
     await act(async () => {
-      input.form!.requestSubmit();
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     });
     const put = fetchMock.mock.calls.find(([, init]) => (init as RequestInit | undefined)?.method === 'PUT')!;
     expect(JSON.parse((put[1] as RequestInit).body as string)).toEqual({
-      text: 'Training for a full marathon',
+      text: 'Training for a full marathon in May',
       version: 2,
     });
   }, 30_000);
@@ -212,15 +225,13 @@ describe('Root on Common Brain', () => {
     await settle('Training for a half marathon');
     const box = host.querySelector('input[aria-label="Review by"]') as HTMLInputElement;
     const puts = () => fetchMock.mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === 'PUT');
-    await act(async () => {
-      box.value = '0002-04-15'; // what the browser reports mid-typing
-      box.dispatchEvent(new Event('input', { bubbles: true }));
-      box.dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    await typeIn(box, '0002-04-15'); // what the browser reports mid-typing
     expect(puts()).toHaveLength(0);
-    fetchMock.mockImplementationOnce(async () => new Response('{}', { status: 200 }));
+    fetchMock.mockImplementationOnce(async () =>
+      json({ ...OVERVIEW.memories[0], review_on: '2028-04-15', version: 3 }),
+    );
+    await typeIn(box, '2028-04-15');
     await act(async () => {
-      box.value = '2028-04-15';
       box.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
     });
     expect(puts()).toHaveLength(1);

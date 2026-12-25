@@ -828,14 +828,35 @@ def activity(
         .fetchall()
     )
     events = []
-    for row in rows[:limit]:
+    page = rows[:limit]
+    for i, row in enumerate(page):
+        if i and _folds(row, page[i - 1]):
+            continue
         e = dict(row)
         e["creator"] = who.get(e.pop("creator_id"))
         e["verb"] = verb(e["action"], e["recording_type"])
         e.pop("list_id")
         events.append(e)
     latest = db.get_db().execute("SELECT MAX(id) FROM events WHERE list_id = ?", (list_id,)).fetchone()[0]
-    return {"events": events, "next_before": events[-1]["id"] if len(rows) > limit else None, "latest": latest or 0}
+    # From the raw rows: a folded last row is still where the next page starts.
+    return {"events": events, "next_before": page[-1]["id"] if len(rows) > limit else None, "latest": latest or 0}
+
+
+FOLD_WINDOW = datetime.timedelta(minutes=30)
+
+
+def _folds(row, newer) -> bool:
+    """A plain edit that the same person's next plain edit of the same item, under 30 minutes
+    later, makes redundant: a sitting of saves reads as one line, the newest. Rows with a detail
+    (moved dates, a comment's words) always stay. Storage keeps every row; `next_before` and
+    `latest` come from the raw rows, so paging and an agent's cursor are unaffected."""
+    # simplification: folds within one page; a sitting split by a page boundary shows twice.
+    same = all(row[k] == newer[k] for k in ("creator_id", "recording_id", "card_id"))
+    plain = all(r["action"] == "edited" and not r["detail"] for r in (row, newer))
+    if not (same and plain):
+        return False
+    gap = datetime.datetime.fromisoformat(newer["created_at"]) - datetime.datetime.fromisoformat(row["created_at"])
+    return gap < FOLD_WINDOW
 
 
 # An answer has no title of its own: the activity names the question it answers

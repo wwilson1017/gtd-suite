@@ -1,29 +1,30 @@
 import { useState, type ReactNode } from 'react';
-import { ApiError, apiErrorMessage } from '../../core/api/client';
-import { updateItem } from './api';
+import { ConflictNote } from '../../shared/autosave/ConflictNote';
+import { SaveStatus } from '../../shared/autosave/SaveStatus';
+import { useDraft } from '../../shared/autosave/useDraft';
+import { getItem, updateItem } from './api';
 import { usePeople } from './ProjectsShell';
 import type { Item, Person } from './types';
 import { day } from './ui';
-
-export const SUBTASK_CHANGED =
-  'This subtask changed somewhere else (your AI, or another device). Showing the latest; make your change again.';
 
 interface RowProps {
   step: Item;
   readOnly: boolean;
   onToggle: () => void;
+  /** Called once, when the form closes, if anything was written. */
   onChanged: (archived: boolean) => void;
-  onConflict: () => void;
+  /** Which drafts a check-off on the card or to-do saves first (`flushDrafts`). */
+  group: string;
   extra?: ReactNode;
 }
 
-export function SubtaskRow({ step, readOnly, onToggle, onChanged, onConflict, extra }: RowProps) {
-  // Keep the version and original assignments together across thread refreshes.
+export function SubtaskRow({ step, readOnly, onToggle, onChanged, group, extra }: RowProps) {
+  // The step as it was when the form opened: its version is the one each save names first.
   const [opened, setOpened] = useState<Item | null>(null);
   if (opened && !readOnly)
     return (
       <li>
-        <SubtaskForm step={opened} close={() => setOpened(null)} onChanged={onChanged} onConflict={onConflict} />
+        <SubtaskForm step={opened} group={group} close={() => setOpened(null)} onChanged={onChanged} />
       </li>
     );
   return (
@@ -59,72 +60,83 @@ export function SubtaskRow({ step, readOnly, onToggle, onChanged, onConflict, ex
 
 const personId = (person: Person) => (person.kind === 'me' ? 'me' : person.id);
 
+interface StepForm {
+  title: string;
+  due_on: string;
+  assignee_ids: (number | 'me')[];
+}
+
+/** A subtask's edits save as they are made: the title after a pause, the date on leaving it,
+ *  people at once. Close ends it; a refused or clashing save keeps it open. */
 function SubtaskForm({
   step,
+  group,
   close,
   onChanged,
-  onConflict,
-}: Pick<RowProps, 'step' | 'onChanged' | 'onConflict'> & { close: () => void }) {
+}: Pick<RowProps, 'step' | 'onChanged' | 'group'> & { close: () => void }) {
   const { people } = usePeople();
-  const [title, setTitle] = useState(step.title);
-  const [due, setDue] = useState(step.due_on ?? '');
   const original = step.assignees.map(personId);
-  const [ids, setIds] = useState(original);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  const d = useDraft<Item, StepForm>(`step:${step.id}`, {
+    record: step,
+    open: (r) => ({ title: r.title, due_on: r.due_on ?? '', assignee_ids: r.assignees.map(personId) }),
+    // The people are always the whole list, archived ones included, so taking off only an
+    // archived one still differs from what is saved.
+    payload: (f) => ({ title: f.title.trim() || undefined, due_on: f.due_on || null, assignee_ids: f.assignee_ids }),
+    write: (fields, latest) => {
+      // Archived people can still be on a step; only active ones can be assigned, so they are
+      // never sent again. Each assignee says its own status.
+      const archived = new Set(
+        [...step.assignees, ...latest.assignees].filter((p) => p.status === 'archived').map(personId),
+      );
+      const ids = fields.assignee_ids as StepForm['assignee_ids'] | undefined;
+      const sent = ids ? { ...fields, assignee_ids: ids.filter((id) => !archived.has(id)) } : fields;
+      return updateItem(latest.id, { ...sent, version: latest.version });
+    },
+    reload: async (latest) => (await getItem(latest.id)).recording,
+    text: () => ['title'],
+    // The server names each person by id (and drops an archived one): show what it kept.
+    settle: (_, sent) => ('assignee_ids' in sent ? ['assignee_ids'] : []),
+    group,
+  });
   const choices: { id: number | 'me'; name: string }[] = people.map((p) => ({ id: personId(p), name: p.name }));
   if (!choices.some((c) => c.id === 'me') && !original.includes('me')) choices.push({ id: 'me', name: 'Me' });
-  // Archived people can still appear on a step. Allow removal, but don't resubmit
-  // them: only active people can be assigned by the API. Each assignee says its own status.
-  const archived = new Set(step.assignees.filter((p) => p.status === 'archived').map(personId));
-  for (const p of step.assignees) {
+  // Who it opened with, and anyone a reload brought in since: each still sent, so each shown.
+  for (const p of [...step.assignees, ...d.latest.assignees]) {
     if (!choices.some((c) => c.id === personId(p))) choices.push({ id: personId(p), name: p.name });
   }
+  const ids = d.draft.assignee_ids;
 
-  const save = async (archive: boolean) => {
-    if (busy || (!archive && !title.trim())) return;
-    setBusy(true);
-    const changed = ids.length !== original.length || ids.some((id) => !original.includes(id));
-    try {
-      await updateItem(
-        step.id,
-        archive
-          ? { status: 'archived', version: step.version }
-          : {
-              title: title.trim(),
-              due_on: due || null,
-              version: step.version,
-              ...(changed && { assignee_ids: ids.filter((id) => !archived.has(id)) }),
-            },
-      );
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 409) {
-        close();
-        onConflict();
-      } else {
-        setError(apiErrorMessage(e, 'That did not work.'));
-        setBusy(false);
-      }
-      return;
-    }
+  // `latest`: what is saved now (null: not known). Anything newer than the row's copy, ours or
+  // theirs taken in (Use theirs), refreshes the row.
+  const done = (archivedNow: boolean, latest: Item | null) => {
     close();
-    onChanged(archive);
+    if (archivedNow || latest !== step) onChanged(archivedNow);
+  };
+  const finish = async () => {
+    const saved = await d.close();
+    if (saved) done(false, saved);
+  };
+  const archive = async () => {
+    if (!(await d.close())) return;
+    if (await d.run((latest) => updateItem(latest.id, { status: 'archived', version: latest.version })))
+      done(true, null);
   };
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        void save(false);
+        void finish();
       }}
     >
-      <fieldset disabled={busy} className="space-y-2 rounded-lg bg-bc-wash p-2 text-sm">
+      <div className="space-y-2 rounded-lg bg-bc-wash p-2 text-sm">
         <input
           autoFocus
           aria-label="Subtask title"
           className="bc-input"
           maxLength={500}
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
+          value={d.draft.title}
+          onChange={(e) => d.edit({ title: e.target.value })}
+          onBlur={(e) => d.leave(e, 'title')}
         />
         <div className="flex flex-wrap gap-2">
           {choices.map(({ id, name }) => (
@@ -133,7 +145,10 @@ function SubtaskForm({
                 type="checkbox"
                 className="bc-checkbox"
                 checked={ids.includes(id)}
-                onChange={(e) => setIds(e.target.checked ? [...ids, id] : ids.filter((i) => i !== id))}
+                onChange={(e) => {
+                  d.edit({ assignee_ids: e.target.checked ? [...ids, id] : ids.filter((i) => i !== id) });
+                  void d.save('assignee_ids');
+                }}
               />
               {name}
             </label>
@@ -141,31 +156,35 @@ function SubtaskForm({
         </div>
         <label className="flex items-center gap-2">
           Due date
+          {/* Saved on leaving: a date input reports a whole date after each digit of the year. */}
           <input
             type="date"
             aria-label="Due date"
             className="bc-input w-auto"
-            value={due}
-            onChange={(e) => setDue(e.target.value)}
+            value={d.draft.due_on}
+            onChange={(e) => d.edit({ due_on: e.target.value })}
+            onBlur={(e) => d.leave(e, 'due_on')}
           />
         </label>
-        {error && (
-          <p role="alert" className="text-bc-unread">
-            {error}
-          </p>
-        )}
-        <div className="flex flex-wrap gap-2">
-          <button type="submit" className="bc-btn bc-btn-sm bc-btn-primary" disabled={!title.trim()}>
-            Save
+        {d.conflict && <ConflictNote onUseTheirs={d.useTheirs} onKeepMine={d.keepMine} />}
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="submit" className="bc-btn bc-btn-sm bc-btn-primary">
+            Close
           </button>
-          <button type="button" className="bc-btn bc-btn-sm" onClick={close}>
-            Cancel
-          </button>
-          <button type="button" className="bc-btn bc-btn-sm ml-auto" onClick={() => void save(true)}>
+          <SaveStatus
+            status={d.status}
+            errorMessage={d.error}
+            onRetry={d.retry ? () => void d.save() : undefined}
+            onDiscard={() => {
+              d.discard();
+              done(false, null);
+            }}
+          />
+          <button type="button" className="bc-btn bc-btn-sm ml-auto" onClick={() => void archive()}>
             Archive
           </button>
         </div>
-      </fieldset>
+      </div>
     </form>
   );
 }

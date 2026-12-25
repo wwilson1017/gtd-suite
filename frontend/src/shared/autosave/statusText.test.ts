@@ -14,6 +14,7 @@ describe('saveStatusText', () => {
   it('names the in-between states', () => {
     expect(saveStatusText('dirty')).toBe('Unsaved changes');
     expect(saveStatusText('saving')).toBe('Saving…');
+    expect(saveStatusText('held')).toBe('Status changes when you close');
   });
 
   it('never lets a failure read as saved', () => {

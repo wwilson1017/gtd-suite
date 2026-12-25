@@ -8,6 +8,7 @@ import { BASE } from '../../core/app';
 // refused while signed in.
 import { useState } from 'react';
 import { ApiError, apiErrorMessage } from '../../core/api/client';
+import { flushBeforeSignOut } from '../../shared/autosave/useDraft';
 import { restoreList, signOut } from './api';
 import { PageFrame } from './components/PageFrame';
 import { EmailSection } from './ConnectPage';
@@ -48,6 +49,7 @@ export function PutAwayPage() {
   const startOver = () => {
     if (!window.confirm(SIGN_OUT_WARNING)) return;
     void run(async () => {
+      if (!(await flushBeforeSignOut())) return setBusy(false);
       await signOut();
       window.location.replace(BASE + '/');
     }, 'Could not sign out — try again.');

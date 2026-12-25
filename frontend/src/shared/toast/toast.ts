@@ -1,7 +1,7 @@
-// Todo GTD — minimal transient toasts (module pub/sub, same pattern as
-// useTodoMeta's listeners). Rendered by <Toasts/> in TodoShell; used for
-// failures on one-click row actions (which have no inline error surface)
-// and the reopen-a-repeat notice.
+// Minimal transient toasts (module pub/sub, same pattern as useTodoMeta's
+// listeners). Rendered by <Toasts/> in every app shell; used for failures on
+// one-click row actions (which have no inline error surface), the
+// reopen-a-repeat notice and an edit that could not be saved on the way out.
 import { useEffect, useState } from 'react';
 
 export interface ToastMsg {
