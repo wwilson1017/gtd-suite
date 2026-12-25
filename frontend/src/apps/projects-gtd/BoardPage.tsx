@@ -42,6 +42,7 @@ import { AutomationPanel } from './Automation';
 import { BackgroundPanel, backgroundClass, saved, saveInOrder } from './Background';
 import { CaptureLinkPanel } from './CaptureLink';
 import { CardTableView } from './CardTableView';
+import { CardTimelineView } from './CardTimelineView';
 import { dropIndex, moveLocal } from './boardOps';
 import { CardSheet } from './CardSheet';
 import { LabelsEditor } from './LabelsEditor';
@@ -775,7 +776,8 @@ function BoardContent({ boardId }: { boardId: number }) {
   const [collapsed, setCollapsed] = useStored<number[]>(`bc-collapsed-${boardId}`, []);
   const [filter, setFilter] = useStored<Filter>(`bc-filter-${boardId}`, NO_FILTER);
   const [showNames, setShowNames] = useStored<boolean>('bc-label-names', false);
-  const [view, setView] = useStored<'board' | 'table'>(`bc-view-${boardId}`, 'board');
+  const [view, setView] = useStored<'board' | 'table' | 'timeline'>(`bc-view-${boardId}`, 'board');
+  const View = view === 'timeline' ? CardTimelineView : CardTableView;
   const [automating, setAutomating] = useState(false);
   const [rules, setRules] = useState<Rule[]>([]);
   const [newColumn, setNewColumn] = useState('');
@@ -1149,8 +1151,19 @@ function BoardContent({ boardId }: { boardId: number }) {
                 },
                 { label: 'Share link…', hidden: board.status !== 'active', onClick: () => share() },
                 {
-                  label: view === 'board' ? 'Show as a table' : 'Show as a board',
-                  onClick: () => setView(view === 'board' ? 'table' : 'board'),
+                  label: 'Show as a board',
+                  hidden: view === 'board',
+                  onClick: () => setView('board'),
+                },
+                {
+                  label: 'Show as a table',
+                  hidden: view === 'table',
+                  onClick: () => setView('table'),
+                },
+                {
+                  label: 'Show as a timeline',
+                  hidden: view === 'timeline',
+                  onClick: () => setView('timeline'),
                 },
                 {
                   label: showNames ? 'Hide label names (;)' : 'Show label names (;)',
@@ -1202,8 +1215,8 @@ function BoardContent({ boardId }: { boardId: number }) {
               ))}
           </div>
         )}
-        {view === 'table' && (
-          <CardTableView
+        {view !== 'board' && (
+          <View
             board={board}
             cards={board.columns.flatMap((c) => shown.get(c.id) ?? [])}
             today={today}
@@ -1217,7 +1230,7 @@ function BoardContent({ boardId }: { boardId: number }) {
         )}
 
         <div
-          className={`-mx-2 mt-4 flex snap-x snap-mandatory items-start gap-3 overflow-x-auto sm:mx-0 sm:snap-none ${background ? `${backgroundClass(background)} min-h-[calc(100dvh-11rem)] p-3 sm:rounded-xl` : 'px-2 pb-4 sm:px-0'} ${view === 'table' ? 'hidden' : ''}`}
+          className={`-mx-2 mt-4 flex snap-x snap-mandatory items-start gap-3 overflow-x-auto sm:mx-0 sm:snap-none ${background ? `${backgroundClass(background)} min-h-[calc(100dvh-11rem)] p-3 sm:rounded-xl` : 'px-2 pb-4 sm:px-0'} ${view !== 'board' ? 'hidden' : ''}`}
         >
           {triage && <ColumnView {...columnEvents} {...columnProps(triage, '')} />}
           {work.map((column) => (
