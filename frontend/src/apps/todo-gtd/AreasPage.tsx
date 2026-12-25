@@ -152,8 +152,15 @@ export function AreasPage() {
                     label="Area notes"
                     variant="body"
                     placeholder="Add notes…"
-                    onSave={(value) => write(() => updateArea(area.id, { notes: value }))}
-                    onCancel={() => setError('')}
+                    // Saved as typed, through its own draft; the page reloads after each save.
+                    source={{
+                      key: `area:${area.id}:notes`,
+                      record: area,
+                      field: 'notes',
+                      write: (_, fields) => updateArea(area.id, fields),
+                      onSaved: after,
+                    }}
+                    pauseSaves
                     className="-ml-1 whitespace-pre-wrap text-sm text-muted"
                   />
                 </div>

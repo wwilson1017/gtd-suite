@@ -1,15 +1,17 @@
 // Click-to-rename title.
 //
-// Presentational on purpose: it owns the editing/draft state and hands a validated title
-// back, so the CALLER keeps one busy/error surface for every write on its card. Rewriting a
-// vague capture into a real next action is the most common clarification edit; the full
-// editor stays available for everything else.
+// It owns the editing and its draft (shared/autosave/useDraft) and hands a validated title
+// back through `onSave`, so the CALLER keeps one busy/error surface for every write on its
+// card; or, with `source`, it saves one field of a record through that record's own draft.
+// Enter or leaving saves; a body with `pauseSaves` also saves after a typing pause.
 //
 // The `body` VARIANT is the same control over a multi-line free-text field (a project's
-// notes). The two differ in exactly three behaviours and share every hard part: the
-// draft/closed/refocus state machine, the IME guard, the refuse-and-stay-open path and the
-// post-refusal focus recovery.
+// notes). The two differ in what Enter and Escape do and whether empty is allowed, and share
+// every hard part: the closed/refocus state machine, the IME guard, the refuse-and-stay-open
+// path and the post-refusal focus recovery.
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiError } from '../../core/api/client';
+import { useDraft } from '../autosave/useDraft';
 
 // Neither alias below is exported: no consumer annotates with one (both reach a caller as an
 // inferred literal), and an export nobody imports reads as proven API.
@@ -20,8 +22,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
  *
  *   * `title` — Enter saves (Shift+Enter is the newline escape hatch), and an emptied value is
  *     a slip that never reaches the caller.
- *   * `body` — Enter inserts a newline like any textarea, so blur and Escape are the only
- *     exits, and an emptied value is a legitimate save: clearing a notes field is something a
+ *   * `body` — Enter inserts a newline like any textarea, so blur and Escape (which saves)
+ *     are the only exits, and an emptied value is a legitimate save: clearing a notes field is something a
  *     user means, not a mistake, and a field that cannot be emptied is broken.
  */
 type InlineEditVariant = 'title' | 'body';
@@ -29,7 +31,20 @@ type InlineEditVariant = 'title' | 'body';
 /** Why the editor closed with nothing written — see `onCancel`. */
 type InlineEditCancelReason = 'escape' | 'blank' | 'unchanged';
 
-interface Props {
+/** The record a field belongs to, for an editor whose draft must outlive it (a failed save
+ *  is kept for the next open) and whose saves should not each refresh the page. */
+interface InlineSource<R> {
+  /** The draft's key, one per field: `project:12:notes`. */
+  key: string;
+  record: R;
+  field: keyof R & string;
+  /** The server call alone; resolve to the saved record, throw on failure. */
+  write: (latest: R, fields: Record<string, unknown>) => Promise<R>;
+  /** A save landed: the page takes it in. */
+  onSaved?: (record: R) => void;
+}
+
+interface Props<R> {
   title: string;
   /**
    * Accessible name for the editor. A PROP rather than the hardcoded "Todo title" this
@@ -48,8 +63,12 @@ interface Props {
    */
   placeholder?: string;
   /** Persist the edit; resolves false if the write failed. An unchanged value never reaches
-   * it, and neither does a blank one unless `variant="body"`. */
-  onSave: (value: string) => Promise<boolean>;
+   * it, and neither does a blank one unless `variant="body"`. Not used with `source`. */
+  onSave?: (value: string) => Promise<boolean>;
+  /** Instead of `onSave`: the field of a record, saved through its own draft. */
+  source?: InlineSource<R>;
+  /** The body also saves after a typing pause, and stays open. */
+  pauseSaves?: boolean;
   /**
    * The editor closed WITHOUT saving, and WHY.
    *
@@ -66,29 +85,96 @@ interface Props {
   onCancel?: (reason: InlineEditCancelReason) => void;
 }
 
-export function InlineTitle({
-  title,
-  label,
-  className = '',
-  disabled = false,
-  variant = 'title',
-  placeholder,
-  onSave,
-  onCancel,
-}: Props) {
-  // The two variant-driven behaviours, named once so the branches below read as intent.
-  const commitsOnEnter = variant === 'title';
-  const allowEmpty = variant === 'body';
+/** A refusal from `onSave`, so the draft holds it as a refused value rather than a lost connection. */
+const notSaved = () => new ApiError(400, null, 'Not saved');
+
+export function InlineTitle<R extends object = object>(props: Props<R>) {
+  const { title, label, className = '', disabled = false, variant = 'title', placeholder } = props;
   const [editing, setEditing] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [draft, setDraft] = useState(title);
-  // Enter and Escape both close the editor, and closing blurs it — this keeps
-  // the trailing blur from re-running (or undoing) the decision already made.
-  const closed = useRef(false);
   // Only a KEYBOARD finish returns focus. On blur the user has already clicked
   // somewhere else, and stealing focus back mid-click can eat that click.
   const refocus = useRef(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (editing || !refocus.current) return;
+    refocus.current = false;
+    triggerRef.current?.focus();
+  }, [editing]);
+
+  if (editing) {
+    return (
+      <Editor
+        {...props}
+        onClosed={(keyboard) => {
+          refocus.current = keyboard;
+          setEditing(false);
+        }}
+      />
+    );
+  }
+
+  return (
+    <button
+      ref={triggerRef}
+      type="button"
+      disabled={disabled}
+      // No tooltip while disabled — "Click to rename" on a control that cannot rename is a
+      // lie the user only discovers by trying it.
+      title={disabled ? undefined : variant === 'title' ? 'Click to rename' : 'Click to edit'}
+      // The visible text names this control, as it always has. The fallback is for the one
+      // case that leaves nothing to read — an empty value with no placeholder — where the
+      // button previously had no accessible name at all. It is NOT applied alongside a
+      // placeholder: that would make the name differ from the visible words (WCAG 2.5.3).
+      aria-label={title || placeholder ? undefined : label}
+      onClick={() => !disabled && setEditing(true)}
+      // Hug the text — the blank space beside a title isn't a rename target.
+      // `break-words` so a pasted URL wraps instead of widening the card.
+      className={`${className} inline-block max-w-full break-words rounded border border-transparent px-1 py-0.5 text-left hover:border-line disabled:opacity-50`}
+    >
+      {title || (placeholder && <span className="italic opacity-80">{placeholder}</span>)}
+    </button>
+  );
+}
+
+/** The open editor, on a draft (shared/autosave/useDraft): it mounts when editing starts. */
+function Editor<R extends object>({
+  title,
+  label,
+  className = '',
+  variant = 'title',
+  onSave,
+  source,
+  pauseSaves = false,
+  onCancel,
+  onClosed,
+}: Props<R> & { onClosed: (keyboard: boolean) => void }) {
+  // The two variant-driven behaviours, named once so the branches below read as intent.
+  const commitsOnEnter = variant === 'title';
+  const d = useDraft<R | string, { value: string }>(source?.key ?? null, {
+    record: source ? source.record : title,
+    open: (r) => ({ value: typeof r === 'string' ? r : String(r[source!.field] ?? '') }),
+    // A TITLE is trimmed on the way out, and a blank one is a slip that is never sent. A BODY
+    // is not trimmed: the field stores free text verbatim, so trimming would drop the indent
+    // on a list's first line and every trailing newline. One ENTIRELY of whitespace still
+    // becomes empty, because a trigger rendering three spaces is an invisible control. The
+    // baseline goes through the same rule, so opening and leaving sends nothing.
+    payload: ({ value }) => ({
+      value: commitsOnEnter ? value.trim() || undefined : value.trim() ? value : '',
+    }),
+    write: async (fields, latest) => {
+      const value = fields.value as string;
+      if (source) return source.write(latest as R, { [source.field]: value });
+      if (!(await onSave?.(value))) throw notSaved();
+      return value;
+    },
+    text: pauseSaves ? () => ['value'] : undefined,
+    onSaved: source?.onSaved ? (r) => source.onSaved?.(r as R) : undefined,
+  });
+  const [closing, setClosing] = useState(false);
+  // Enter and Escape both close the editor, and closing blurs it — this keeps
+  // the trailing blur from re-running (or undoing) the decision already made.
+  const closed = useRef(false);
   const editorRef = useRef<HTMLTextAreaElement>(null);
   // Set when a save is REFUSED, consumed by the effect below.
   const recoverFocus = useRef(false);
@@ -103,148 +189,92 @@ export function InlineTitle({
     el.setSelectionRange(el.value.length, el.value.length);
   }, []);
 
-  useEffect(() => {
-    if (editing || !refocus.current) return;
-    refocus.current = false;
-    triggerRef.current?.focus();
-  }, [editing]);
-
   /*
    * Put focus BACK in the editor after a refused save.
    *
-   * `saving` disables the textarea, and the browser answers that by blurring it to `<body>`.
-   * Staying open with the typed text is then only half the promise: the editor is open but
-   * unfocused, so the next Escape — the natural way to dismiss the failure — reaches whatever
-   * owns the page's Escape stack instead. Inside a `shared/overlay/DetailModal` that closes
-   * the whole overlay and discards exactly the text this branch exists to protect.
-   *
-   * It has to be an EFFECT, not a `focus()` call at the point of failure: `setSaving(false)`
-   * is not applied until React re-renders, so focusing there would target a textarea that is
-   * still `disabled` — a silent no-op, which is what the first version of this fix was.
+   * The closing save disables the textarea, and the browser answers that by blurring it to
+   * `<body>`. Staying open with the typed text is then only half the promise: the next Escape
+   * would reach whatever owns the page's Escape stack instead (inside `DetailModal`, closing
+   * the whole overlay). An EFFECT, because the textarea is still disabled until React
+   * re-renders.
    */
   useEffect(() => {
-    if (!editing || saving || !recoverFocus.current) return;
+    if (closing || !recoverFocus.current) return;
     recoverFocus.current = false;
     editorRef.current?.focus();
-  }, [editing, saving]);
+  }, [closing]);
 
-  const start = () => {
-    if (disabled) return;
-    setDraft(title);
-    closed.current = false;
-    setEditing(true);
-  };
-
+  /** `commit` false: Escape on a title, which abandons the edit. */
   const finish = async (commit: boolean, keyboard = false) => {
     if (closed.current) return;
     closed.current = true;
-    // A TITLE is trimmed on the way out. A BODY is not: the field it edits stores free text
-    // verbatim (todo_gtd's `validate_notes` returns it untouched), so trimming would silently
-    // drop the indent someone typed on the first line of a list, and every trailing newline —
-    // rewriting what they wrote on save. A draft that is ENTIRELY whitespace still normalizes
-    // to empty, because a trigger rendering three spaces is an invisible control and the
-    // placeholder is what makes an empty field clickable.
-    const next = commitsOnEnter || draft.trim() === '' ? draft.trim() : draft;
-    // An emptied title is a slip, not a request — and the API rejects it anyway. A `body`
-    // field is the opposite: clearing notes is a real edit, so it commits.
-    const blank = !next && !allowEmpty;
-    //
-    // A title's baseline is `title.trim()`, NOT `title`. A STORED title carrying
-    // incidental whitespace is otherwise "changed" the instant the editor closes, so merely
-    // opening and blurring one would issue a real write, attributed to whoever happened to
-    // tap the title. The todo service trims every title on write, so no stored title of its
-    // own carries padding; a caller whose store does not trim is what makes this reachable.
-    // A body compares
-    // RAW for the same reason it saves raw — trimming one side only would make an edit that
-    // adds a trailing newline compare equal and never save. Either way, opening and blurring
-    // an EMPTY body field stays silent: "" === "" is unchanged.
-    if (!commit || blank || next === (commitsOnEnter ? title.trim() : title)) {
-      refocus.current = keyboard;
-      setEditing(false);
-      // Escape wins the label when both apply: the user asked to abandon the edit, so
-      // telling them the draft they discarded was also blank would be noise.
-      onCancel?.(!commit ? 'escape' : blank ? 'blank' : 'unchanged');
+    const blank = commitsOnEnter && !d.draft.value.trim();
+    // Escape wins the label when both apply: the user asked to abandon the edit, so telling
+    // them the draft they discarded was also blank would be noise.
+    const cancel = !commit ? 'escape' : blank ? 'blank' : d.status === 'saved' ? 'unchanged' : null;
+    if (cancel && cancel !== 'unchanged') d.discard();
+    if (cancel) {
+      onCancel?.(cancel);
+      onClosed(keyboard);
       return;
     }
-    setSaving(true);
-    const ok = await onSave(next);
-    setSaving(false);
+    // Only the closing save disables the textarea: disabling drops the keyboard focus.
+    setClosing(true);
+    // `save` first: it sends a refused value again, which `close` never does.
+    const ok = (await d.save()) && (await d.close()) !== null;
+    setClosing(false);
     if (ok) {
-      refocus.current = keyboard;
-      setEditing(false);
+      onClosed(keyboard);
       return;
     }
-    // The write failed. Stay open with the text intact — discarding what the
-    // user just typed and reverting to the old title loses their work, and a
-    // rename is usually the whole reason they opened the card.
+    // The write failed. Stay open with the text intact — discarding what the user just typed
+    // loses their work, and a rename is usually the whole reason they opened the card.
     closed.current = false;
-    // ...and ask for focus back, once React has re-enabled the textarea (see the effect).
     recoverFocus.current = true;
   };
 
-  if (editing) {
-    return (
+  return (
+    <>
       <textarea
         ref={focusEnd}
         rows={commitsOnEnter ? 2 : 4}
-        value={draft}
-        disabled={saving}
+        value={d.draft.value}
+        disabled={closing}
         aria-label={label}
-        onChange={(e) => setDraft(e.target.value)}
+        onChange={(e) => d.edit({ value: e.target.value })}
         onBlur={() => void finish(true)}
         onKeyDown={(e) => {
           // Both keys carry the IME guard, not just Enter: Escape is how a
-          // Japanese / Chinese / Korean writer dismisses an active conversion CANDIDATE, so
-          // without it the first Escape throws away the whole title edit instead of the
-          // suggestion the writer was rejecting.
+          // Japanese / Chinese / Korean writer dismisses an active conversion CANDIDATE.
           if (e.nativeEvent.isComposing) return;
-          // Swallow ONLY the two keys this editor actually claims. It used to stop every
-          // keydown — harmless on the kanban card it was written for, but this now renders
-          // inside `shared/overlay/DetailModal`, whose focus TRAP is a React onKeyDown on the
-          // panel. Stopping the synthetic event there means Shift+Tab off the open textarea
-          // (the first focusable in the dialog on desktop) walks out of the modal entirely,
-          // breaking the compensating control it relies on for not setting `aria-modal`.
-          // A `body` field claims Escape only: its Enter is an ordinary newline, so the
-          // keystroke must reach the textarea's own default AND keep bubbling exactly as
-          // every other key in it does.
+          // Swallow ONLY the two keys this editor actually claims: inside
+          // `shared/overlay/DetailModal` the focus trap is a React onKeyDown on the panel, so
+          // stopping every key would let Shift+Tab walk out of the modal. A `body` field's
+          // Enter is an ordinary newline.
           if (e.key !== 'Escape' && !(e.key === 'Enter' && commitsOnEnter)) return;
           // The card and the page above it have their own Escape handling.
           e.stopPropagation();
           if (e.key === 'Escape') {
             e.preventDefault();
-            void finish(false, true);
+            // A title's Escape abandons the edit; a body's saves it and closes, unless its
+            // save was refused: then Escape is the way out, abandoning the refused value.
+            void finish(!commitsOnEnter && d.status !== 'error', true);
           } else if (e.key === 'Enter' && !e.shiftKey) {
             // Shift+Enter stays the newline escape hatch. (The Enter that COMMITS an IME
-            // candidate reaches this handler too — the guard above is what stops it saving
-            // a half-converted title mid-word. Same rule as `shared/chatter/ChatterComposer`.)
+            // candidate reaches this handler too — the guard above stops it saving a
+            // half-converted title mid-word.)
             e.preventDefault();
             void finish(true, true);
           }
         }}
         className={`${className} w-full resize-y rounded border border-brand bg-cream px-1 py-0.5 focus:outline-none`}
       />
-    );
-  }
-
-  return (
-    <button
-      ref={triggerRef}
-      type="button"
-      disabled={disabled}
-      // No tooltip while disabled — "Click to rename" on a control that cannot rename is a
-      // lie the user only discovers by trying it.
-      title={disabled ? undefined : commitsOnEnter ? 'Click to rename' : 'Click to edit'}
-      // The visible text names this control, as it always has. The fallback is for the one
-      // case that leaves nothing to read — an empty value with no placeholder — where the
-      // button previously had no accessible name at all. It is NOT applied alongside a
-      // placeholder: that would make the name differ from the visible words (WCAG 2.5.3).
-      aria-label={title || placeholder ? undefined : label}
-      onClick={start}
-      // Hug the text — the blank space beside a title isn't a rename target.
-      // `break-words` so a pasted URL wraps instead of widening the card.
-      className={`${className} inline-block max-w-full break-words rounded border border-transparent px-1 py-0.5 text-left hover:border-line disabled:opacity-50`}
-    >
-      {title || (placeholder && <span className="italic opacity-80">{placeholder}</span>)}
-    </button>
+      {/* A caller with `onSave` shows its own failure line; a source's is shown here. */}
+      {source && d.error && (
+        <p role="alert" className="mt-1 text-sm text-red-600 dark:text-red-400">
+          {d.error}
+        </p>
+      )}
+    </>
   );
 }

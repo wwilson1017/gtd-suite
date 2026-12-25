@@ -7,6 +7,7 @@ import { contextGroup, matchesContexts, matchesPeople, peopleGroup } from './con
 import { FromProjects } from './FromProjects';
 import { useRowActions, useTodos } from './hooks';
 import { EmptyState, LoadFailed, LoadingRows, TodoShell } from './TodoShell';
+import { useTodoSort } from './TodoSort';
 import type { Todo } from './types';
 import { useTodoMeta } from './useTodoMeta';
 import { matchesFilter } from './util';
@@ -24,6 +25,7 @@ export function NextActionsPage() {
   const { todos, failed, reload } = useTodos(() => listTodos({ status: 'next_action', limit: 500 }));
   const { toggleDone, toggleStar, after } = useRowActions(reload);
   const { projects, filters } = useTodoMeta();
+  const { sorted, sortControl } = useTodoSort('next');
   const [search, setSearch] = useState('');
   const [contexts, setContexts] = useState<(string | number)[]>([]);
   const [people, setPeople] = useState<(string | number)[]>([]);
@@ -54,7 +56,7 @@ export function NextActionsPage() {
 
   const rows = (items: Todo[]) => (
     <div className="space-y-2">
-      {items.map((t) => (
+      {sorted(items).map((t) => (
         <TodoRow key={t.id} todo={t} onToggleDone={toggleDone} onToggleStar={toggleStar} onEdit={setEditTodo} />
       ))}
     </div>
@@ -77,7 +79,8 @@ export function NextActionsPage() {
       <SearchFilterBar
         query={search}
         onQueryChange={setSearch}
-        placeholder="Filter…"
+        placeholder="Search list…"
+        trailing={sortControl}
         groups={[
           contextGroup(filters?.contexts ?? [], contexts, (v) => setContexts((prev) => toggleValue(prev, v))),
           peopleGroup(filters?.people ?? [], people, (v) => setPeople((prev) => toggleValue(prev, v))),

@@ -5,6 +5,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { ThemeToggle } from '../../core/theme/ThemeToggle';
+import { Toasts } from '../../shared/toast/Toasts';
 import { AppBar } from '../todo-gtd/components/AppBar';
 import { AppName, Logo } from '../todo-gtd/components/Logo';
 import { NextStepButton, SettingsGear } from '../todo-gtd/settings/HeaderSetup';
@@ -414,6 +415,7 @@ export function ProjectsShell({
         {children}
       </main>
       {sidebar && <NewForYou onClose={() => setSidebar(false)} onCount={setUnread} quiet={quiet} setQuiet={setQuiet} />}
+      <Toasts />
     </div>
   );
 }

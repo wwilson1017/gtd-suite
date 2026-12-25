@@ -6,6 +6,7 @@ export const STATUS_TONE: Record<AutoSaveStatus, string> = {
   dirty: 'text-muted',
   saving: 'text-muted',
   saved: 'text-muted',
+  held: 'text-muted',
   conflict: 'text-orange-700 dark:text-orange-300',
   error: 'text-red-700 dark:text-red-300',
 };
@@ -17,6 +18,9 @@ export function saveStatusText(status: AutoSaveStatus, errorMessage?: string | n
       return 'Unsaved changes';
     case 'saving':
       return 'Saving…';
+    case 'held':
+      // Only a status-like field is waiting: it is sent when the editor closes.
+      return 'Status changes when you close';
     case 'conflict':
       // Deliberately NOT "edited by someone else": the same 409 arrives when a save
       // committed but its response was lost and the retry re-sent a now-stale token, where

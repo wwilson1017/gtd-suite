@@ -348,6 +348,74 @@ def test_confidential_follows_the_frontmatter_on_every_edit(B):
     assert hidden()[0] and hidden()[1]
 
 
+CONF = "---\nconfidential: true\n---\nsalary is quokka"
+
+
+@pytest.mark.parametrize(
+    "body, asks",
+    [
+        ("---\nconfidential: true\nsalary is quokka", True),  # the block left unclosed
+        ("---\nconfidential: true\nconfidential: false\n---\nx", True),  # a repeated key: the last wins
+        ("---\nconfidential: false\n---\nx", True),  # a deliberate removal still asks
+        ("x", True),
+        ("---\nconfidential: yes\n---\nsalary is quokka, raised", False),  # yes means the same
+        ("---\nconfidential: true\n---\nsalary is quokka, raised", False),
+    ],
+)
+def test_the_app_asks_before_a_save_takes_confidential_off(B, body, asks):
+    b = brain.first_brain(B)
+    page = brain.write_page(b, "hr/pay", CONF)
+    if asks:
+        with pytest.raises(brain.ConfidentialRemoved):
+            brain.update_page(b, page["id"], {"body": body}, page["version"])
+        assert brain.get_page(b, page["id"])["body"] == CONF
+        saved = brain.update_page(b, page["id"], {"body": body}, page["version"], allow_visible=True)
+        assert not saved["confidential"]
+    else:
+        assert brain.update_page(b, page["id"], {"body": body}, page["version"])["confidential"]
+
+
+def test_only_a_confidential_page_and_only_its_body_ask(B):
+    b = brain.first_brain(B)
+    plain = brain.write_page(b, "notes/plain", "x")
+    assert brain.update_page(b, plain["id"], {"body": "y"}, 1)["version"] == 2  # never was confidential
+    page = brain.write_page(b, "hr/pay", CONF)
+    assert brain.update_page(b, page["id"], {"title": "Pay"}, 1)["confidential"]  # the body is not sent
+    # The AI tools, restore and import are not asked.
+    assert not brain.write_page(b, "hr/pay", "open now")["confidential"]
+
+
+def test_a_stale_save_is_a_409_before_the_question(B):
+    """Became confidential while open: the editor's old version is refused as stale, not asked."""
+    b = brain.first_brain(B)
+    page = brain.write_page(b, "hr/pay", "salary")
+    brain.write_page(b, "hr/pay", CONF, by="Claude")
+    with pytest.raises(ConflictError):
+        brain.update_page(b, page["id"], {"body": "salary, edited"}, page["version"])
+    # Against the current version (Keep mine), it asks.
+    with pytest.raises(brain.ConfidentialRemoved):
+        brain.update_page(b, page["id"], {"body": "salary, edited"}, page["version"] + 1)
+
+
+def test_the_page_route_asks_with_a_structured_400(new_list, monkeypatch):
+    monkeypatch.setenv("BRAIN_BASE_URL", BRAIN_URL)
+    made = new_list()
+    c, api = made["client"], "/api/app/brain"
+    turn_on(made["list_id"], "brain")
+    page = c.post(f"{api}/pages", json={"path": "hr/pay", "body": CONF}).json()
+    url = f"{api}/pages/{page['id']}"
+    r = c.put(url, json={"body": "open", "version": 1})
+    assert r.status_code == 400 and r.headers["cache-control"] == "no-store"
+    assert r.json()["detail"]["confidential_removed"] is True and r.json()["detail"]["message"]
+    # Confirmed, but someone saved meanwhile, and their copy is confidential for another
+    # reason: a 409; the repeat without the flag asks again.
+    brain.write_page(brain.first_brain(made["list_id"]), "hr/pay", CONF + "!", by="Claude")
+    assert c.put(url, json={"body": "open", "version": 1, "allow_visible": True}).status_code == 409
+    assert c.put(url, json={"body": "open", "version": 2}).status_code == 400
+    saved = c.put(url, json={"body": "open", "version": 2, "allow_visible": True}).json()
+    assert saved["version"] == 3 and not saved["confidential"]
+
+
 def test_search_filters_before_the_limit(B):
     """Another account's better-ranked hits never push this account's one page out."""
     other = lists.create_list("UTC")["list_id"]

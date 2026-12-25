@@ -4,6 +4,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { apiErrorMessage } from '../../core/api/client';
+import { discardDraft } from '../../shared/autosave/useDraft';
 import { forget, getMemory, getPage } from './api';
 import { BrainShell } from './BrainShell';
 
@@ -25,6 +26,8 @@ export function ForgetPage() {
     setBusy(true);
     try {
       await forget(kind, id);
+      // An edit of it that failed to save has nothing left to save into (PageView, BrainHome).
+      discardDraft(kind === 'page' ? `brain-page:${id}` : `brain-memory:${id}`);
       navigate('/', { replace: true });
     } catch (e) {
       setError(apiErrorMessage(e, 'Could not forget it.'));

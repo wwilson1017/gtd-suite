@@ -7,6 +7,8 @@ import { BASE } from '../../core/app';
 import { useId, useMemo, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { apiErrorMessage } from '../../core/api/client';
+import { flushBeforeSignOut, useDraft } from '../../shared/autosave/useDraft';
+import { SaveStatus } from '../../shared/autosave';
 import { useTriageLayout, type TriageLayout } from './triageLayout';
 import {
   createSignInLink,
@@ -58,20 +60,18 @@ function SaveNote({ state }: { state: Saved }) {
 export function ListName() {
   const id = useId();
   const { filters, refreshMeta } = useTodoMeta();
-  const [name, setNameText] = useState<string | null>(null); // null = not edited yet
-  const [state, setState] = useState<Saved>({ kind: 'idle' });
-
-  const save = async () => {
-    setState({ kind: 'saving' });
-    try {
-      // Untouched, the field shows the stored name: saving must not clear it.
-      setNameText(await setName((name ?? filters?.name ?? '').trim()));
+  // Saved on Enter, on leaving and when the page goes; an answer never replaces text typed since.
+  // A fixed key: a name whose save failed is still there when Settings opens again.
+  const d = useDraft('list:name', {
+    record: filters?.name ?? '',
+    open: (name: string) => ({ name }),
+    payload: ({ name }) => ({ name: name.trim() }),
+    write: async (fields) => {
+      const saved = await setName(fields.name as string);
       await refreshMeta(); // the header and the tab title follow
-      setState({ kind: 'saved' });
-    } catch (e) {
-      setState({ kind: 'error', text: apiErrorMessage(e, 'Could not save the name.') });
-    }
-  };
+      return saved;
+    },
+  });
 
   return (
     <section className={cardCls}>
@@ -83,29 +83,29 @@ export function ListName() {
         Leave it empty to remove it.
       </p>
       <form
-        className="mt-2 flex items-center gap-2"
+        className="mt-2"
         onSubmit={(e) => {
           e.preventDefault();
-          void save();
+          void d.save();
         }}
       >
         <input
           id={id}
-          value={name ?? filters?.name ?? ''}
+          value={d.draft.name}
           maxLength={80}
           autoComplete="off"
-          onChange={(e) => {
-            setNameText(e.target.value);
-            setState({ kind: 'idle' });
-          }}
+          onChange={(e) => d.edit({ name: e.target.value })}
+          onBlur={(e) => d.leave(e, 'name')}
           placeholder="Home, Work, …"
           className={inputCls}
         />
-        <button type="submit" disabled={state.kind === 'saving'} className={btnCls}>
-          Save
-        </button>
       </form>
-      <SaveNote state={state} />
+      <SaveStatus
+        status={d.status}
+        errorMessage={d.error}
+        onRetry={d.retry ? () => void d.save() : undefined}
+        className="mt-1 block"
+      />
     </section>
   );
 }
@@ -478,6 +478,7 @@ export function ThisDevice() {
     setBusy(true);
     setError('');
     try {
+      if (!(await flushBeforeSignOut())) return setBusy(false);
       await (everywhere ? signOutEverywhere() : signOut());
       window.location.replace(BASE + '/');
     } catch (e) {

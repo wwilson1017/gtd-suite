@@ -4,9 +4,11 @@ import { mayLockPage, showsViews, shortNameLabel } from '../../plans/features';
 // publish a page (pasted, or from a file) and one to make a short link. Agents do
 // most publishing through the agent link; this is where the person sees it all,
 // takes things down, and deletes (the one place anything is deleted).
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FocusEvent } from 'react';
 import { SITE_MAX_BYTES } from './types';
 import { apiErrorMessage } from '../../core/api/client';
+import { SaveStatus } from '../../shared/autosave/SaveStatus';
+import { discardDraft, flushDrafts, useDraft } from '../../shared/autosave/useDraft';
 import { CopyButton } from '../todo-gtd/components/CopyButton';
 import { ExtensionCard } from '../../plans/offers';
 import { useSession } from '../todo-gtd/session';
@@ -48,17 +50,22 @@ function filed(note: string, folder: string): { note?: string; folder?: string }
   return { ...(note.trim() ? { note } : {}), ...(folder.trim() ? { folder } : {}) };
 }
 
-/** A page's or link's private note and folder, as form fields. */
+/** A page's or link's private note and folder, as form fields. With `onLeave`, the folder is
+ *  saved on leaving it or on Enter (a saved row's details). */
 function Filing({
   note,
   folder,
   onNote,
   onFolder,
+  onLeave,
+  onFolderEnter,
 }: {
   note: string;
   folder: string;
   onNote: (v: string) => void;
   onFolder: (v: string) => void;
+  onLeave?: (e: FocusEvent, key: 'note' | 'folder') => void;
+  onFolderEnter?: () => void;
 }) {
   const ids = { note: useId(), folder: useId() };
   return (
@@ -71,6 +78,7 @@ function Filing({
           id={ids.note}
           value={note}
           onChange={(e) => onNote(e.target.value)}
+          onBlur={(e) => onLeave?.(e, 'note')}
           maxLength={500}
           placeholder="Who it is for"
           className={`${inputCls} mt-1 w-full`}
@@ -84,6 +92,12 @@ function Filing({
           id={ids.folder}
           value={folder}
           onChange={(e) => onFolder(e.target.value)}
+          onBlur={(e) => onLeave?.(e, 'folder')}
+          onKeyDown={(e) => {
+            if (!onFolderEnter || e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+            e.preventDefault();
+            onFolderEnter();
+          }}
           maxLength={60}
           list={FOLDERS_LIST}
           placeholder="None"
@@ -230,6 +244,51 @@ function SuperShortPanel({
   );
 }
 
+/** A saved row's note and folder, saved as you go: the note after a pause, the folder on
+ *  leaving it or Enter, both at Close or when the page is left. Filing never moves a page up
+ *  the recent list. */
+function Details({ site, onSaved, onClose }: { site: Site; onSaved: (site: Site) => void; onClose: () => void }) {
+  const d = useDraft(`site:${site.id}`, {
+    record: site,
+    open: (s: Site) => ({ note: s.note ?? '', folder: s.folder ?? '' }),
+    // As the server stores them: a note trimmed, a folder on one line with single spaces.
+    payload: (v) => ({ note: v.note.trim(), folder: v.folder.split(/\s+/).filter(Boolean).join(' ') }),
+    write: (fields, latest) => updateSite(latest.id, fields),
+    text: () => ['note'],
+    group: `site:${site.id}`,
+    onSaved,
+  });
+  const close = async () => {
+    if (await d.close()) onClose();
+  };
+  return (
+    <div className="mt-2">
+      <Filing
+        note={d.draft.note}
+        folder={d.draft.folder}
+        onNote={(note) => d.edit({ note })}
+        onFolder={(folder) => d.edit({ folder })}
+        onLeave={(e, key) => d.leave(e, key)}
+        onFolderEnter={() => void d.save('folder')}
+      />
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <button type="button" className={btnCls} onClick={() => void close()}>
+          Close
+        </button>
+        <SaveStatus
+          status={d.status}
+          errorMessage={d.error}
+          onRetry={d.retry ? () => void d.save() : undefined}
+          onDiscard={() => {
+            d.discard();
+            onClose();
+          }}
+        />
+      </div>
+    </div>
+  );
+}
+
 function Row({
   now,
   site,
@@ -239,6 +298,9 @@ function Row({
   onMade,
   onChanged,
   onError,
+  editing,
+  setEditing,
+  onSaved,
 }: {
   now: number;
   site: Site;
@@ -248,6 +310,11 @@ function Row({
   onMade: (site: Site) => void;
   onChanged: () => void;
   onError: (message: string) => void;
+  /** Its note and folder are open: it stays on screen whatever the filter says. */
+  editing: boolean;
+  setEditing: (on: boolean) => void;
+  /** Its note or folder was saved: the row takes the answer, nothing else reloads. */
+  onSaved: (site: Site) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const expiry = site.owner_expires_at;
@@ -285,7 +352,10 @@ function Row({
       )
     )
       return;
-    void run(() => deleteSite(site.id), 'Could not delete it — try again.');
+    void run(async () => {
+      await deleteSite(site.id);
+      discardDraft(`site:${site.id}`); // a note that failed to save has nothing left to save into
+    }, 'Could not delete it — try again.');
   };
   const [shortening, setShortening] = useState(false);
   // The name the owner is freeing: a confirmation never carries over to a newly claimed one.
@@ -303,16 +373,6 @@ function Row({
   };
   // A masked field, not window.prompt: the password never shows on screen.
   const [locking, setLocking] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const [details, setDetails] = useState({ note: '', folder: '' });
-  const startEditing = () => {
-    setDetails({ note: site.note ?? '', folder: site.folder ?? '' });
-    setEditing(true);
-  };
-  // Only the note and folder: filing never moves a page up the recent list.
-  const saveDetails = async () => {
-    if (await run(() => updateSite(site.id, details), 'Could not save it — try again.')) setEditing(false);
-  };
   // Not for a synced folder of files: new content would replace every file with one body.
   const canReplace = site.kind === 'page' && site.layout !== 'files';
   const [replacing, setReplacing] = useState(false);
@@ -503,7 +563,7 @@ function Row({
           </span>
         </button>
         {!editing && (
-          <button type="button" disabled={busy} className={smallBtn} onClick={startEditing}>
+          <button type="button" disabled={busy} className={smallBtn} onClick={() => setEditing(true)}>
             Note &amp; folder
           </button>
         )}
@@ -512,7 +572,18 @@ function Row({
             type="button"
             disabled={busy}
             className={smallBtn}
-            onClick={() => void run(() => copySite(site.id), 'Could not duplicate it — try again.', onMade)}
+            onClick={() =>
+              void run(
+                async () => {
+                  // A copy is of what is saved: a note or folder on its way lands first.
+                  if (!(await flushDrafts(`site:${site.id}`)))
+                    throw new Error('That wasn’t done: the note isn’t saved yet. Finish it first.');
+                  return copySite(site.id);
+                },
+                'Could not duplicate it — try again.',
+                onMade,
+              )
+            }
           >
             Duplicate
           </button>
@@ -543,30 +614,7 @@ function Row({
       )}
       <SitesViews site={site} />
       {site.kind === 'page' && <SitesData site={site} onChanged={onChanged} />}
-      {editing && (
-        <form
-          className="mt-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void saveDetails();
-          }}
-        >
-          <Filing
-            note={details.note}
-            folder={details.folder}
-            onNote={(note) => setDetails((d) => ({ ...d, note }))}
-            onFolder={(folder) => setDetails((d) => ({ ...d, folder }))}
-          />
-          <div className="mt-2 flex gap-2">
-            <button type="submit" disabled={busy} className={btnCls}>
-              Save
-            </button>
-            <button type="button" className={smallBtn} onClick={() => setEditing(false)}>
-              Cancel
-            </button>
-          </div>
-        </form>
-      )}
+      {editing && <Details site={site} onSaved={onSaved} onClose={() => setEditing(false)} />}
       {locking && (
         <form
           className="mt-2 flex flex-wrap items-center gap-2"
@@ -979,6 +1027,21 @@ export function SitesPage() {
     setMade(null);
     load();
   };
+  // Rows whose note and folder are open: kept on screen until closed, though an edit may
+  // take them out of the filter; the list reloads at Close.
+  const [open, setOpen] = useState<Set<number>>(new Set());
+  const setEditing = (id: number, on: boolean) => {
+    setOpen((was) => {
+      const next = new Set(was);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+    if (!on) load();
+  };
+  // Only what filing saved: a late answer must not bring back an older password or status.
+  const onSaved = (site: Site) =>
+    setSites((all) => all?.map((s) => (s.id === site.id ? { ...s, note: site.note, folder: site.folder } : s)) ?? all);
 
   // Filtered here, over the whole list (at most a few hundred rows): instant, and the
   // "x of cap" counts stay the account's.
@@ -1002,7 +1065,7 @@ export function SitesPage() {
   const filtering = folder !== null || words.length > 0;
   const shortUsed = sites?.filter((s) => s.short_name).length ?? 0;
   const section = (title: string, all: Site[], cap: number | undefined, empty: string) => {
-    const rows = all.filter(shown);
+    const rows = all.filter((s) => shown(s) || open.has(s.id));
     return (
       <section>
         <h2 className="font-heading text-lg font-bold text-charcoal">
@@ -1028,6 +1091,9 @@ export function SitesPage() {
               onMade={onMade}
               onChanged={onChanged}
               onError={onRowError}
+              editing={open.has(site.id)}
+              setEditing={(on) => setEditing(site.id, on)}
+              onSaved={onSaved}
             />
           ))}
         </ul>

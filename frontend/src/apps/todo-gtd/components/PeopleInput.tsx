@@ -1,3 +1,4 @@
+import type { FocusEvent } from 'react';
 import { parseTags } from '../util';
 
 interface Props {
@@ -11,7 +12,7 @@ interface Props {
   label?: string;
   className?: string;
   disabled?: boolean;
-  onBlur?: () => void;
+  onBlur?: (e: FocusEvent<HTMLInputElement>) => void;
   /** A suggestion was clicked; receives the value it produced. */
   onPick?: (value: string) => void;
   /** The tags field reuses this input with its own example. */

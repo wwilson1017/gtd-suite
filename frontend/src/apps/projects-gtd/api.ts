@@ -142,9 +142,9 @@ export function moveCard(
     ...(version !== undefined ? { version } : {}),
   });
 }
-/** To another project: to its Triage. */
-export const moveCardToProject = (id: number, projectId: number) =>
-  send<Card>('POST', `/cards/${id}/move`, { project_id: projectId });
+/** To another project: to its Triage. With `version`, refused (409) like `moveCard`. */
+export const moveCardToProject = (id: number, projectId: number, version?: number) =>
+  send<Card>('POST', `/cards/${id}/move`, { project_id: projectId, ...(version !== undefined ? { version } : {}) });
 /** Copy a card (or make one from a card template): its column by default, or a project's Triage. */
 export const copyCard = (id: number, to: { column_id?: number; project_id?: number; title?: string } = {}) =>
   send<Card>('POST', `/cards/${id}/copy`, to);

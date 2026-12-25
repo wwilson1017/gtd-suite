@@ -93,7 +93,7 @@ interface Props {
    */
   externalResetNonce?: number;
 
-  /** Controls rendered at the end of the top row. */
+  /** Controls rendered after the filters, before the count. */
   trailing?: ReactNode;
 }
 
@@ -125,7 +125,8 @@ export default function SearchFilterBar({
 
   return (
     <div className="mb-4 flex flex-col gap-2">
-      <div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center md:gap-3">
+      {/* On a phone the search box gives way so the controls stay on its line; the count goes under them. */}
+      <div className="flex flex-wrap items-center gap-2 md:gap-3">
         <SearchInput
           value={query}
           onChange={onQueryChange}
@@ -134,7 +135,7 @@ export default function SearchFilterBar({
           // Either trigger resets the box. Summing two monotonic counters keeps one nonce
           // that only ever moves forwards, so neither source can mask the other.
           resetNonce={resetNonce + externalResetNonce}
-          className="md:flex-1 md:max-w-sm"
+          className="min-w-0 flex-1 md:max-w-sm"
         />
 
         {hasPanel && (
@@ -142,16 +143,17 @@ export default function SearchFilterBar({
             type="button"
             onClick={() => setShowFacets((o) => !o)}
             aria-expanded={showFacets}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm border transition-colors shrink-0 ${
+            className={`inline-flex items-center gap-1.5 self-stretch px-3 py-2 rounded-lg text-sm border transition-colors shrink-0 ${
               activeFacetCount > 0
                 ? 'bg-brand text-white border-brand'
                 : 'bg-cream text-charcoal border-line hover:bg-sand'
             }`}
           >
             <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />
-            Filters{activeFacetCount > 0 ? ` (${activeFacetCount})` : ''}
+            <span className="sr-only md:not-sr-only">Filters</span>
+            {activeFacetCount > 0 ? ` (${activeFacetCount})` : ''}
             <ChevronDown
-              className={`w-3.5 h-3.5 transition-transform ${showFacets ? 'rotate-180' : ''}`}
+              className={`hidden w-3.5 h-3.5 transition-transform md:block ${showFacets ? 'rotate-180' : ''}`}
               aria-hidden="true"
             />
           </button>
@@ -169,28 +171,32 @@ export default function SearchFilterBar({
           />
         )}
 
-        {showCount && (
-          <span className="text-xs text-muted shrink-0">
-            {visibleCount} of {totalCount}
-            {countNoun ? ` ${countNoun}` : ''}
-            {countNote ? ` ${countNote}` : ''}
-          </span>
-        )}
-
-        {active && (
-          <button
-            type="button"
-            onClick={() => {
-              setResetNonce((n) => n + 1);
-              onClear();
-            }}
-            className="text-xs text-muted hover:text-charcoal underline shrink-0"
-          >
-            Clear filters
-          </button>
-        )}
-
         {trailing}
+
+        {(showCount || active) && (
+          <div className="flex w-full items-center gap-3 md:w-auto">
+            {showCount && (
+              <span className="text-xs text-muted shrink-0">
+                {visibleCount} of {totalCount}
+                {countNoun ? ` ${countNoun}` : ''}
+                {countNote ? ` ${countNote}` : ''}
+              </span>
+            )}
+
+            {active && (
+              <button
+                type="button"
+                onClick={() => {
+                  setResetNonce((n) => n + 1);
+                  onClear();
+                }}
+                className="text-xs text-muted hover:text-charcoal underline shrink-0"
+              >
+                Clear filters
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       {!showFacets && (groups.some((g) => g.selected.length > 0) || !!extraChips) && (

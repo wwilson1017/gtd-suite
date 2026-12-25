@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { moveCard, updateCard } from './api';
 import type { Board, Card } from './types';
+import { savedFirst } from './ui';
 
 export const MAX_SELECTED = 20;
 
@@ -45,7 +46,7 @@ export function SelectionBar({
         className={pick}
         onChange={(e) => {
           const to = Number(e.target.value);
-          if (to) each((c) => moveCard(c.id, to), 'Could not move them all.');
+          if (to) each((c) => savedFirst(`card:${c.id}`).then(() => moveCard(c.id, to)), 'Could not move them all.');
         }}
       >
         <option value="">Move to…</option>

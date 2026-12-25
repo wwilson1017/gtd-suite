@@ -1,4 +1,4 @@
-// The four icons the bar uses, inline so the app needs no icon dependency.
+// The icons the bar uses, inline so the app needs no icon dependency.
 // Same 24-unit stroke geometry and names as the lucide-react icons they replace.
 import type { ReactNode, SVGProps } from 'react';
 
@@ -32,6 +32,15 @@ export const X = (p: Props) => (
   <Icon {...p}>
     <path d="M18 6 6 18" />
     <path d="m6 6 12 12" />
+  </Icon>
+);
+
+export const ArrowUpDown = (p: Props) => (
+  <Icon {...p}>
+    <path d="m21 16-4 4-4-4" />
+    <path d="M17 20V4" />
+    <path d="m3 8 4-4 4 4" />
+    <path d="M7 4v16" />
   </Icon>
 );
 
