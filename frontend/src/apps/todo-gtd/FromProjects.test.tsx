@@ -39,6 +39,7 @@ vi.mock('../projects-gtd/api', async (original) => ({
 }));
 
 import { CARD_CHANGED, CARD_CHANGED_UNREAD } from '../projects-gtd/api';
+import { refreshLists } from './hooks';
 import { NextActionsPage } from './NextActionsPage';
 import { bootstrap, resetSession } from './session';
 import { resetUndoQueue, takeAll } from './undoQueue';
@@ -380,6 +381,25 @@ describe('the "From Projects GTD" group', () => {
     expect([box('Order the umbrellas').checked, box('Order the umbrellas').disabled]).toEqual([false, false]);
   });
 
+  it('shows the latest of a changed card though another row was checked off meanwhile', async () => {
+    let done!: (item: Item) => void;
+    projects.completeItem.mockReturnValueOnce(new Promise((r) => (done = r)));
+    projects.updateCard.mockRejectedValueOnce(changed());
+    await show();
+    await click(box('Book the inspection'));
+    let answer!: (mine: { todos: Item[]; cards: Card[] }) => void;
+    projects.getAssignments.mockReturnValueOnce(new Promise((r) => (answer = r)));
+    await click(box('Order the umbrellas'));
+    await act(async () => done(todo({ completed: true })));
+    const latest = card({ title: 'Order six umbrellas', version: 7 });
+    await act(async () => answer({ todos: [], cards: [latest] }));
+    expect(alerts(group())).toEqual([CARD_CHANGED]);
+
+    projects.updateCard.mockResolvedValueOnce(completed(latest));
+    await click(box('Order six umbrellas'));
+    expect(projects.updateCard).toHaveBeenLastCalledWith(21, { completed: true, version: 7 });
+  });
+
   it('leaves the row unchecked, with the reason, when a completion fails', async () => {
     const why = 'This to-do is in the trash.';
     projects.completeItem.mockRejectedValue(new ApiError(400, why, `API error 400: ${why}`));
@@ -424,6 +444,42 @@ describe('the "From Projects GTD" group', () => {
       finish(todo({ completed: true }));
     });
     expect([box('Book the inspection').disabled, struck('Book the inspection')]).toEqual([false, true]);
+  });
+
+  it('keeps a row checked when a refresh read before the check answers after it', async () => {
+    projects.completeItem.mockResolvedValue(todo({ completed: true }));
+    await show();
+    let answer!: (mine: { todos: Item[]; cards: Card[] }) => void;
+    projects.getAssignments.mockReturnValueOnce(new Promise((r) => (answer = r)));
+    await act(async () => {
+      void refreshLists();
+    });
+    await click(box('Book the inspection'));
+    await act(async () => answer({ todos: [todo()], cards: [card()] }));
+    expect([box('Book the inspection').checked, undo('Book the inspection')?.textContent]).toEqual([true, 'Undo']);
+  });
+
+  it('keeps a row whose Undo is still out when a refresh answers without it', async () => {
+    projects.completeItem.mockResolvedValueOnce(todo({ completed: true }));
+    await show();
+    await click(box('Book the inspection'));
+    let undone!: (item: Item) => void;
+    projects.completeItem.mockReturnValueOnce(new Promise((r) => (undone = r)));
+    await click(undo('Book the inspection')!);
+    projects.getAssignments.mockResolvedValueOnce({ todos: [], cards: [card()] });
+    await act(async () => {
+      await refreshLists();
+    });
+    expect(box('Book the inspection').disabled).toBe(true);
+    await act(async () => undone(todo()));
+    expect([box('Book the inspection').checked, box('Book the inspection').disabled]).toEqual([false, false]);
+
+    // With nothing saving, the next pull lands.
+    projects.getAssignments.mockResolvedValueOnce({ todos: [], cards: [card()] });
+    await act(async () => {
+      await refreshLists();
+    });
+    expect(rows()).toHaveLength(1);
   });
 
   it('checks off a repeating to-do and card as any other; the next one waits for a reload', async () => {

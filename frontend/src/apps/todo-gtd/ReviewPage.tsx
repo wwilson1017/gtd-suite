@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { compareTimestampsAsc } from '../../core/utils/date';
 import { getReviewStatus, listProjects, listTodos, markReviewDone, type ReviewStatus } from './api';
@@ -7,7 +7,7 @@ import { todoPath } from './publicMode';
 import { LoadFailed, LoadingRows, TodoShell } from './TodoShell';
 import type { Todo, TodoProject } from './types';
 import { useTodoMeta } from './useTodoMeta';
-import { useTodosChanged } from './hooks';
+import { trackLoad, useTodosChanged } from './hooks';
 import { daysSince, formatAge } from './util';
 
 interface ReviewData {
@@ -46,19 +46,25 @@ export function ReviewPage() {
       .finally(() => setMarking(false));
   };
 
+  // A slow answer overtaken by a newer load (an undo, a pull to refresh) is dropped.
+  const loadSeq = useRef(0);
   const load = () => {
-    Promise.all([
-      // Deferred next actions included — they still cover their project.
-      listTodos({ status: 'next_action', limit: 500, include_deferred: true }),
-      listTodos({ status: 'waiting_for', limit: 500 }),
-      listTodos({ status: 'delegated', limit: 500 }),
-      listProjects('active'),
-      // …and the next actions as the working list has them today, for "stale": a todo
-      // put away until a later date is not stale. The server leaves those out on the
-      // list's own date; sorting them here would mean guessing with this browser's.
-      listTodos({ status: 'next_action', limit: 500 }),
-    ])
+    const seq = ++loadSeq.current;
+    trackLoad(
+      Promise.all([
+        // Deferred next actions included — they still cover their project.
+        listTodos({ status: 'next_action', limit: 500, include_deferred: true }),
+        listTodos({ status: 'waiting_for', limit: 500 }),
+        listTodos({ status: 'delegated', limit: 500 }),
+        listProjects('active'),
+        // …and the next actions as the working list has them today, for "stale": a todo
+        // put away until a later date is not stale. The server leaves those out on the
+        // list's own date; sorting them here would mean guessing with this browser's.
+        listTodos({ status: 'next_action', limit: 500 }),
+      ]),
+    )
       .then(([next, waiting, delegated, activeProjects, nextNow]) => {
+        if (seq !== loadSeq.current) return;
         const stale = [...nextNow, ...waiting, ...delegated]
           .filter((t) => daysSince(t.updated_at) >= STALE_DAYS)
           .sort((a, b) => compareTimestampsAsc(a.updated_at, b.updated_at));
@@ -73,7 +79,9 @@ export function ReviewPage() {
         });
         setFailed(false);
       })
-      .catch(() => setFailed(true));
+      .catch(() => {
+        if (seq === loadSeq.current) setFailed(true);
+      });
   };
   useEffect(load, []);
   // Review owns its own fetch, so the undo broadcast has to be taken explicitly.

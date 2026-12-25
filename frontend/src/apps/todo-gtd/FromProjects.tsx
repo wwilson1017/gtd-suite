@@ -6,7 +6,7 @@
 // A checked row stays in place, struck through, with its own Undo, until the page
 // reloads. It does not use Todo's undo queue (undoQueue.ts), which goes by to-do id:
 // a Projects GTD to-do or card can carry the number of one of Todo's.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, apiErrorMessage } from '../../core/api/client';
 import {
   CARD_CHANGED,
@@ -18,6 +18,7 @@ import {
 } from '../projects-gtd/api';
 import type { Card, Item } from '../projects-gtd/types';
 import { Logo } from './components/Logo';
+import { trackLoad, useListRefresh } from './hooks';
 import { useCrossAppHref } from './hop';
 import { useSession } from './session';
 import { useListTz } from './useTodoMeta';
@@ -86,20 +87,29 @@ export function FromProjects({ search, facets }: { search: string; facets: boole
   const today = todayStr(new Date(), useListTz());
 
   // An extra: when it cannot be read, the page shows without it. Answers whether it was read.
-  const load = useCallback(
-    () =>
-      getAssignments().then(
-        (mine) => {
-          setRows(toRows(mine));
-          return true;
-        },
-        () => false,
-      ),
-    [],
-  );
+  // Only the latest read lands, and none while a row's write is out or after one that ended
+  // since: it may be from before the write. So a pull during a save leaves the group as it is.
+  // `always` is a changed card's own read, which has to land.
+  const loadSeq = useRef(0);
+  const saving = useRef(0);
+  const load = useCallback((always = false) => {
+    const seq = ++loadSeq.current;
+    return trackLoad(getAssignments()).then(
+      (mine) => {
+        if (always || (seq === loadSeq.current && saving.current === 0)) setRows(toRows(mine));
+        return true;
+      },
+      () => false,
+    );
+  }, []);
   useEffect(() => {
     if (on) void load();
   }, [on, load]);
+  // Not on Todo's undo, which would take away the checked rows and their own Undo.
+  const refresh = useCallback(() => {
+    if (on) void load();
+  }, [on, load]);
+  useListRefresh(refresh);
 
   const patch = (key: string, change: Partial<Row>) =>
     setRows((all) => all.map((r) => (r.key === key ? { ...r, ...change } : r)));
@@ -108,15 +118,20 @@ export function FromProjects({ search, facets }: { search: string; facets: boole
    *  since it was read (409) is left alone: the group says so and shows the latest.
    *  Any other failure leaves the row as it was, with the reason under it. */
   const write = async (row: Row, call: () => Promise<Partial<Row>>, fallback: string) => {
+    saving.current++;
     patch(row.key, { busy: true, error: '' });
     setNote('');
     try {
-      patch(row.key, { busy: false, ...(await call()) });
+      const change = await call().finally(() => {
+        saving.current--;
+        loadSeq.current++;
+      });
+      patch(row.key, { busy: false, ...change });
     } catch (e) {
       const changed = row.card !== null && e instanceof ApiError && e.status === 409;
       patch(row.key, { busy: false, error: changed ? '' : apiErrorMessage(e, fallback) });
       // The message says "showing the latest" only once the latest has been read.
-      if (changed) setNote((await load()) ? CARD_CHANGED : CARD_CHANGED_UNREAD);
+      if (changed) setNote((await load(true)) ? CARD_CHANGED : CARD_CHANGED_UNREAD);
     }
   };
 

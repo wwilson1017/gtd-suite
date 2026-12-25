@@ -2,9 +2,11 @@ import { useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useMediaQuery, useMenuLayout } from '../../core/theme/menuLayout';
 import { AppBar } from './components/AppBar';
+import { PullToRefresh } from './components/PullToRefresh';
 import { QuickAdd } from './components/QuickAdd';
 import { BottomBar, Sidebar, TopMenu } from './components/ShellMenu';
 import { UndoPill } from './components/UndoPill';
+import { refreshLists } from './hooks';
 import { KeepBanner } from './KeepBanner';
 import { PHONE_QUERY, SIDEBAR_QUERY, shellMode, type ListKey } from './menu';
 import { todoPath } from './publicMode';
@@ -72,6 +74,8 @@ export function TodoShell({ active, hideQuickAdd, onAdded, inlineUndo, children 
     <div
       className={`grid min-h-screen grid-cols-[auto_minmax(0,1fr)] grid-rows-[auto_1fr] bg-sand ${mode === 'phone' ? 'has-bottom-bar' : ''}`}
     >
+      {/* Settings has no list to reload. */}
+      {active !== 'connect' && <PullToRefresh onRefresh={refreshLists} />}
       <div className={mode === 'sidebar' ? 'col-start-2 row-start-1' : 'col-span-full'}>
         <AppBar />
       </div>
