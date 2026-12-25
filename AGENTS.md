@@ -67,7 +67,8 @@ backend/
                  caps (site_caps_for), one update path, lookup and render for pages.py, view
                  counts (count_view in memory, flush_views each minute, all-time totals on a raised level),
                  views by day (site_views, views_by_day, pruned past 400 days), page data
-                 (visitor/owner records, indexed fields, quota counters, read cursors and browser Clear);
+                 (visitor/owner records, indexed fields, quota counters, read cursors, owner updates,
+                 browser removal of individual records and Clear all);
                  templates others fill in (finish, fill_template: one transaction, one output per date);
                  optional owner expiry (owner_expires_at, expire_due each minute)
   sites_agent.py Simple Sites on the agent link: site_*/link_create tools, SITES … REPUBLISH, COPY_SITE and SITE_SYNC commands
@@ -278,10 +279,12 @@ the call budget charged; every other request goes to FastMCP untouched.
   is the one hard delete of real content, behind a typed confirmation flag. Simple Sites is
   the one exception in the web app: `DELETE /api/app/sites/{id}` lets the
   person delete a page or link, because stored pages cost money.
-  `DELETE /api/app/sites/{id}/data` also clears a page's records, for the person only.
+  `DELETE /api/app/sites/{id}/data` clears a page's records and
+  `DELETE /api/app/sites/{id}/data/{record}` removes one of either kind, for the person only.
   A site's zip downloads through a one-use, one-minute ticket from `POST /api/app/sites/{id}/zip-link`
   (`GET /api/zip/<ticket>`, in logscrub's token paths; a miss is a wrong link, never 401).
-  Agents only unpublish pages and never delete records.
+  Agents can unpublish pages and update owner records (`site_data_update`). They can never
+  change visitor records or delete records.
   Simple Sites also deletes a whole unconfirmed site after it has been expired for 30 days,
   never one whose owner set an expiry (`owner_expires_at`).
   The daily deletion rechecks expiry and the unconfirmed
@@ -359,7 +362,10 @@ the call budget charged; every other request goes to FastMCP untouched.
   `POST /<address>/finish` (a builder linked by `sites.fills`) shares those rules. A POST
   to `/data` with `X-Owner-Key` is an owner write only when the key is the addressed page's
   current `owner_key`, checked in the insert's transaction; otherwise 403, never a visitor
-  record. `/finish?new=1` (and `site_fill` with `new`) refuses a date that already has a page (409
+  record. Neither address can update or remove a record, even with an owner key.
+  `sites.update_record` checks the record's author in every mode, even off or unpublished,
+  and never republishes a filled page. Only the browser app reaches `sites.delete_record`.
+  `/finish?new=1` (and `site_fill` with `new`) refuses a date that already has a page (409
   `{exists}`), storing nothing. `owner_key` is never in `_COLUMNS`, and a restore clears `fills` and `owner_key`.
 - **No admin web surface.** Administration is `scripts/admin.py`, run inside the container.
   It is a second process on the live database: its writes go through `db.transaction()`

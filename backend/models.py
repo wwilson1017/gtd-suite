@@ -464,6 +464,11 @@ class SiteUpdate(BaseModel):
     expires: str | None = Field(default=None, max_length=40)
 
 
+class SiteRecordUpdate(BaseModel):
+    data: dict
+    replace: bool = False
+
+
 # ── Notes GTD (notes.py) ──────────────────────────────────────────────────────
 
 

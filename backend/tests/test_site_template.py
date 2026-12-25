@@ -94,6 +94,56 @@ def test_the_record_is_embedded_escaped_and_parses_back(kit):
     assert [(r["id"], r["by"], r["data"]) for r in stored] == [(done["record_id"], "visitor", record)]
 
 
+def test_builder_record_updates_leave_the_fill_alone(kit):
+    lid, sid = kit.lid, kit.builder["id"]
+    record = {"date": "2026-11-30", "title": "Monday"}
+    done = finish(kit.builder, record)
+    key = sites.owner_key(lid, sid, "rotate")["owner_key"]
+    owner = sites.add_record_owner_keyed(name(kit.builder), key, record)
+    conn = db.get_db()
+
+    def fill_state():
+        return (
+            outputs(),
+            sites.get_site(lid, outputs()[0][2]),
+            conn.execute("SELECT last_fill_at FROM sites WHERE id = ?", (kit.template["id"],)).fetchone()[0],
+        )
+
+    before = fill_state()
+    assert before[2]
+    with pytest.raises(ValidationError, match="visitor record"):
+        sites.update_record(lid, sid, done["record_id"], {"title": "Changed"}, replace=True)
+    sites.update_record(lid, sid, owner["id"], {"title": "Changed"})
+    sent, changed = sites.read_data(lid, sid)["records"]
+    assert sent["data"] == record and sent["updated"] is None
+    assert changed["data"]["title"] == "Changed"
+    assert fill_state() == before
+    assert sites.get_site(lid, sid)["fills"] == kit.template["id"]
+    assert sites.owner_key(lid, sid, "get")["owner_key"] == key
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("host", "status"), [("sites.example", 405), ("ss.example", 404)])
+async def test_public_addresses_refuse_updates_and_removals(http, kit, monkeypatch, host, status):
+    monkeypatch.setenv("SITES_SHORT_URL", "https://ss.example")
+    lid, sid = kit.lid, kit.builder["id"]
+    record = {"date": "2026-11-30", "title": "Monday"}
+    done = finish(kit.builder, record)
+    key = sites.owner_key(lid, sid, "rotate")["owner_key"]
+    owner = sites.add_record_owner_keyed(name(kit.builder), key, record)
+    before = sites.read_data(lid, sid)
+    html = content(lid, done["url"])
+    body = {"record": owner["id"], "data": {"title": "Changed"}}
+    for endpoint in ("data", "finish"):
+        url = f"/{name(kit.builder)}/{endpoint}"
+        for headers in ({"Host": host}, {"Host": host, "X-Owner-Key": key}):
+            for method in ("PUT", "DELETE"):
+                res = await http.request(method, url, headers=headers, json=body)
+                assert res.status_code == status
+    assert sites.read_data(lid, sid) == before
+    assert content(lid, done["url"]) == html
+
+
 def test_one_page_per_date_taken_down_refuses_deleted_makes_new(kit):
     first = finish(kit.builder, {"date": "2026-11-30", "v": 1})
     again = finish(kit.builder, {"date": "2026-11-30", "v": 2})
@@ -108,6 +158,15 @@ def test_one_page_per_date_taken_down_refuses_deleted_makes_new(kit):
     assert (kit.template["id"], "2026-11-30", out_id) not in outputs()
     fresh = finish(kit.builder, {"date": "2026-11-30"})
     assert fresh["url"] not in (first["url"], other["url"])
+
+
+def test_refilling_a_page_switched_to_markdown_makes_it_html_again(kit):
+    first = finish(kit.builder, {"date": "2026-10-13"})
+    page_id = outputs()[0][2]
+    sites.update(kit.lid, page_id, content="# Notes", fmt="markdown")
+    again = finish(kit.builder, {"date": "2026-10-13", "title": "Refilled"})
+    assert again["url"] == first["url"]
+    assert sites.get_site(kit.lid, page_id)["format"] == "html"
 
 
 def test_a_failure_after_the_insert_rolls_everything_back(kit):
