@@ -1,29 +1,41 @@
 """One account's ids are worth nothing to another, on every way in.
 
-Two accounts each hold one of everything. Every case below is a request that names a row: a
-browser route, an AI tool (over the agent link, and over the REST API with a program key) or an
-Agent Command. Each id in it is tried three ways, with the request's other ids all A's own:
+Two accounts each hold one of everything. Every case below is a request of A's: a browser route,
+an AI tool (over the agent link, and over the REST API with a program key) or an Agent Command.
+Each is sent, and each id in it is then tried two more ways, with its other ids all A's own:
 
-1. A's own id: the request works, so the case really reaches that code.
+1. As it stands: it works, so the case really reaches that code, its answer holds none of B's text
+   and every row of B's is as it was.
 2. An id nobody has.
 3. B's id: the answer must be the one step 2 got, word for word, hold none of B's text, and leave
    every row of B's as it was. "The same as an id nobody has" is the whole rule: it needs no list
    of what each refusal says, and an answer that only hints that B's row exists fails too.
 
-A new route, tool or command that takes an id fails test_every_entry_that_names_a_row_is_here until
-it has a case. The database is put back from a copy after each request.
+A new route, tool or command fails test_every_entry_is_here until it has a case, and so does a new
+parameter that is not known to be plain. The database is put back from a copy after each request.
 """
 
+import ast
+import copy
+import dis
+import functools
+import inspect
+import io
+import json
 import re
 import sqlite3
+import textwrap
+import zipfile
 
 import pytest
+from starlette.requests import Request
 
-from backend import agent_cmd, brain, db, keys, lists, mcp_server, ratelimit, sites
+from backend import agent_cmd, brain, brain_routes, db, keys, lists, mcp_server, ratelimit, recordings, sites
 from backend.tests.conftest import confirm_list, turn_on
 from backend.tests.test_files import staged, upload
 from backend.tests.test_keys import bearer
 from backend.tests.test_mcp import MCP_HEADERS, browser
+from backend.tests.test_meetings import TEMPLATE
 
 pytestmark = pytest.mark.anyio
 
@@ -31,10 +43,23 @@ SECRET = "zebrafish"  # in every text of B's, and nowhere in A's
 NOBODY = 987654321  # an id no row has
 RECORD = {"date": "2026-11-30", "title": "Weekly"}
 TRIGGER = {"on": "card_moved", "column": "<column>"}
+SPAN = {"start": "2026-11-01", "end": "2026-11-30"}
+NEW_FILE = {"path": "new.pdf", "size": 1, "sha256": "0" * 64, "content_type": "application/pdf"}
+SETUP = {"name": "N", "description": "D", "rules": ["R"]}
+
+
+def zipped(**pages: str) -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        for name, text in pages.items():
+            z.writestr(f"{name}.md", text)
+    return out.getvalue()
+
 
 # ── The cases ─────────────────────────────────────────────────────────────────
 #
-# "<kind>" stands for the id of the account's row of that kind (Account.ids).
+# "<kind>" stands for the id of the account's row of that kind (Account.ids). "raw" is a body that
+# is not JSON, sent with the other arguments in the address.
 
 ROUTES: list[tuple[str, dict]] = [
     # Todo
@@ -174,8 +199,8 @@ ROUTES: list[tuple[str, dict]] = [
     ("GET /projects/{board_id}/needle", {"board_id": "<board>"}),
     ("GET /projects/{board_id}/put-away", {"board_id": "<board>"}),
     ("GET /reports/person/{person_id}", {"person_id": "<person>"}),
-    ("GET /search", {"q": "alpha", "project_id": "<board>"}),
-    ("GET /search", {"q": "alpha", "person_id": "<me>"}),
+    ("GET /search", {"q": "words", "project_id": "<board>"}),
+    ("GET /search", {"q": "words", "person_id": "<me>"}),
     ("POST /items/{item_id}/copy", {"item_id": "<item>", "parent_id": "<list2>"}),
     ("POST /items/{item_id}/copy", {"item_id": "<message>", "project_id": "<board2>"}),
     ("POST /templates/{board_id}/use", {"board_id": "<template_board>", "name": "New"}),
@@ -217,14 +242,107 @@ ROUTES: list[tuple[str, dict]] = [
     ("GET /brain/files/{file_id}", {"file_id": "<file>"}),
     ("PUT /brain/files/{file_id}", {"file_id": "<file>", "status": "archived"}),
     ("POST /brain/files/{file_id}/forget", {"file_id": "<file>"}),
+    # No id: what it lists or changes is the account's alone
+    ("GET /session", {}),
+    ("GET /today", {}),
+    ("GET /todos", {}),
+    ("POST /contexts/rename", {"old": "@words", "new": "@b"}),
+    ("GET /projects", {}),
+    ("GET /project-links", {}),
+    ("GET /areas", {}),
+    ("POST /areas", {"name": "R"}),
+    ("GET /filters", {}),
+    ("GET /review", {}),
+    ("POST /review/done", {}),
+    ("GET /agent-link", {}),
+    ("POST /agent-link/rotate", {}),
+    ("PUT /security", {"on": True}),
+    ("GET /security/reads", {}),
+    ("POST /star-nudge/done", {}),
+    ("GET /ai-tools", {}),
+    ("GET /capture-link", {}),
+    ("POST /capture-link/rotate", {}),
+    ("GET /name", {}),
+    ("PUT /name", {"name": "N"}),
+    ("PUT /tz", {"tz": "UTC"}),
+    ("PUT /email", {"email": "new@example.com"}),
+    ("POST /restore", {}),
+    ("POST /signin-link", {}),
+    ("PUT /apps/{key}", {"key": "notes", "on": False}),
+    ("POST /signout", {}),
+    ("POST /signout-all", {}),
+    ("GET /keys", {}),
+    ("GET /brains", {}),
+    ("POST /brains", {"name": "N"}),
+    ("GET /boards", {}),
+    ("POST /boards", {"name": "B"}),
+    (
+        "POST /boards/import/trello",
+        {"name": "B", "lists": [{"id": "l", "name": "L"}], "cards": [{"id": "c", "idList": "l", "name": "C"}]},
+    ),
+    ("GET /card-templates", {}),
+    ("GET /home", {}),
+    ("GET /projects/sample", {}),
+    ("POST /projects/sample", {"action": "seed"}),
+    ("GET /people", {}),
+    ("POST /people", {"name": "N"}),
+    ("GET /bookmarks", {}),
+    ("GET /activity", {}),
+    ("GET /assignments", {}),
+    ("GET /inbox", {}),
+    ("GET /inbox/count", {}),
+    ("POST /inbox/read-all", {}),
+    ("GET /up-next", {}),
+    ("GET /drafts", {}),
+    ("GET /my-boosts", {}),
+    ("GET /calendar", SPAN),
+    ("GET /checkins/due", {}),
+    ("GET /lineup", SPAN),
+    ("GET /everything", {}),
+    ("GET /reports/overdue", {}),
+    ("GET /reports/upcoming", {}),
+    ("GET /reports/unassigned", {}),
+    ("GET /reports/progress", SPAN),
+    ("GET /reports/mission-control", {}),
+    ("GET /reports/hilltop", {}),
+    ("GET /search", {"q": "words"}),
+    ("GET /templates", {}),
+    ("GET /sites", {}),
+    ("POST /sites", {"content": "S", "format": "markdown"}),
+    ("POST /sites/links", {"url": "https://example.com"}),
+    ("PUT /sites/own-host", {"on": True}),
+    ("GET /notes", {}),
+    ("POST /notes", {"body": "N"}),
+    ("GET /notes/tags", {}),
+    ("GET /brain", {}),
+    ("GET /brain/archive", {}),
+    ("GET /brain/changes", {}),
+    ("GET /brain/search", {"q": "words"}),
+    ("POST /brain/memories", {"text": "M"}),
+    ("POST /brain/pages", {"path": "new", "body": "P"}),
+    ("GET /brain/export", {}),
+    ("GET /brain/curator-skill", {}),
+    ("GET /brain/files", {}),
+    ("POST /brain/files", NEW_FILE),
+    ("POST /brain/import", {"raw": zipped(new="P")}),
 ]
 
-# The REST API's own routes (its tools are TOOLS).
+# Whole addresses: the REST API's own routes (its tools are TOOLS) and the public ones.
 REST: list[tuple[str, dict]] = [
-    ("POST /api/v1/files/{file_id}/done", {"file_id": "<staged>"}),
-    ("GET /api/v1/files/{file_id}", {"file_id": "<file>"}),
-    ("GET /api/v1/files", {"path": "<file_plain>"}),
+    ("GET /api/v1", {}),
+    ("POST /api/v1/files", {"brain": "<brain_name>", **NEW_FILE}),
+    ("POST /api/v1/files/{file_id}/done", {"file_id": "<staged>", "brain": "<brain_name>"}),
+    ("GET /api/v1/files/{file_id}", {"file_id": "<file>", "brain": "<brain_name>"}),
+    ("GET /api/v1/files", {"path": "<file_plain>", "brain": "<brain_name>"}),
+    ("POST /api/v1/import", {"raw": zipped(new="P"), "brain": "<brain_name>"}),
     ("GET /api/v1/export", {"brain": "<brain_name>"}),
+    ("GET /api/config", {}),
+    ("POST /api/connect", {}),
+    ("POST /api/c/{token}", {"token": "<capture_token>", "text": "T"}),
+    ("POST /api/c/{token}", {"token": "<capture_token>", "text": "T", "board": "<board>"}),
+    ("GET /api/b/{token}", {"token": "<board_token>"}),
+    ("POST /api/b/{token}/cards", {"token": "<board_token>", "title": "T"}),
+    ("POST /api/b/{token}/cards/{card_id}/done", {"token": "<board_token>", "card_id": "<card>"}),
 ]
 
 TOOLS: list[tuple[str, dict]] = [
@@ -266,6 +384,7 @@ TOOLS: list[tuple[str, dict]] = [
     ("brain_page_list", {"folder": "<page_folder>"}),
     ("brain_page_get", {"path": "<page_path>"}),
     ("brain_page_write", {"path": "<page_path>", "body": "P", "expected_id": "<page>", "expected_version": 2}),
+    ("brain_page_write", {"path": "<page_path>", "move_to": "<brain2_path>", "expected_version": 2}),
     ("brain_page_append", {"path": "<page_path>", "text": "P"}),
     ("brain_page_edit", {"path": "<page_path>", "old_str": "words", "new_str": "P"}),
     ("brain_file_link", {"path": "<file_path>"}),
@@ -315,6 +434,16 @@ TOOLS: list[tuple[str, dict]] = [
     ),
     ("item_create", {"project": "<board>", "type": "step", "title": "I", "card_id": "<card>"}),
     ("item_create", {"project": "<board>", "type": "wormhole", "fields": {"column_id": "<board2_column>"}}),
+    (
+        "item_create",
+        {
+            "project": "<board>",
+            "type": "todo",
+            "title": "I",
+            "parent_id": "<list>",
+            "fields": {"assignee_ids": ["<person>"]},
+        },
+    ),
     ("item_update", {"id": "<item>", "title": "I", "assignees": ["<person>"]}),
     ("item_update", {"id": "<item>", "fields": {"assignee_ids": ["<person>"]}}),
     ("item_move", {"id": "<item>", "parent_id": "<list2>"}),
@@ -326,10 +455,39 @@ TOOLS: list[tuple[str, dict]] = [
     ("comment_add", {"card_id": "<card>", "text": "Hi"}),
     ("activity_list", {"project": "<board>"}),
     ("calendar_list", {"start": "2026-11-01", "end": "2026-11-30", "project": "<board>"}),
-    ("project_search", {"q": "alpha", "project": "<board>"}),
+    ("project_search", {"q": "words", "project": "<board>"}),
     ("chat_read", {"project": "<board>"}),
     ("chat_post", {"project": "<board>", "text": "Hi"}),
     ("todos_import", {"project": "<board>", "markdown": "- one", "parent_id": "<list>"}),
+    ("brain_setup", {**SETUP, "brain": "<new_brain_name>"}),
+    # No id
+    ("todo_list", {}),
+    ("todo_list_projects", {}),
+    ("todo_list_areas", {}),
+    ("todo_create_area", {"name": "R"}),
+    ("todo_weekly_review", {}),
+    ("todo_brain_tickle", {}),
+    ("todo_trigger_list", {}),
+    ("todo_changes", {}),
+    ("todo_changes_count", {}),
+    ("todo_import_guide", {}),
+    ("board_list", {}),
+    ("activity_list", {}),
+    ("calendar_list", SPAN),
+    ("project_search", {"q": "words"}),
+    ("report_get", {"report": "everything"}),
+    ("brain_start", {}),
+    ("brain_search", {"query": "words"}),
+    ("brain_page_list", {}),
+    ("brain_changes", {}),
+    ("site_deck_guide", {}),
+    ("site_list", {}),
+    ("link_create", {"url": "https://example.com"}),
+    ("meeting_guide", {}),
+    ("meeting_setup", {"action": "get"}),
+    ("meeting_enable_own_address", {}),
+    ("note_search", {"query": "words"}),
+    ("note_create", {"body": "N"}),
 ]
 
 COMMANDS: list[tuple[str, dict, dict | None]] = [  # name, query, body
@@ -341,9 +499,11 @@ COMMANDS: list[tuple[str, dict, dict | None]] = [  # name, query, body
     ("UPDATE", {"id": "<todo>"}, {"project_id": "<project>"}),
     ("UPDATE", {"id": "<todo>"}, {"area_id": "<area>"}),
     ("BULK_UPDATE", {}, {"ids": ["<todo>"], "fields": {"project_id": "<project>"}}),
+    ("BULK_UPDATE", {}, {"ids": ["<todo>"], "fields": {"area_id": "<area>"}}),
     ("COMPLETE", {"id": "<todo>"}, None),
     ("ARCHIVE", {"id": "<todo>"}, None),
     ("IMPORT", {}, {"todos": [{"title": "T", "project_id": "<project>"}]}),
+    ("IMPORT", {}, {"todos": [{"title": "T", "area_id": "<area>"}]}),
     ("BOARD", {"project": "<board>"}, None),
     ("BOARD_LINK", {"project": "<board>"}, {"action": "rotate"}),
     ("CARD", {"id": "<card>"}, None),
@@ -355,9 +515,12 @@ COMMANDS: list[tuple[str, dict, dict | None]] = [  # name, query, body
     ),
     ("UPDATE_CARD", {"id": "<card>"}, {"title": "C", "assignees": ["<person>"], "labels": ["<label>"]}),
     ("MOVE_CARD", {"id": "<card>"}, {"project": "<board2>", "column": "<board2_column>"}),
+    ("MOVE_CARD", {"id": "<card>"}, {"project": "<board2>", "column": "<board2_column>", "copy": True}),
+    ("MOVE_CARD", {"id": "<card>"}, {"project": "<board2>", "column": "<board2_column>", "mirror": True}),
     ("ARCHIVE_CARD", {"id": "<card>"}, None),
     ("ARCHIVE_CARD", {"id": "<mirrored>"}, {"mirror_on": "<board2>"}),
     ("RESTORE_CARD", {"id": "<card>"}, None),
+    ("RESTORE_CARD", {"id": "<mirrored>"}, {"mirror_on": "<board2>"}),
     ("PROJECT", {"project": "<board>"}, None),
     ("ITEMS", {"project": "<board>", "type": "todo", "parent_id": "<list>"}, None),
     ("ITEM", {"id": "<item>"}, None),
@@ -383,7 +546,7 @@ COMMANDS: list[tuple[str, dict, dict | None]] = [  # name, query, body
     ("CHAT", {"project": "<board>"}, None),
     ("CHAT_POST", {"project": "<board>"}, {"text": "Hi"}),
     ("IMPORT_TODOS", {"project": "<board>"}, {"markdown": "- one", "parent_id": "<list>"}),
-    ("FIND", {"q": "alpha", "project": "<board>"}, None),
+    ("FIND", {"q": "words", "project": "<board>"}, None),
     ("SITE_SYNC", {"id": "<folder_site>"}, {"manifest": [{"path": "index.html", "size": 1, "sha256": "0" * 64}]}),
     ("SITE_HISTORY", {"id": "<site>", "version": 1}, None),
     ("RESTORE_SITE", {"id": "<site>", "version": 1}, None),
@@ -404,6 +567,27 @@ COMMANDS: list[tuple[str, dict, dict | None]] = [  # name, query, body
     ("EDIT_NOTE", {"id": "<note>"}, {"old_str": "words", "new_str": "N"}),
     ("UPDATE_NOTE", {"id": "<note>"}, {"title": "N", "version": 1}),
     ("ARCHIVE_NOTE", {"id": "<note>"}, None),
+    # No id
+    ("HELP", {}, None),
+    ("LIST", {}, None),
+    ("EXPORT", {}, None),
+    ("CHANGES", {}, None),
+    ("CHANGES_COUNT", {}, None),
+    ("BOARDS", {}, None),
+    ("ACTIVITY", {}, None),
+    ("CALENDAR", SPAN, None),
+    ("FIND", {"q": "words"}, None),
+    ("REPORT", {"report": "everything"}, None),
+    ("PEOPLE", {}, None),
+    ("DECK_GUIDE", {}, None),
+    ("MEETING_GUIDE", {}, None),
+    ("MEETING_SETUP", {}, {"action": "get"}),
+    ("MEETING_ENABLE_OWN_ADDRESS", {}, None),
+    ("SITES", {}, None),
+    ("SHORTEN", {}, {"url": "https://example.com"}),
+    ("NOTES", {"q": "words"}, None),
+    ("EXPORT_NOTES", {}, None),
+    ("ADD_NOTE", {}, {"body": "N"}),
 ]
 
 # ── What needs no case, and why ───────────────────────────────────────────────
@@ -421,10 +605,18 @@ PLAIN = set(
     repeat_until frequency time paused group_on needle spotlight post_at type done content read
     muted when sort start end include_due subtasks q since text note short_name expires password
     data replace dry_run label archive_missing locked review_on allow_visible full include_archived
-    append copy mirror restore query probe pass_label reason archived move_to create_only old_str
+    append copy mirror restore query probe pass_label reason archived create_only old_str
     new_str misses_since unattended guide question keep answer client_ref hosts host draft post
-    markdown report orig folders dock
+    markdown report orig folders dock due client memories owner
     """.split()
+)
+
+# Todo's `project` is an id in some tools (they have cases) and a name in these.
+BY_NAME = (
+    """
+    ADD UPDATE todo_bulk_create todo_bulk_update
+""".split()
+    + ["POST /api/app/todos", "PUT /api/app/todos/{todo_id}", "POST /api/app/todos/bulk"]
 )
 
 EXEMPT = {
@@ -432,6 +624,7 @@ EXEMPT = {
     ("GET /api/app/sites", "folder"): "a label on the account's own pages",
     ("site_list", "folder"): "a label on the account's own pages",
     ("SITES", "folder"): "a label on the account's own pages",
+    **{(entry, "project"): "a name, made when it is not there; an id goes in project_id" for entry in BY_NAME},
     # Text the request stores.
     ("POST /api/app/sites", "folder"): "a label being set",
     ("POST /api/app/sites/links", "folder"): "a label being set",
@@ -441,8 +634,10 @@ EXEMPT = {
     ("site_publish", "folder"): "a label being set",
     ("link_create", "folder"): "a label being set",
     ("site_edit", "folder"): "a label being set",
-    ("POST /api/app/todos", "project"): "a name, made when it is not there; an id goes in project_id",
-    ("PUT /api/app/todos/{todo_id}", "project"): "a name, made when it is not there; an id goes in project_id",
+    ("SITE_SYNC", "folder"): "a label being set",
+    ("PUBLISH", "folder"): "a label being set",
+    ("SHORTEN", "folder"): "a label being set",
+    ("EDIT_SITE", "folder"): "a label being set",
     ("POST /api/app/brain/pages", "path"): "the new page's own path, in the brain of X-Brain",
     ("PUT /api/app/brain/pages/{page_id}", "path"): "the page's new path, in the brain of X-Brain",
     ("POST /api/app/brain/move", "path"): "the new path in the brain it moves to",
@@ -451,15 +646,98 @@ EXEMPT = {
     ("POST /api/app/boards/{board_id}/cards", "template"): "true or false",
     ("PUT /api/app/cards/{card_id}", "template"): "true or false",
     ("PUT /api/app/items/{item_id}", "column_id"): "a wormhole's column is fixed: refused whatever it names",
-    # The public board link: its token is the credential, tested in test_board_link.py.
-    ("GET /api/b/{token}/cards/{card_id}/done", "card_id"): "test_board_link.py",
-    ("POST /api/b/{token}/cards/{card_id}/done", "card_id"): "test_board_link.py",
-    ("OPTIONS /api/b/{token}/cards/{card_id}/done", "card_id"): "test_board_link.py",
-    # Needs one row and names no second one.
-    ("brain_setup", "brain"): "refused once any brain is set up; test_brains.py",
     # A meeting is found by the caller's client_ref in its own account; `boards` holds names.
-    ("meeting_setup", "template"): "slides, not an id; test_meetings.py",
-    ("meeting_setup", "boards"): "names matched in the account; test_meetings.py",
+    **{
+        (entry, param): "slides and project names: test_a_meeting_finds_its_projects_in_its_own_account"
+        for entry, param in (
+            ("meeting_setup", "template"),
+            ("meeting_setup", "boards"),
+            ("meeting_setup", "template{}"),
+            ("meeting_setup", "boards{}"),
+            ("MEETING_SETUP", "template"),
+            ("MEETING_SETUP", "boards"),
+        )
+    },
+    # Objects that take any keys, and the ones that are read out of them.
+    ("POST /api/app/boards/{board_id}/rules", "trigger{}"): "only `column` names a row: in its case",
+    ("PUT /api/app/rules/{rule_id}", "trigger{}"): "only `column` names a row: in its case",
+    ("POST /api/app/boards/{board_id}/rules", "actions{}"): "column, people and label name rows: in its case",
+    ("PUT /api/app/rules/{rule_id}", "actions{}"): "cleaned by the code of POST …/rules, which has all three",
+    ("PUT /api/app/projects/{board_id}/dock", "dock{}"): "tool (one of a fixed list), title and enabled",
+    ("POST /api/app/projects/{board_id}/hill", "positions{}"): "its keys are to-do lists: in its case",
+    ("POST /api/app/brain/files", "{}"): "a new file's path, size, sha256 and content_type",
+    ("GET /api/v1", "brain"): "not looked at: the answer is the key and its tools",
+    ("POST /api/v1/files", "body{}"): "a new file's path, size, sha256 and content_type, or a list of them",
+    **{
+        (entry, param): "path, size and sha256, looked up in the account's own blobs; test_site_sync.py"
+        for entry, param in (("site_sync", "manifest"), ("site_sync", "manifest{}"), ("SITE_SYNC", "manifest"))
+    },
+    **{
+        (entry, param): "the record itself, stored or shown as it was sent"
+        for entry, param in (
+            ("PUT /api/app/sites/{site_id}/data/{record_id}", "data{}"),
+            ("site_data_add", "data{}"),
+            ("site_data_update", "data{}"),
+            ("site_fill", "record"),
+            ("site_fill", "record{}"),
+            ("SITE_FILL", "record"),
+        )
+    },
+}
+
+# Entries no case calls.
+NO_CASE = {
+    # The board link answers these before it reads its token (router._board_link).
+    **{
+        entry: "a method the board link refuses (405), or its preflight (204)"
+        for entry in (
+            "POST /api/b/{token}",
+            "GET /api/b/{token}/cards",
+            "GET /api/b/{token}/cards/{card_id}/done",
+            "OPTIONS /api/b/{token}",
+            "OPTIONS /api/b/{token}/cards",
+            "OPTIONS /api/b/{token}/cards/{card_id}/done",
+        )
+    },
+    # What is sent is a one-use credential, or there is no account yet.
+    "GET /api/zip/{token}": "a one-use ticket from zip-link, which has a case; test_site_sync.py",
+    "POST /api/signin/{token}": "a one-use sign-in link: whoever holds it is let in; test_hosting.py",
+    "POST /api/connect/poll": "a device's own token; test_connect.py",
+    "POST /api/app/connect/{user_code}": "a device's code, which is no account's until approved; test_connect.py",
+    "POST /api/signin": "takes an email and always gives the same answer; test_hosting.py",
+    "POST /api/lists": "makes an account, and is refused (409) in a signed-in browser; test_http.py",
+    "POST /api/reset": "a one-list server's: 404 with open signup, where there are two accounts; test_hosting.py",
+    "POST /api/v1/tools/{name}": "each of TOOLS is called through it",
+}
+
+# Paths the schema does not show: page shells, the server's own pages, and public addresses and
+# tokens, which are for whoever holds them. None reads an account's session or takes a row's id.
+HIDDEN = set(
+    """
+    / /app /app/manifest.webmanifest /app/{rest:path} /c /c/{token} /c/{token}/manifest.webmanifest
+    /c/{token}/{rest:path} /signin/{token} /w /w/{token} /w/{token}/{rest:path}
+    /docs /docs/oauth2-redirect /redoc /openapi.json /healthz
+    /{name} /{name}/data /{name}/finish /{name}/unlock
+    """.split()
+)
+
+# Who reads the bare request, and the parameters it takes from it that the schema does not show.
+# simplification: a new field read inside one of these is not noticed; declare the bodies as models to close that.
+READS: dict[str, tuple[str, ...]] = {
+    # The credential. X-List and X-Brain are tried in test_a_route_refuses_another_accounts_brain_and_list.
+    **dict.fromkeys(("_signed_in", "current_brain", "sign_out", "get_config", "create_list"), ()),
+    "_authorize": ("brain",),  # and the program key
+    # The JSON body
+    "_arguments": ("body{}",),
+    "_board_link": ("title", "owner"),
+    "public_capture": ("text", "board"),
+    "import_trello": (),  # ids in it are Trello's: they join the file's own rows, and every row made is new
+    "receive": (),  # a zip of pages, and its file name
+    # Whether a page sent it, its address, and the host links are built on
+    **dict.fromkeys(("call_tool", "_same_origin", "client_ip", "_wrong_token", "wrong_token_status"), ()),
+    **dict.fromkeys(("_agent_link", "_capture_link", "_base_url", "base_url", "agent_url"), ()),
+    **dict.fromkeys(("app_for", "app_url", "moved_to"), ()),
+    "_call": (),  # board_links' url, built on that host
 }
 
 
@@ -499,9 +777,14 @@ def newest(table: str) -> int:
     return db.get_db().execute(f"SELECT MAX(id) FROM {table}").fetchone()[0]
 
 
+DECLARED: dict[str, dict] = {}  # each tool's parameters
+
+
 async def as_declared(tool: str, args: dict) -> dict:
     """The arguments with an id as text where the tool takes "a name or an id"."""
-    tools = {t.name: t.parameters["properties"] for t in await mcp_server.mcp.list_tools(run_middleware=False)}
+    if not DECLARED:
+        listed = await mcp_server.mcp.list_tools(run_middleware=False)
+        DECLARED.update({t.name: t.parameters["properties"] for t in listed})
 
     def fit(value, schema):
         options = (schema, *schema.get("anyOf", []))
@@ -510,7 +793,7 @@ async def as_declared(tool: str, args: dict) -> dict:
         types = {o.get("type") for o in options}
         return str(value) if type(value) is int and "string" in types and "integer" not in types else value
 
-    return {k: fit(v, tools[tool][k]) for k, v in args.items()}
+    return {k: fit(v, DECLARED[tool][k]) for k, v in args.items()}
 
 
 class Account:
@@ -543,7 +826,16 @@ class Account:
         await add("area", "areas", "/areas", name=f"{w} area")
         await add("project", "projects", "/projects", name=f"{w} project", area_id=ids["area"])
         for kind in ("todo", "todo2"):
-            await add(kind, "todos", "/todos", title=w, notes=w, project_id=ids["project"], area_id=ids["area"])
+            await add(
+                kind,
+                "todos",
+                "/todos",
+                title=w,
+                notes=w,
+                context="@words",
+                project_id=ids["project"],
+                area_id=ids["area"],
+            )
         # Projects
         for kind in ("board", "board2", "template_board"):
             await add(kind, "boards", "/boards", name=f"{w} {kind}", columns=["One", "Two"])
@@ -554,6 +846,10 @@ class Account:
         ids["board2_column"] = (await app("GET", f"/boards/{ids['board2']}"))["columns"][0]["id"]
         await app("POST", f"/boards/{ids['board']}/filters", name="F", filter={})
         await app("POST", f"/boards/{ids['board']}/link", action="rotate")
+        (ids["board_token"],) = (
+            db.get_db().execute("SELECT token FROM board_links WHERE board_id = ?", (ids["board"],)).fetchone()
+        )
+        ids["capture_token"] = self.made["capture_token"]
         board = f"/boards/{ids['board']}"
         await add("person", "people", "/people", name=f"{self.word} person")
         ids["me"] = next(p["id"] for p in (await app("GET", "/people"))["people"] if p["id"] != ids["person"])
@@ -623,7 +919,11 @@ class Account:
         ids["staged"] = staged(self.store, self.id, f"{self.word}/next.pdf", w.encode())
         for path in (f"{self.word}/golden", "curator/golden"):
             await app("POST", "/brain/pages", path=path, title=w, body=f"- one: who is it => {self.word}")
-        brain.set_link_brains(self.id, [ids["brain"], ids["brain2"]])
+        await add("new_brain", "brains", "/brains", name=f"{self.word} new_brain")
+        with db.transaction() as conn:  # not set up yet: the one state brain_setup works in
+            conn.execute("UPDATE brains SET settled_at = NULL WHERE id = ?", (ids["new_brain"],))
+        ids["new_brain_name"], ids["brain2_path"] = f"{self.word}-new-brain", f"{self.word}-brain2/moved"
+        brain.set_link_brains(self.id, [ids["brain"], ids["brain2"], ids["new_brain"]])
         # As the tools name them: under the brain's folder
         ids["page_folder"] = f"{ids['brain_name']}/{self.word}"
         ids["page_path"], ids["file_path"] = f"{ids['page_folder']}/plan", f"{ids['page_folder']}/file.pdf"
@@ -648,10 +948,19 @@ class Account:
         args = dict(args)
         for part in re.findall(r"\{(\w+)\}", path):
             path = path.replace(f"{{{part}}}", str(args.pop(part)))
-        sent = {"params": args} if method == "GET" else {"json": args}
+        if method == "GET":
+            sent = {"params": args}
+        elif "raw" in args:
+            sent = {"content": args.pop("raw"), "params": args}
+        else:  # the REST API takes its brain in the address
+            sent = {"params": {"brain": args.pop("brain")} if rest and "brain" in args else {}, "json": args}
         where = path if rest else f"/api/app{path}"
         r = await self.http.request(method, where, headers=headers or (self.bearer if rest else self.headers), **sent)
-        return r.status_code < 400, f"{r.status_code} {r.headers.get('location', '')} {r.text}"
+        text = r.text
+        if r.headers.get("content-type") == "application/zip":
+            with zipfile.ZipFile(io.BytesIO(r.content)) as z:
+                text = "\n".join(f"{name} {z.read(name).decode(errors='replace')}" for name in z.namelist())
+        return r.status_code < 400, f"{r.status_code} {r.headers.get('location', '')} {text}"
 
     async def link(self, name: str, args: dict):
         args = await as_declared(name, args)
@@ -679,19 +988,33 @@ class Account:
 
     @staticmethod
     def writes(name: str) -> bool:
-        return next(app.commands[name].write for app in agent_cmd._APPS.values() if name in app.commands)
+        return name in commands() and commands()[name].write
+
+
+def commands() -> dict:
+    return {name: command for app in agent_cmd._APPS.values() for name, command in app.commands.items()}
+
+
+@functools.cache
+def tables() -> list[str]:
+    """Every table that has a list_id."""
+    asked = (
+        "SELECT m.name FROM sqlite_master m, pragma_table_info(m.name) c WHERE m.type = 'table' AND c.name = 'list_id'"
+    )
+    return [r[0] for r in db.get_db().execute(asked)]
 
 
 def rows_of(list_id: int) -> dict:
-    """Every row of the account, in every table that has a list_id, and its own."""
-    conn = db.get_db()
-    tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
-    out = {}
-    for t in tables:
-        if any(c[1] == "list_id" for c in conn.execute(f"PRAGMA table_info({t})")):
-            out[t] = [tuple(r) for r in conn.execute(f"SELECT * FROM {t} WHERE list_id = ? ORDER BY rowid", (list_id,))]
-    out["lists"] = [tuple(r) for r in conn.execute("SELECT * FROM lists WHERE id = ?", (list_id,))]
-    return out
+    """Every row of the account: in those tables, its own, and the tickles of its brains."""
+    where = {t: "list_id = ?" for t in tables()} | {
+        "lists": "id = ?",
+        "brain_tickles": "brain_id IN (SELECT id FROM brains WHERE list_id = ?)",
+    }
+    run = db.get_db().execute
+    return {
+        t: [tuple(r) for r in run(f"SELECT * FROM {t} WHERE {how} ORDER BY rowid", (list_id,))]
+        for t, how in where.items()
+    }
 
 
 class Pair:
@@ -716,8 +1039,10 @@ class Pair:
         ok, said = await call(name, filled(args, self.a.ids))
         if not ok:
             return [f"{name} {args}: A's own ids are refused, so this checks nothing: {said[:300]}"]
-        own, out = said, []
+        own, out = said, self.touched(f"{name} {args}", said)
         for at, kind in walk(args):
+            if kind.endswith("_token"):
+                continue  # the credential itself: whoever holds B's is let in
             theirs = self.b.ids[kind]
             nobody = NOBODY if isinstance(theirs, int) else f"{theirs}".replace(self.b.word, "nobody")
             nobody = f"memory:{NOBODY}" if kind.endswith("_ref") else nobody
@@ -729,13 +1054,16 @@ class Pair:
             where = f"{name} {args} with {kind} at {at}"
             if said["theirs"] != said["nobody"]:
                 out.append(f"{where}: B's answers {said['theirs'][:300]!r}, an unknown one {said['nobody'][:300]!r}")
-            if SECRET in said["theirs"]:
-                out.append(f"{where}: the answer holds B's text")
             if plain(own, self.a.ids[kind]) == said["nobody"] and (name, kind) not in SAME:
                 out.append(f"{where}: A's own id and an unknown one get the same answer, so this checks nothing")
-            now = rows_of(self.b.id)
-            out += [f"{where}: B's {t} changed" for t in now if now[t] != self.b_rows[t]]
+            out += self.touched(where, said["theirs"])
         return out
+
+    def touched(self, where: str, said: str) -> list[str]:
+        """What the last request let out of B, or changed there."""
+        out = [f"{where}: the answer holds B's text"] if SECRET in said else []
+        now = rows_of(self.b.id)
+        return out + [f"{where}: B's {t} changed" for t in now if now[t] != self.b_rows[t]]
 
 
 # Where A's own id and an id nobody has rightly get one answer: (entry, kind).
@@ -790,48 +1118,186 @@ async def test_an_agent_command_treats_another_accounts_id_as_unknown(pair):
     await run(cases, lambda name, args: pair.problems(name, args, pair.a.command))
 
 
-async def test_a_route_refuses_another_accounts_brain_and_list(pair):
-    """X-Brain names a brain on every Brain route; X-List names the account on all of them."""
+async def test_a_route_refuses_another_accounts_brain_and_list(pair, app):
+    """X-Brain names a brain on every route that reads it; X-List names the account on all but
+    GET /session, which is where the page learns its own."""
     out = []
+    by_brain = {entry for entry, calls in handlers(app) if brain_routes.current_brain in calls}
+    assert by_brain
     for name, args in ROUTES:
         args = filled(args, pair.a.ids)
-        headers = [{"X-List": str(pair.b.id)}]
-        if "/brain/" in name and "/move" not in name:
+        headers = [{"X-List": str(pair.b.id)}] if name != "GET /session" else []
+        if name.replace(" ", " /api/app") in by_brain:
             headers.append({"X-Brain": str(pair.b.ids["brain"])})
         for header in headers:
             pair.reset()
             ok, said = await pair.a.route(name, args, {**pair.a.headers, **header})
-            if ok or not said.startswith("409") or SECRET in said:
+            if ok or not said.startswith("409"):
                 out.append(f"{name} with {header}: {said[:200]}")
-    assert rows_of(pair.b.id) == pair.b_rows
+            out += pair.touched(f"{name} with {header}", said)
     assert not out, "\n".join(out)
+
+
+async def test_a_meeting_finds_its_projects_in_its_own_account(pair):
+    """`boards` holds names. B's project of that name has its link on, which a meeting would use."""
+    name = pair.b.ids["board_name"]
+    await pair.a.tool(
+        "meeting_setup", action="create", client_ref="m", template=TEMPLATE, hosts=["Ana"], boards={"safety": name}
+    )
+    state = json.loads(db.get_db().execute("SELECT state FROM meetings WHERE list_id = ?", (pair.a.id,)).fetchone()[0])
+    owner = db.get_db().execute("SELECT list_id FROM boards WHERE id = ?", (state["boards"]["safety"]["id"],))
+    assert owner.fetchone()[0] == pair.a.id
+    assert rows_of(pair.b.id) == pair.b_rows
 
 
 # ── Nothing is missing ────────────────────────────────────────────────────────
 
 
-async def test_every_entry_that_names_a_row_is_here(app):
-    """A parameter is a known plain value, or has a case above, or is in EXEMPT with its reason."""
-    have = {(f"{m} /api/app{p}", key) for (m, p), args in ((n.split(" "), a) for n, a in ROUTES) for key in args}
-    have |= {(name, key) for name, args in REST + TOOLS for key in args}
-    have |= {(name, key) for name, query, _ in COMMANDS for key in query}
-    need = set()
+def routes(router, prefix=""):
+    for r in router.routes:
+        if hasattr(r, "original_router"):
+            yield from routes(r.original_router, prefix + r.include_context.prefix)
+        else:
+            yield prefix + r.path, r
+
+
+def handlers(app):
+    """Every route of the app that FastAPI calls: ("GET /path", its endpoint and dependencies)."""
+
+    def calls(dependant):
+        yield dependant.call
+        for d in dependant.dependencies:
+            yield from calls(d)
+
+    for path, r in routes(app):
+        if hasattr(r, "dependant"):
+            for method in r.methods:
+                yield f"{method} {path}", [c for c in calls(r.dependant) if c]
+
+
+def raw_reads(call) -> set[str]:
+    """Who reads the bare request in a handler, which no schema shows: the functions it is handed
+    to, and the handler itself when it takes something off it."""
+    param = next((p for p, v in inspect.signature(call).parameters.items() if v.annotation is Request), None)
+    if param is None:
+        return set()
+    out, passed = set(), set()
+    nodes = list(ast.walk(ast.parse(textwrap.dedent(inspect.getsource(call)))))
+    for node in nodes:
+        if isinstance(node, ast.Call):
+            for arg in (*node.args, *(k.value for k in node.keywords)):
+                if isinstance(arg, ast.Name) and arg.id == param:
+                    out.add(node.func.attr if isinstance(node.func, ast.Attribute) else ast.unparse(node.func))
+                    passed.add(arg)
+    if any(isinstance(n, ast.Name) and n.id == param and n not in passed for n in nodes):
+        out.add(call.__name__)
+    return out
+
+
+def fields_in(schema: dict, defs: dict):
+    """Every field a schema declares, at any depth, and "<field>{}" for one that takes any keys."""
+    if "$ref" in schema:
+        schema = defs[schema["$ref"].rsplit("/", 1)[-1]]
+    for part in (*schema.get("anyOf", []), *([schema["items"]] if "items" in schema else [])):
+        yield from fields_in(part, defs)
+    for name, field in schema.get("properties", {}).items():
+        yield name
+        for inner in fields_in(field, defs):
+            yield f"{name}{{}}" if inner == "{}" else inner
+    if schema.get("type") == "object" and "properties" not in schema or not {"type", "anyOf"} & set(schema):
+        yield "{}"
+
+
+def ids_in(value, key=None):
+    """The fields of a case that hold a "<kind>", at any depth."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            if any(walk({k: v})):
+                yield k
+            yield from ids_in(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from ids_in(v)
+
+
+def dicts_in(value, at=()):
+    if isinstance(value, dict):
+        yield at
+    for k, v in value.items() if isinstance(value, dict) else enumerate(value) if isinstance(value, list) else ():
+        yield from dicts_in(v, (*at, k))
+
+
+async def keys_of(pair, name: str, args: dict, at: tuple, call) -> set[str] | None:
+    """The fields the object at `at` in a case takes, as the refusal of an unknown one lists them;
+    None when it is not refused."""
+    pair.reset()
+    args = copy.deepcopy(filled(args, pair.a.ids))
+    inner = args
+    for step in at:
+        inner = inner[step]
+    inner["no_such_field"] = 1
+    _, said = await call(name, args)
+    found = re.search(r"no_such_field\. Valid: ([\w, ]*)", said)
+    return set(re.findall(r"\w+", found[1])) if found else None
+
+
+async def test_every_entry_is_here(pair, app):
+    """Every route, tool and command has a case above or is in NO_CASE with its reason, and every
+    parameter is a known plain value, or holds an id in a case, or is in EXEMPT with its reason."""
+    entries, need = set(), set()
+    # Routes: what the schema declares, and what a handler takes off the bare request.
     spec = app.openapi()
+    defs = spec["components"]["schemas"]
     for path, methods in spec["paths"].items():
         for method, op in methods.items():
             entry = f"{method.upper()} {path}"
-            need |= {(entry, p["name"]) for p in op.get("parameters", []) if p["in"] != "header"}
+            entries.add(entry)
+            need |= {(entry, p["name"]) for p in op.get("parameters", [])}
             for media in op.get("requestBody", {}).get("content", {}).values():
-                model = media["schema"].get("$ref", "").rsplit("/", 1)[-1]
-                fields = spec["components"]["schemas"].get(model, {}).get("properties", {})
-                need |= {(entry, field) for field in fields}
+                need |= {(entry, field) for field in fields_in(media["schema"], defs)}
+    hidden = {path for path, r in routes(app) if not getattr(r, "include_in_schema", False)}
+    assert hidden == HIDDEN, "A route the schema does not show: say in HIDDEN what it can reach"
+    for entry, calls in handlers(app):
+        if entry in entries:
+            readers = {name for call in calls for name in raw_reads(call)}
+            assert readers <= set(READS), f"{entry} reads the bare request: say in READS what it takes from it"
+            need |= {(entry, field) for name in readers for field in READS[name]}
+    # Tools
     for tool in await mcp_server.mcp.list_tools(run_middleware=False):
-        need |= {(tool.name, field) for field in tool.parameters.get("properties", {})}
-    for part in agent_cmd._APPS.values():
-        need |= {(name, arg) for name, command in part.commands.items() for arg in command.args}
-    missing = {(e, p) for e, p in need if p not in PLAIN} - have - set(EXEMPT)
+        entries.add(tool.name)
+        need |= {(tool.name, f) for f in fields_in(tool.parameters, tool.parameters.get("$defs", {})) if f != "{}"}
+    need |= {("item_create", field) for kind in recordings.TYPES.values() for field in kind.fields}
+    # Commands: their query is declared, their JSON body is not (only a write's is read).
+    for name, command in commands().items():
+        entries.add(name)
+        need |= {(name, arg) for arg in command.args}
+        body = list(inspect.signature(command.run).parameters)[2]
+        if command.write and any(body in str(i.argval) for i in dis.get_instructions(command.run)):
+            need.add((name, "body{}"))
+    # Objects that declare no fields: an unknown one is refused with the list of those there are.
+    cases = [(name.replace(" ", " /api/app"), name, args, pair.a.route) for name, args in ROUTES]
+    cases += [(name, name, args, pair.a.link) for name, args in TOOLS]
+    sent = [(name, {"query": q, "body": b or {}}) for name, q, b in COMMANDS]
+    cases += [(name, name, args, pair.a.command) for name, args in sent]
+    known, tried = set(), set()
+    for entry, name, args, call in cases:
+        for at in dicts_in(args):
+            field = next((k for k in reversed(at) if isinstance(k, str)), None)
+            if (entry, f"{field}{{}}") in need and (entry, at) not in tried:
+                tried.add((entry, at))
+                if (fields := await keys_of(pair, name, args, at, call)) is not None:
+                    known.add((entry, f"{field}{{}}"))
+                    need |= {(entry, f) for f in fields}
+
+    have = {(entry, field) for entry, _, args, _ in cases for field in ids_in(args)}
+    have |= {(name, field) for name, args in REST for field in ids_in(args)}
+    called = {entry for entry, *_ in cases} | {name for name, _ in REST}
+    unseen = entries - called - set(NO_CASE)
+    assert not unseen, f"Give each a case in this file, or a reason in NO_CASE: {sorted(unseen)}"
+    need = {(e, p) for e, p in need if e not in NO_CASE}
+    missing = {(e, p) for e, p in need if p not in PLAIN} - have - known - set(EXEMPT)
     assert not missing, "Give each a case in this file, or a reason in EXEMPT:\n" + "\n".join(
         f"{entry}: {param}" for entry, param in sorted(missing)
     )
-    stale = set(EXEMPT) - need
-    assert not stale, f"EXEMPT names parameters that are gone: {sorted(stale)}"
+    stale = (set(EXEMPT) - need) | (set(EXEMPT) & have) | (set(NO_CASE) - entries) | (set(NO_CASE) & called)
+    assert not stale, f"EXEMPT or NO_CASE names what is gone or has a case: {sorted(map(str, stale))}"
