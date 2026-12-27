@@ -1,0 +1,837 @@
+"""One account's ids are worth nothing to another, on every way in.
+
+Two accounts each hold one of everything. Every case below is a request that names a row: a
+browser route, an AI tool (over the agent link, and over the REST API with a program key) or an
+Agent Command. Each id in it is tried three ways, with the request's other ids all A's own:
+
+1. A's own id: the request works, so the case really reaches that code.
+2. An id nobody has.
+3. B's id: the answer must be the one step 2 got, word for word, hold none of B's text, and leave
+   every row of B's as it was. "The same as an id nobody has" is the whole rule: it needs no list
+   of what each refusal says, and an answer that only hints that B's row exists fails too.
+
+A new route, tool or command that takes an id fails test_every_entry_that_names_a_row_is_here until
+it has a case. The database is put back from a copy after each request.
+"""
+
+import re
+import sqlite3
+
+import pytest
+
+from backend import agent_cmd, brain, db, keys, lists, mcp_server, ratelimit, sites
+from backend.tests.conftest import confirm_list, turn_on
+from backend.tests.test_files import staged, upload
+from backend.tests.test_keys import bearer
+from backend.tests.test_mcp import MCP_HEADERS, browser
+
+pytestmark = pytest.mark.anyio
+
+SECRET = "zebrafish"  # in every text of B's, and nowhere in A's
+NOBODY = 987654321  # an id no row has
+RECORD = {"date": "2026-11-30", "title": "Weekly"}
+TRIGGER = {"on": "card_moved", "column": "<column>"}
+
+# ── The cases ─────────────────────────────────────────────────────────────────
+#
+# "<kind>" stands for the id of the account's row of that kind (Account.ids).
+
+ROUTES: list[tuple[str, dict]] = [
+    # Todo
+    ("GET /todos", {"project": "<project>"}),
+    ("GET /todos", {"area": "<area>"}),
+    ("POST /todos", {"title": "T", "project_id": "<project>"}),
+    ("POST /todos", {"title": "T", "area_id": "<area>"}),
+    ("GET /todos/{todo_id}", {"todo_id": "<todo>"}),
+    ("PUT /todos/{todo_id}", {"todo_id": "<todo>", "title": "T", "project_id": "<project>"}),
+    ("PUT /todos/{todo_id}", {"todo_id": "<todo>", "area_id": "<area>"}),
+    ("POST /todos/bulk", {"ids": ["<todo>"], "fields": {"project_id": "<project>"}}),
+    ("POST /todos/bulk", {"ids": ["<todo>", "<todo2>"], "fields": {"area_id": "<area>"}}),
+    ("GET /projects", {"area": "<area>"}),
+    ("POST /projects", {"name": "P", "area_id": "<area>"}),
+    ("PUT /projects/{project_id}", {"project_id": "<project>", "name": "P", "area_id": "<area>"}),
+    ("POST /project-links", {"project_id": "<project>"}),
+    ("PUT /areas/{area_id}", {"area_id": "<area>", "name": "R"}),
+    # Keys and brains
+    ("POST /keys", {"name": "k", "brains": ["<brain>", "<brain2>"]}),
+    ("POST /keys/{key_id}/revoke", {"key_id": "<key>"}),
+    ("PUT /brains/{brain_id}", {"brain_id": "<brain>", "description": "D"}),
+    ("POST /brains/{brain_id}/archive", {"brain_id": "<brain2>"}),
+    ("POST /brains/{brain_id}/restore", {"brain_id": "<old_brain>"}),
+    ("PUT /link-brains", {"brains": ["<brain>", "<brain2>"]}),
+    ("POST /brain/move", {"kind": "memory", "id": "<memory>", "to_brain": "<brain2>"}),
+    ("POST /brain/move", {"kind": "page", "id": "<page>", "to_brain": "<brain2>"}),
+    # Boards and cards
+    ("GET /boards/{board_id}", {"board_id": "<board>"}),
+    ("PUT /boards/{board_id}", {"board_id": "<board>", "name": "B"}),
+    ("GET /boards/{board_id}/link", {"board_id": "<board>"}),
+    ("POST /boards/{board_id}/link", {"board_id": "<board>", "action": "rotate"}),
+    ("GET /boards/{board_id}/archived", {"board_id": "<board>"}),
+    ("POST /boards/{board_id}/columns", {"board_id": "<board>", "name": "C"}),
+    ("PUT /columns/{column_id}", {"column_id": "<column>", "name": "C"}),
+    ("POST /columns/{column_id}/move-cards", {"column_id": "<column>", "to_column_id": "<column2>"}),
+    ("POST /columns/{column_id}/archive-cards", {"column_id": "<column>"}),
+    ("POST /columns/{column_id}/sort", {"column_id": "<column>", "by": "title"}),
+    ("GET /boards/{board_id}/labels", {"board_id": "<board>"}),
+    ("POST /boards/{board_id}/labels", {"board_id": "<board>", "name": "L", "color": "red"}),
+    ("POST /boards/{board_id}/filters", {"board_id": "<board>", "name": "F", "filter": {}}),
+    ("POST /boards/{board_id}/filters/remove", {"board_id": "<board>", "name": "F"}),
+    ("PUT /labels/{label_id}", {"label_id": "<label>", "name": "L"}),
+    (
+        "POST /boards/{board_id}/cards",
+        {
+            "board_id": "<board>",
+            "title": "C",
+            "column_id": "<column>",
+            "assignee_ids": ["<person>"],
+            "labels": ["<label>"],
+        },
+    ),
+    ("GET /cards/{card_id}", {"card_id": "<card>"}),
+    (
+        "PUT /cards/{card_id}",
+        {"card_id": "<card>", "title": "C", "assignee_ids": ["<person>"], "labels": ["<label>"]},
+    ),
+    ("POST /cards/{card_id}/move", {"card_id": "<card>", "column_id": "<column2>"}),
+    ("POST /cards/{card_id}/move", {"card_id": "<card>", "project_id": "<board2>"}),
+    ("POST /cards/{card_id}/mirror", {"card_id": "<card>", "project_id": "<board2>", "column_id": "<board2_column>"}),
+    ("POST /cards/{card_id}/copy", {"card_id": "<card>", "project_id": "<board2>", "column_id": "<board2_column>"}),
+    ("GET /boards/{board_id}/rules", {"board_id": "<board>"}),
+    (
+        "POST /boards/{board_id}/rules",
+        {
+            "board_id": "<board>",
+            "kind": "rule",
+            "trigger": TRIGGER,
+            "actions": [
+                {"do": "move", "column": "<column2>"},
+                {"do": "assign", "people": ["<person>"]},
+                {"do": "add_label", "label": "<label>"},
+            ],
+        },
+    ),
+    ("PUT /rules/{rule_id}", {"rule_id": "<rule>", "name": "R"}),
+    ("PUT /rules/{rule_id}", {"rule_id": "<rule>", "actions": [{"do": "move", "column": "<column2>"}]}),
+    ("PUT /rules/{rule_id}", {"rule_id": "<move_rule>", "trigger": TRIGGER}),
+    ("POST /rules/{rule_id}/press", {"rule_id": "<rule>", "card_id": "<card>"}),
+    ("GET /boards/{board_id}/export", {"board_id": "<board>"}),
+    # Projects
+    ("PUT /people/{person_id}", {"person_id": "<person>", "name": "N"}),
+    ("GET /projects/{board_id}", {"board_id": "<board>"}),
+    ("PUT /projects/{board_id}/dock", {"board_id": "<board>", "dock": [{"tool": "todoset"}]}),
+    ("GET /projects/{board_id}/items", {"board_id": "<board>", "type": "todo", "parent_id": "<list>"}),
+    (
+        "POST /projects/{board_id}/items",
+        {
+            "board_id": "<board>",
+            "type": "todo",
+            "title": "I",
+            "parent_id": "<list>",
+            "assignee_ids": ["<person>"],
+        },
+    ),
+    ("POST /projects/{board_id}/items", {"board_id": "<board>", "type": "step", "title": "I", "card_id": "<card>"}),
+    ("POST /projects/{board_id}/items", {"board_id": "<board>", "type": "wormhole", "column_id": "<board2_column>"}),
+    ("GET /projects/{board_id}/todos", {"board_id": "<board>"}),
+    ("GET /items/{item_id}", {"item_id": "<item>"}),
+    ("PUT /items/{item_id}", {"item_id": "<item>", "title": "I", "assignee_ids": ["<person>"]}),
+    ("PUT /items/{item_id}", {"item_id": "<message>", "title": "M"}),
+    ("POST /items/{item_id}/complete", {"item_id": "<item>"}),
+    ("POST /items/{item_id}/move", {"item_id": "<item>", "parent_id": "<list2>"}),
+    ("POST /items/{item_id}/move", {"item_id": "<item>", "before_id": "<item2>"}),
+    ("POST /items/{item_id}/move", {"item_id": "<message>", "project_id": "<board2>"}),
+    ("POST /items/{item_id}/comments", {"item_id": "<item>", "body": "Hi"}),
+    ("POST /items/{item_id}/boosts", {"item_id": "<item>", "content": "!"}),
+    ("GET /cards/{card_id}/thread", {"card_id": "<card>"}),
+    ("POST /cards/{card_id}/comments", {"card_id": "<card>", "body": "Hi"}),
+    ("POST /cards/{card_id}/boosts", {"card_id": "<card>", "content": "!"}),
+    ("POST /boosts/{boost_id}/remove", {"boost_id": "<boost>"}),
+    ("POST /bookmarks", {"item_id": "<item>"}),
+    ("POST /bookmarks", {"card_id": "<card>"}),
+    ("POST /bookmarks", {"project_id": "<board>"}),
+    ("GET /activity", {"project_id": "<board>"}),
+    ("GET /activity", {"person_id": "<me>"}),
+    ("GET /activity", {"item_id": "<item>"}),
+    ("GET /assignments", {"person_id": "<person>"}),
+    ("POST /inbox/read", {"item_id": "<message>"}),
+    ("POST /inbox/read", {"card_id": "<card>"}),
+    ("POST /inbox/read", {"project_id": "<board>"}),
+    ("GET /inbox/mute", {"item_id": "<message>"}),
+    ("GET /inbox/mute", {"card_id": "<mirrored>"}),
+    ("GET /inbox/mute", {"project_id": "<template_board>"}),
+    ("POST /inbox/mute", {"item_id": "<message>"}),
+    ("POST /inbox/mute", {"card_id": "<card>"}),
+    ("POST /inbox/mute", {"project_id": "<board>"}),
+    ("POST /inbox/bubble-up", {"item_id": "<message>", "when": "tomorrow"}),
+    ("POST /inbox/bubble-up", {"card_id": "<card>", "when": "tomorrow"}),
+    ("POST /inbox/bubble-up", {"project_id": "<board>", "when": "tomorrow"}),
+    ("PUT /up-next", {"items": [["r", "<item>"], ["c", "<card>"]]}),
+    ("GET /projects/{board_id}/docs", {"board_id": "<board>", "folder_id": "<folder>"}),
+    ("GET /projects/{board_id}/calendar", {"board_id": "<board>", "start": "2026-11-01", "end": "2026-11-30"}),
+    ("GET /items/{item_id}/answers", {"item_id": "<question>", "person_id": "<me>"}),
+    ("GET /projects/{board_id}/hill", {"board_id": "<board>"}),
+    ("POST /projects/{board_id}/hill", {"board_id": "<board>", "positions": {"<list>": 50}}),
+    ("GET /projects/{board_id}/needle", {"board_id": "<board>"}),
+    ("GET /projects/{board_id}/put-away", {"board_id": "<board>"}),
+    ("GET /reports/person/{person_id}", {"person_id": "<person>"}),
+    ("GET /search", {"q": "alpha", "project_id": "<board>"}),
+    ("GET /search", {"q": "alpha", "person_id": "<me>"}),
+    ("POST /items/{item_id}/copy", {"item_id": "<item>", "parent_id": "<list2>"}),
+    ("POST /items/{item_id}/copy", {"item_id": "<message>", "project_id": "<board2>"}),
+    ("POST /templates/{board_id}/use", {"board_id": "<template_board>", "name": "New"}),
+    ("GET /projects/{board_id}/chat", {"board_id": "<board>"}),
+    ("POST /items/{item_id}/shift", {"item_id": "<list>", "days": 1}),
+    ("POST /projects/{board_id}/todos/import", {"board_id": "<board>", "text": "- one", "parent_id": "<list>"}),
+    # Sites
+    ("GET /sites/{site_id}/short-name", {"site_id": "<site>", "name": "some-name"}),
+    ("GET /sites/{site_id}", {"site_id": "<site>"}),
+    ("PUT /sites/{site_id}", {"site_id": "<site>", "title": "S"}),
+    ("DELETE /sites/{site_id}", {"site_id": "<site>"}),
+    ("POST /sites/{site_id}/copy", {"site_id": "<site>"}),
+    ("GET /sites/{site_id}/views", {"site_id": "<site>"}),
+    ("GET /sites/{site_id}/data", {"site_id": "<site>"}),
+    ("DELETE /sites/{site_id}/data", {"site_id": "<site>"}),
+    ("GET /sites/{site_id}/versions", {"site_id": "<site>"}),
+    ("GET /sites/{site_id}/versions/{version}", {"site_id": "<site>", "version": 1}),
+    ("POST /sites/{site_id}/versions/{version}/restore", {"site_id": "<site>", "version": 1}),
+    ("PUT /sites/{site_id}/data/{record_id}", {"site_id": "<site>", "record_id": "<record>", "data": {"n": 2}}),
+    ("DELETE /sites/{site_id}/data/{record_id}", {"site_id": "<site>", "record_id": "<record>"}),
+    ("POST /sites/{site_id}/zip-link", {"site_id": "<folder_site>"}),
+    # Notes
+    ("GET /notes/{note_id}", {"note_id": "<note>"}),
+    ("PUT /notes/{note_id}", {"note_id": "<note>", "body": "N", "version": 1}),
+    # Brain
+    ("POST /brain/resolve", {"targets": ["<page_file>"]}),
+    ("GET /brain/memories/{memory_id}", {"memory_id": "<memory>"}),
+    ("PUT /brain/memories/{memory_id}", {"memory_id": "<memory>", "text": "M"}),
+    ("POST /brain/memories/{memory_id}/forget", {"memory_id": "<memory>"}),
+    ("GET /brain/pages/{page_id}", {"page_id": "<page>"}),
+    ("PUT /brain/pages/{page_id}", {"page_id": "<page>", "title": "P", "version": 2}),
+    ("POST /brain/pages/{page_id}/forget", {"page_id": "<page>"}),
+    ("POST /brain/pages/{page_id}/share", {"page_id": "<page>"}),
+    ("GET /brain/history/{kind}/{item_id}", {"kind": "memory", "item_id": "<memory>"}),
+    ("GET /brain/history/{kind}/{item_id}", {"kind": "page", "item_id": "<page>"}),
+    ("POST /brain/restore", {"kind": "memory", "id": "<memory>", "version": 1}),
+    ("POST /brain/restore", {"kind": "page", "id": "<page>", "version": 1}),
+    ("POST /brain/files/{file_id}/done", {"file_id": "<staged>"}),
+    ("GET /brain/files/{file_id}", {"file_id": "<file>"}),
+    ("PUT /brain/files/{file_id}", {"file_id": "<file>", "status": "archived"}),
+    ("POST /brain/files/{file_id}/forget", {"file_id": "<file>"}),
+]
+
+# The REST API's own routes (its tools are TOOLS).
+REST: list[tuple[str, dict]] = [
+    ("POST /api/v1/files/{file_id}/done", {"file_id": "<staged>"}),
+    ("GET /api/v1/files/{file_id}", {"file_id": "<file>"}),
+    ("GET /api/v1/files", {"path": "<file_plain>"}),
+    ("GET /api/v1/export", {"brain": "<brain_name>"}),
+]
+
+TOOLS: list[tuple[str, dict]] = [
+    ("todo_create", {"title": "T", "area_id": "<area>"}),
+    ("todo_create", {"title": "T", "project": "<project>"}),
+    ("todo_list", {"project": "<project>"}),
+    ("todo_list", {"area": "<area>"}),
+    ("todo_get", {"id": "<todo>"}),
+    ("todo_update", {"id": "<todo>", "title": "T", "area_id": "<area>"}),
+    ("todo_update", {"id": "<todo>", "project": "<project>"}),
+    ("todo_bulk_update", {"ids": ["<todo>"], "fields": {"project_id": "<project>"}}),
+    ("todo_bulk_update", {"ids": ["<todo>"], "fields": {"area_id": "<area>"}}),
+    ("todo_bulk_create", {"todos": [{"title": "T", "project_id": "<project>"}]}),
+    ("todo_bulk_create", {"todos": [{"title": "T", "area_id": "<area>"}]}),
+    ("todo_list_projects", {"area": "<area>"}),
+    ("todo_create_project", {"name": "P", "area_id": "<area>"}),
+    ("todo_update_project", {"id": "<project>", "area_id": "<area>"}),
+    ("todo_update_area", {"id": "<area>", "name": "R"}),
+    ("todo_brain_tickle_record", {"id": "<todo>"}),
+    ("board_get", {"project": "<board>"}),
+    ("board_get", {"project": "<board_name>"}),
+    ("board_link", {"project": "<board>", "action": "rotate"}),
+    ("board_create", {"name": "New", "template": "<template_board>"}),
+    ("card_get", {"id": "<card>"}),
+    (
+        "card_create",
+        {"project": "<board>", "title": "C", "column": "<column>", "assignees": ["<person>"], "labels": ["<label>"]},
+    ),
+    ("card_update", {"id": "<card>", "title": "C", "assignees": ["<person>"], "labels": ["<label>"]}),
+    ("card_move", {"id": "<card>", "column": "<column2>"}),
+    ("card_move", {"id": "<card>", "project": "<board2>", "column": "<board2_column>"}),
+    ("card_move", {"id": "<card>", "project": "<board2>", "column": "triage", "copy": True}),
+    ("card_move", {"id": "<card>", "project": "<board2>", "column": "triage", "mirror": True}),
+    ("card_archive", {"id": "<card>"}),
+    ("card_archive", {"id": "<mirrored>", "mirror_on": "<board2>"}),
+    ("brain_remember", {"memories": ["M"], "brain": "<brain_name>"}),
+    ("brain_memory_update", {"id": "<memory>", "text": "M"}),
+    ("brain_memory_update", {"id": "<memory>", "text": "M", "brain": "<brain_name>"}),
+    ("brain_page_list", {"folder": "<page_folder>"}),
+    ("brain_page_get", {"path": "<page_path>"}),
+    ("brain_page_write", {"path": "<page_path>", "body": "P", "expected_id": "<page>", "expected_version": 2}),
+    ("brain_page_append", {"path": "<page_path>", "text": "P"}),
+    ("brain_page_edit", {"path": "<page_path>", "old_str": "words", "new_str": "P"}),
+    ("brain_file_link", {"path": "<file_path>"}),
+    ("brain_history", {"kind": "memory", "id": "<memory>"}),
+    ("brain_history", {"kind": "page", "id": "<page>"}),
+    ("brain_restore", {"kind": "memory", "id": "<memory>", "version": 1}),
+    ("brain_restore", {"kind": "page", "id": "<page>", "version": 1}),
+    ("brain_changes", {"brain": "<brain_name>"}),
+    ("brain_onboard", {"brain": "<brain_name>"}),
+    ("brain_onboard_done", {"brain": "<brain_name>"}),
+    ("brain_tickle_record", {"question": "who is it", "brain": "<brain_name>"}),
+    ("brain_curate", {"brain": "<brain_name>"}),
+    ("brain_curate", {"folder": "<page_folder>"}),
+    ("brain_forget_link", {"kind": "memory", "id": "<memory>"}),
+    ("brain_forget_link", {"kind": "page", "id": "<page>"}),
+    ("brain_eval", {"folder": "<page_folder>"}),
+    ("brain_eval", {"brain": "<brain_name>"}),
+    ("brain_export_link", {"brain": "<brain_name>"}),
+    ("brain_contradiction_flag", {"a": "<memory_ref>", "b": "<memory2_ref>", "note": "They differ"}),
+    ("brain_contradiction_settle", {"id": "<contradiction>", "keep": "a"}),
+    ("site_sync", {"id": "<folder_site>", "manifest": [{"path": "index.html", "size": 1, "sha256": "0" * 64}]}),
+    ("site_publish", {"id": "<site>", "content": "S"}),
+    ("site_copy", {"id": "<site>"}),
+    ("site_edit", {"id": "<site>", "title": "S"}),
+    ("site_unpublish", {"id": "<site>"}),
+    ("site_republish", {"id": "<site>"}),
+    ("site_get", {"id": "<site>"}),
+    ("site_history", {"id": "<site>", "version": 1}),
+    ("site_restore", {"id": "<site>", "version": 1}),
+    ("site_data", {"id": "<site>"}),
+    ("site_data_add", {"id": "<site>", "data": {"n": 2}}),
+    ("site_data_update", {"id": "<site>", "record": "<record>", "data": {"n": 2}}),
+    ("site_template", {"builder": "<builder>", "template": "<template>"}),
+    ("site_owner_key", {"page": "<site>", "action": "rotate"}),
+    ("site_fill", {"template": "<template>", "record": RECORD}),
+    ("note_get", {"id": "<note>"}),
+    ("note_append", {"id": "<note>", "text": "N"}),
+    ("note_edit", {"id": "<note>", "old_str": "words", "new_str": "N"}),
+    ("note_update", {"id": "<note>", "title": "N", "expected_version": 1}),
+    ("project_open", {"project": "<board>"}),
+    ("project_open", {"project": "<board_name>"}),
+    ("item_list", {"project": "<board>", "type": "todo", "parent_id": "<list>"}),
+    ("item_get", {"id": "<item>"}),
+    (
+        "item_create",
+        {"project": "<board>", "type": "todo", "title": "I", "parent_id": "<list>", "assignees": ["<person>"]},
+    ),
+    ("item_create", {"project": "<board>", "type": "step", "title": "I", "card_id": "<card>"}),
+    ("item_create", {"project": "<board>", "type": "wormhole", "fields": {"column_id": "<board2_column>"}}),
+    ("item_update", {"id": "<item>", "title": "I", "assignees": ["<person>"]}),
+    ("item_update", {"id": "<item>", "fields": {"assignee_ids": ["<person>"]}}),
+    ("item_move", {"id": "<item>", "parent_id": "<list2>"}),
+    ("item_move", {"id": "<message>", "project": "<board2>"}),
+    ("item_move", {"id": "<item>", "parent_id": "<list2>", "copy": True}),
+    ("item_archive", {"id": "<item>"}),
+    ("todo_complete", {"id": "<item>"}),
+    ("comment_add", {"id": "<item>", "text": "Hi"}),
+    ("comment_add", {"card_id": "<card>", "text": "Hi"}),
+    ("activity_list", {"project": "<board>"}),
+    ("calendar_list", {"start": "2026-11-01", "end": "2026-11-30", "project": "<board>"}),
+    ("project_search", {"q": "alpha", "project": "<board>"}),
+    ("chat_read", {"project": "<board>"}),
+    ("chat_post", {"project": "<board>", "text": "Hi"}),
+    ("todos_import", {"project": "<board>", "markdown": "- one", "parent_id": "<list>"}),
+]
+
+COMMANDS: list[tuple[str, dict, dict | None]] = [  # name, query, body
+    ("LIST", {"project": "<project>"}, None),
+    ("LIST", {"area": "<area>"}, None),
+    ("GET", {"id": "<todo>"}, None),
+    ("ADD", {}, {"title": "T", "project_id": "<project>"}),
+    ("ADD", {}, {"title": "T", "area_id": "<area>"}),
+    ("UPDATE", {"id": "<todo>"}, {"project_id": "<project>"}),
+    ("UPDATE", {"id": "<todo>"}, {"area_id": "<area>"}),
+    ("BULK_UPDATE", {}, {"ids": ["<todo>"], "fields": {"project_id": "<project>"}}),
+    ("COMPLETE", {"id": "<todo>"}, None),
+    ("ARCHIVE", {"id": "<todo>"}, None),
+    ("IMPORT", {}, {"todos": [{"title": "T", "project_id": "<project>"}]}),
+    ("BOARD", {"project": "<board>"}, None),
+    ("BOARD_LINK", {"project": "<board>"}, {"action": "rotate"}),
+    ("CARD", {"id": "<card>"}, None),
+    ("CREATE_BOARD", {}, {"name": "New", "template": "<template_board>"}),
+    (
+        "ADD_CARD",
+        {"project": "<board>"},
+        {"title": "C", "column": "<column>", "assignees": ["<person>"], "labels": ["<label>"]},
+    ),
+    ("UPDATE_CARD", {"id": "<card>"}, {"title": "C", "assignees": ["<person>"], "labels": ["<label>"]}),
+    ("MOVE_CARD", {"id": "<card>"}, {"project": "<board2>", "column": "<board2_column>"}),
+    ("ARCHIVE_CARD", {"id": "<card>"}, None),
+    ("ARCHIVE_CARD", {"id": "<mirrored>"}, {"mirror_on": "<board2>"}),
+    ("RESTORE_CARD", {"id": "<card>"}, None),
+    ("PROJECT", {"project": "<board>"}, None),
+    ("ITEMS", {"project": "<board>", "type": "todo", "parent_id": "<list>"}, None),
+    ("ITEM", {"id": "<item>"}, None),
+    (
+        "ADD_ITEM",
+        {"project": "<board>"},
+        {"type": "todo", "title": "I", "parent_id": "<list>", "assignees": ["<person>"]},
+    ),
+    ("ADD_ITEM", {"project": "<board>"}, {"type": "step", "title": "I", "card_id": "<card>"}),
+    ("UPDATE_ITEM", {"id": "<item>"}, {"title": "I", "assignees": ["<person>"]}),
+    ("COMPLETE_TODO", {"id": "<item>"}, None),
+    ("REOPEN_TODO", {"id": "<item>"}, None),
+    ("COMMENT", {"id": "<item>"}, {"text": "Hi"}),
+    ("COMMENT", {"card_id": "<card>"}, {"text": "Hi"}),
+    ("MOVE_ITEM", {"id": "<message>"}, {"project": "<board2>"}),
+    ("MOVE_ITEM", {"id": "<item>"}, {"parent_id": "<list2>"}),
+    ("COPY_ITEM", {"id": "<message>"}, {"project": "<board2>"}),
+    ("COPY_ITEM", {"id": "<item>"}, {"parent_id": "<list2>"}),
+    ("ARCHIVE_ITEM", {"id": "<item>"}, None),
+    ("RESTORE_ITEM", {"id": "<item>"}, None),
+    ("ACTIVITY", {"project": "<board>"}, None),
+    ("CALENDAR", {"start": "2026-11-01", "end": "2026-11-30", "project": "<board>"}, None),
+    ("CHAT", {"project": "<board>"}, None),
+    ("CHAT_POST", {"project": "<board>"}, {"text": "Hi"}),
+    ("IMPORT_TODOS", {"project": "<board>"}, {"markdown": "- one", "parent_id": "<list>"}),
+    ("FIND", {"q": "alpha", "project": "<board>"}, None),
+    ("SITE_SYNC", {"id": "<folder_site>"}, {"manifest": [{"path": "index.html", "size": 1, "sha256": "0" * 64}]}),
+    ("SITE_HISTORY", {"id": "<site>", "version": 1}, None),
+    ("RESTORE_SITE", {"id": "<site>", "version": 1}, None),
+    ("SITE_DATA", {"id": "<site>"}, None),
+    ("SITE_DATA_ADD", {"id": "<site>"}, {"data": {"n": 2}}),
+    ("SITE_DATA_UPDATE", {"id": "<site>", "record": "<record>"}, {"data": {"n": 2}}),
+    ("SITE_TEMPLATE", {"builder": "<builder>"}, {"template": "<template>"}),
+    ("SITE_OWNER_KEY", {"id": "<site>"}, {"action": "rotate"}),
+    ("SITE_FILL", {"id": "<template>"}, {"record": RECORD}),
+    ("SITE", {"id": "<site>"}, None),
+    ("PUBLISH", {"id": "<site>"}, {"content": "S"}),
+    ("COPY_SITE", {"id": "<site>"}, None),
+    ("EDIT_SITE", {"id": "<site>"}, {"title": "S"}),
+    ("UNPUBLISH", {"id": "<site>"}, None),
+    ("REPUBLISH", {"id": "<site>"}, None),
+    ("NOTE", {"id": "<note>"}, None),
+    ("APPEND_NOTE", {"id": "<note>"}, {"text": "N"}),
+    ("EDIT_NOTE", {"id": "<note>"}, {"old_str": "words", "new_str": "N"}),
+    ("UPDATE_NOTE", {"id": "<note>"}, {"title": "N", "version": 1}),
+    ("ARCHIVE_NOTE", {"id": "<note>"}, None),
+]
+
+# ── What needs no case, and why ───────────────────────────────────────────────
+
+# Parameters that never name an account's row: text, dates, flags, filters by word, and numbers that
+# count within the row another parameter names (version, before, since: checked with that row).
+PLAIN = set(
+    """
+    status context tag person starred due_before due_after search limit offset include_deferred
+    title notes tags people star due_date revisit_on repeat auto_star_on_due old new merge name
+    purpose outcome on before after tz apps access days description rules ai_access kind
+    expected_version email app key code token user_code device_token columns tools pinned starts_on
+    ends_on background action position color has_on_hold card_limit by filter cover on_hold
+    completed version remove format body category due_on url starts_at ends_at all_day highlighted
+    repeat_until frequency time paused group_on needle spotlight post_at type done content read
+    muted when sort start end include_due subtasks q since text note short_name expires password
+    data replace dry_run label archive_missing locked review_on allow_visible full include_archived
+    append copy mirror restore query probe pass_label reason archived move_to create_only old_str
+    new_str misses_since unattended guide question keep answer client_ref hosts host draft post
+    markdown report orig folders dock
+    """.split()
+)
+
+EXEMPT = {
+    # A name or a word the account typed, matched inside its own rows.
+    ("GET /api/app/sites", "folder"): "a label on the account's own pages",
+    ("site_list", "folder"): "a label on the account's own pages",
+    ("SITES", "folder"): "a label on the account's own pages",
+    # Text the request stores.
+    ("POST /api/app/sites", "folder"): "a label being set",
+    ("POST /api/app/sites/links", "folder"): "a label being set",
+    ("PUT /api/app/sites/{site_id}", "folder"): "a label being set",
+    ("PUT /api/app/boards/{board_id}", "folder"): "a label being set",
+    ("site_sync", "folder"): "a label being set",
+    ("site_publish", "folder"): "a label being set",
+    ("link_create", "folder"): "a label being set",
+    ("site_edit", "folder"): "a label being set",
+    ("POST /api/app/todos", "project"): "a name, made when it is not there; an id goes in project_id",
+    ("PUT /api/app/todos/{todo_id}", "project"): "a name, made when it is not there; an id goes in project_id",
+    ("POST /api/app/brain/pages", "path"): "the new page's own path, in the brain of X-Brain",
+    ("PUT /api/app/brain/pages/{page_id}", "path"): "the page's new path, in the brain of X-Brain",
+    ("POST /api/app/brain/move", "path"): "the new path in the brain it moves to",
+    # Flags with an id's name.
+    ("PUT /api/app/boards/{board_id}", "template"): "true or false",
+    ("POST /api/app/boards/{board_id}/cards", "template"): "true or false",
+    ("PUT /api/app/cards/{card_id}", "template"): "true or false",
+    ("PUT /api/app/items/{item_id}", "column_id"): "a wormhole's column is fixed: refused whatever it names",
+    # The public board link: its token is the credential, tested in test_board_link.py.
+    ("GET /api/b/{token}/cards/{card_id}/done", "card_id"): "test_board_link.py",
+    ("POST /api/b/{token}/cards/{card_id}/done", "card_id"): "test_board_link.py",
+    ("OPTIONS /api/b/{token}/cards/{card_id}/done", "card_id"): "test_board_link.py",
+    # Needs one row and names no second one.
+    ("brain_setup", "brain"): "refused once any brain is set up; test_brains.py",
+    # A meeting is found by the caller's client_ref in its own account; `boards` holds names.
+    ("meeting_setup", "template"): "slides, not an id; test_meetings.py",
+    ("meeting_setup", "boards"): "names matched in the account; test_meetings.py",
+}
+
+
+def walk(value, at=()):
+    """Every "<kind>" in a case: (where it is, the kind)."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield from walk(k, (*at, ("key", k)))
+            yield from walk(v, (*at, k))
+    elif isinstance(value, list):
+        for i, v in enumerate(value):
+            yield from walk(v, (*at, i))
+    elif isinstance(value, str) and re.fullmatch(r"<\w+>", value):
+        yield at, value[1:-1]
+
+
+def filled(value, ids: dict, swap=None, by=None, at=()):
+    """The case with each "<kind>" replaced by `ids`' own, and the one at `swap` by `by`."""
+    if isinstance(value, dict):
+        return {
+            (str(filled(k, ids, swap, by, (*at, ("key", k)))) if k.startswith("<") else k): filled(
+                v, ids, swap, by, (*at, k)
+            )
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [filled(v, ids, swap, by, (*at, i)) for i, v in enumerate(value)]
+    if isinstance(value, str) and re.fullmatch(r"<\w+>", value):
+        return by if at == swap else ids[value[1:-1]]
+    return value
+
+
+# ── The two accounts ──────────────────────────────────────────────────────────
+
+
+def newest(table: str) -> int:
+    return db.get_db().execute(f"SELECT MAX(id) FROM {table}").fetchone()[0]
+
+
+async def as_declared(tool: str, args: dict) -> dict:
+    """The arguments with an id as text where the tool takes "a name or an id"."""
+    tools = {t.name: t.parameters["properties"] for t in await mcp_server.mcp.list_tools(run_middleware=False)}
+
+    def fit(value, schema):
+        options = (schema, *schema.get("anyOf", []))
+        if isinstance(value, list):
+            return [fit(v, next((o["items"] for o in options if "items" in o), {})) for v in value]
+        types = {o.get("type") for o in options}
+        return str(value) if type(value) is int and "string" in types and "integer" not in types else value
+
+    return {k: fit(v, tools[tool][k]) for k, v in args.items()}
+
+
+class Account:
+    def __init__(self, http, store, word: str):
+        self.http, self.store, self.word = http, store, word
+        self.made = lists.create_list("UTC")
+        self.id = self.made["list_id"]
+        confirm_list(self.id, f"{word}@example.com")
+        for app in ("todo", "projects", "notes", "sites", "brain"):
+            turn_on(self.id, app)
+        with db.transaction() as conn:
+            conn.execute("UPDATE lists SET sites_own_host = 1 WHERE id = ?", (self.id,))
+        self.headers = browser(self.made)
+        self.ids: dict = {}
+
+    async def app(self, method: str, path: str, /, **body):
+        r = await self.http.request(method, f"/api/app{path}", json=body or None, headers=self.headers)
+        assert r.status_code < 400, (method, path, r.text)
+        return r.json()
+
+    async def add(self, kind: str, table: str, path: str, /, **body) -> int:
+        """Create one row over the browser API and remember its id."""
+        await self.app("POST", path, **body)
+        self.ids[kind] = newest(table)
+        return self.ids[kind]
+
+    async def fill(self) -> "Account":
+        w, ids, add, app = f"{self.word} words", self.ids, self.add, self.app
+        # Todo
+        await add("area", "areas", "/areas", name=f"{w} area")
+        await add("project", "projects", "/projects", name=f"{w} project", area_id=ids["area"])
+        for kind in ("todo", "todo2"):
+            await add(kind, "todos", "/todos", title=w, notes=w, project_id=ids["project"], area_id=ids["area"])
+        # Projects
+        for kind in ("board", "board2", "template_board"):
+            await add(kind, "boards", "/boards", name=f"{w} {kind}", columns=["One", "Two"])
+        await app("PUT", f"/boards/{ids['template_board']}", template=True)
+        ids["board_name"] = f"{w} board"
+        cols = {c["name"]: c["id"] for c in (await app("GET", f"/boards/{ids['board']}"))["columns"]}
+        ids["column"], ids["column2"] = cols["One"], cols["Two"]
+        ids["board2_column"] = (await app("GET", f"/boards/{ids['board2']}"))["columns"][0]["id"]
+        await app("POST", f"/boards/{ids['board']}/filters", name="F", filter={})
+        await app("POST", f"/boards/{ids['board']}/link", action="rotate")
+        board = f"/boards/{ids['board']}"
+        await add("person", "people", "/people", name=f"{self.word} person")
+        ids["me"] = next(p["id"] for p in (await app("GET", "/people"))["people"] if p["id"] != ids["person"])
+        await add("label", "labels", f"{board}/labels", name=f"{self.word} label", color="red")
+        for kind in ("card", "mirrored"):
+            await add(kind, "cards", f"{board}/cards", title=w, notes=w, column_id=ids["column"], labels=[ids["label"]])
+        await app("PUT", f"/cards/{ids['card']}", assignee_ids=[ids["person"], ids["me"]])
+        await app("POST", f"/cards/{ids['mirrored']}/mirror", project_id=ids["board2"])
+        await add("rule", "rules", f"{board}/rules", kind="card_button", name=w, actions=[{"do": "complete"}])
+        moved = {"on": "card_moved", "column": ids["column2"]}
+        await add("move_rule", "rules", f"{board}/rules", kind="rule", trigger=moved, actions=[{"do": "complete"}])
+        items = f"/projects/{ids['board']}/items"
+        for kind in ("list", "list2"):
+            await add(kind, "recordings", items, type="todolist", title=w)
+        for kind in ("item", "item2"):
+            await add(
+                kind,
+                "recordings",
+                items,
+                type="todo",
+                title=w,
+                parent_id=ids["list"],
+                due_on="2026-11-20",
+                assignee_ids=[ids["person"]],
+            )
+        await add("message", "recordings", items, type="message", title=w, body=w)
+        await add("folder", "recordings", items, type="vault", title=w)
+        await app("POST", items, type="document", title=w, body=w, parent_id=ids["folder"])
+        await app("POST", items, type="schedule_entry", title=w, starts_on="2026-11-10", ends_on="2026-11-10")
+        await add("question", "recordings", items, type="question", title=w, frequency="every_day")
+        await app("POST", items, type="answer", body=w, parent_id=ids["question"], group_on="2026-11-10")
+        await app("POST", items, type="chat_line", body=w)
+        await add("boost", "boosts", f"/items/{ids['item']}/boosts", content=self.word[:5])
+        # Sites
+        await add("site", "sites", "/sites", content=w, format="markdown", title=w)
+        site = f"/sites/{ids['site']}"
+        await app("PUT", site, content=f"{w} again", data="shared")
+        await self.tool("site_data_add", id=ids["site"], data={"n": w})
+        ids["record"] = newest("site_data")
+        page = f"<!doctype html><html><head><title>{w}</title></head><body>{sites.RECORD_SLOT}</body></html>"
+        await add("template", "sites", "/sites", content=page, format="html")
+        await add("builder", "sites", "/sites", content=f"<p>{w}</p>", format="html")
+        await app("PUT", f"/sites/{ids['builder']}", data="collect")
+        await self.tool("site_template", builder=ids["builder"], template=ids["template"])
+        ids["folder_site"] = self.folder_site(f"<h1>{w}</h1>".encode())
+        # Notes
+        await add("note", "notes", "/notes", title=w, body=w)
+        # Brain
+        ids["brain"] = brain.first_brain(self.id)
+        ids["brain_name"] = f"{self.word}-brain"
+        await app("PUT", f"/brains/{ids['brain']}", name=ids["brain_name"])
+        for kind in ("brain2", "old_brain"):
+            await add(kind, "brains", "/brains", name=f"{self.word} {kind}")
+        await app("POST", f"/brains/{ids['old_brain']}/archive")
+        for kind in ("memory", "memory2"):
+            await add(kind, "brain_memories", "/brain/memories", text=f"{w} {kind}")
+            ids[f"{kind}_ref"] = f"memory:{ids[kind]}"
+            await app("PUT", f"/brain/memories/{ids[kind]}", text=f"{w} {kind} again")
+        ids["page_file"] = f"{self.word}/plan"
+        await add("page", "brain_pages", "/brain/pages", path=ids["page_file"], title=w, body=w)
+        await app("PUT", f"/brain/pages/{ids['page']}", body=f"{w} again", version=1)
+        a, b = ("memory", ids["memory"]), ("memory", ids["memory2"])
+        brain.flag_contradiction(ids["brain"], a, b, w, by="AI one")
+        ids["contradiction"] = newest("brain_contradictions")
+        file = ids["file_plain"] = f"{self.word}/file.pdf"
+        ids["file"] = upload(self.store, self.id, file, w.encode())["id"]
+        ids["staged"] = staged(self.store, self.id, f"{self.word}/next.pdf", w.encode())
+        for path in (f"{self.word}/golden", "curator/golden"):
+            await app("POST", "/brain/pages", path=path, title=w, body=f"- one: who is it => {self.word}")
+        brain.set_link_brains(self.id, [ids["brain"], ids["brain2"]])
+        # As the tools name them: under the brain's folder
+        ids["page_folder"] = f"{ids['brain_name']}/{self.word}"
+        ids["page_path"], ids["file_path"] = f"{ids['page_folder']}/plan", f"{ids['page_folder']}/file.pdf"
+        for what in ({"item_id": ids["message"]}, {"card_id": ids["mirrored"]}, {"project_id": ids["template_board"]}):
+            await app("POST", "/inbox/mute", muted=True, **what)
+        # A key to revoke, and the one the REST calls use
+        await add("key", "api_keys", "/keys", name=f"{self.word} key")
+        self.bearer = bearer(
+            keys.create(self.id, f"{self.word} agent", "all", "write", brains=[ids["brain"], ids["brain2"]])["key"]
+        )
+        return self
+
+    def folder_site(self, body: bytes) -> int:
+        from backend.tests.test_site_sync import publish
+
+        return publish(self.store, self.id, {"index.html": body})["id"]
+
+    # The ways in: each answers (it worked, what it said).
+
+    async def route(self, name: str, args: dict, headers: dict | None = None, rest: bool = False):
+        method, path = name.split(" ")
+        args = dict(args)
+        for part in re.findall(r"\{(\w+)\}", path):
+            path = path.replace(f"{{{part}}}", str(args.pop(part)))
+        sent = {"params": args} if method == "GET" else {"json": args}
+        where = path if rest else f"/api/app{path}"
+        r = await self.http.request(method, where, headers=headers or (self.bearer if rest else self.headers), **sent)
+        return r.status_code < 400, f"{r.status_code} {r.headers.get('location', '')} {r.text}"
+
+    async def link(self, name: str, args: dict):
+        args = await as_declared(name, args)
+        call = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}}
+        r = await self.http.post(f"/link/{self.made['agent_token']}", json=call, headers=MCP_HEADERS)
+        body = r.json()
+        return r.status_code < 400 and "error" not in body and not body["result"].get("isError"), r.text
+
+    async def key(self, name: str, args: dict):
+        args = await as_declared(name, args)
+        r = await self.http.post(f"/api/v1/tools/{name}", json=args, headers=self.bearer)
+        return r.status_code < 400, f"{r.status_code} {r.text}"
+
+    async def tool(self, name: str, **args):
+        ok, said = await self.link(name, args)
+        assert ok, (name, said)
+
+    async def command(self, name: str, args: dict):
+        path, params = f"/link/{self.made['agent_token']}", {"cmd": name, **args["query"]}
+        if args["body"] is None and not self.writes(name):
+            r = await self.http.get(path, params=params)
+        else:
+            r = await self.http.post(path, params=params, json=args["body"] or {})
+        return r.status_code < 400, f"{r.status_code} {r.text}"
+
+    @staticmethod
+    def writes(name: str) -> bool:
+        return next(app.commands[name].write for app in agent_cmd._APPS.values() if name in app.commands)
+
+
+def rows_of(list_id: int) -> dict:
+    """Every row of the account, in every table that has a list_id, and its own."""
+    conn = db.get_db()
+    tables = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+    out = {}
+    for t in tables:
+        if any(c[1] == "list_id" for c in conn.execute(f"PRAGMA table_info({t})")):
+            out[t] = [tuple(r) for r in conn.execute(f"SELECT * FROM {t} WHERE list_id = ? ORDER BY rowid", (list_id,))]
+    out["lists"] = [tuple(r) for r in conn.execute("SELECT * FROM lists WHERE id = ?", (list_id,))]
+    return out
+
+
+class Pair:
+    """A and B, and the database as it was when both were full."""
+
+    def __init__(self, a: Account, b: Account, saved: str):
+        self.a, self.b, self.saved = a, b, saved
+        self.b_rows = rows_of(b.id)
+        self.objects = dict(a.store.objects)
+        with sqlite3.connect(saved) as target:
+            db.get_db().backup(target)
+
+    def reset(self) -> None:
+        ratelimit.clear_all()
+        self.a.store.objects = dict(self.objects)
+        with sqlite3.connect(self.saved) as source, sqlite3.connect(db.db_path()) as live:
+            source.backup(live)
+
+    async def problems(self, name: str, args: dict, call) -> list[str]:
+        """What is wrong with one case, over one way in."""
+        self.reset()
+        ok, said = await call(name, filled(args, self.a.ids))
+        if not ok:
+            return [f"{name} {args}: A's own ids are refused, so this checks nothing: {said[:300]}"]
+        own, out = said, []
+        for at, kind in walk(args):
+            theirs = self.b.ids[kind]
+            nobody = NOBODY if isinstance(theirs, int) else f"{theirs}".replace(self.b.word, "nobody")
+            nobody = f"memory:{NOBODY}" if kind.endswith("_ref") else nobody
+            said = {}
+            for who, value in (("nobody", nobody), ("theirs", theirs)):
+                self.reset()
+                _, text = await call(name, filled(args, self.a.ids, at, value))
+                said[who] = plain(text, value)
+            where = f"{name} {args} with {kind} at {at}"
+            if said["theirs"] != said["nobody"]:
+                out.append(f"{where}: B's answers {said['theirs'][:300]!r}, an unknown one {said['nobody'][:300]!r}")
+            if SECRET in said["theirs"]:
+                out.append(f"{where}: the answer holds B's text")
+            if plain(own, self.a.ids[kind]) == said["nobody"] and (name, kind) not in SAME:
+                out.append(f"{where}: A's own id and an unknown one get the same answer, so this checks nothing")
+            now = rows_of(self.b.id)
+            out += [f"{where}: B's {t} changed" for t in now if now[t] != self.b_rows[t]]
+        return out
+
+
+# Where A's own id and an id nobody has rightly get one answer: (entry, kind).
+SAME: set[tuple[str, str]] = set()
+
+
+def plain(text: str, sent) -> str:
+    """An answer without the value that was sent, and without the clock."""
+    text = re.sub(r"\d{4}-\d\d-\d\dT[\d:.]+(Z|\+00:00)?", "<time>", text)
+    return re.sub(rf"(?<!\d){re.escape(str(sent))}(?!\d)", "<sent>", text)
+
+
+@pytest.fixture()
+async def pair(http, store, monkeypatch, tmp_path):
+    monkeypatch.setenv("FREE_MAX", "true")
+    monkeypatch.setenv("SITES_BASE_URL", "https://sites.example")
+    monkeypatch.setenv("SITES_CONTENT_DOMAIN", "content.example")
+    monkeypatch.setattr(sites, "FILL_SECONDS", 0)
+    a = await Account(http, store, "alpha").fill()
+    with db.transaction() as conn:  # B's ids are long, so that none is by chance in an answer
+        conn.execute("UPDATE sqlite_sequence SET seq = 7000000 + 1000 * rowid")
+    b = await Account(http, store, SECRET).fill()
+    return Pair(a, b, str(tmp_path / "saved.db"))
+
+
+async def run(cases, check) -> None:
+    out = []
+    for case in cases:
+        out += await check(*case)
+    assert not out, "\n\n" + "\n\n".join(out)
+
+
+async def test_a_browser_route_treats_another_accounts_id_as_unknown(pair):
+    await run(ROUTES, lambda name, args: pair.problems(name, args, pair.a.route))
+
+
+async def test_an_ai_tool_treats_another_accounts_id_as_unknown(pair):
+    await run(TOOLS, lambda name, args: pair.problems(name, args, pair.a.link))
+
+
+async def test_the_rest_api_treats_another_accounts_id_as_unknown(pair):
+    async def route(name, args):
+        return await pair.a.route(name, args, rest=True)
+
+    await run(REST, lambda name, args: pair.problems(name, args, route))
+    tools = [case for case in TOOLS if case[0] not in mcp_server.MAIN_LINK_ONLY]
+    await run(tools, lambda name, args: pair.problems(name, args, pair.a.key))
+
+
+async def test_an_agent_command_treats_another_accounts_id_as_unknown(pair):
+    cases = [(name, {"query": query, "body": body}) for name, query, body in COMMANDS]
+    await run(cases, lambda name, args: pair.problems(name, args, pair.a.command))
+
+
+async def test_a_route_refuses_another_accounts_brain_and_list(pair):
+    """X-Brain names a brain on every Brain route; X-List names the account on all of them."""
+    out = []
+    for name, args in ROUTES:
+        args = filled(args, pair.a.ids)
+        headers = [{"X-List": str(pair.b.id)}]
+        if "/brain/" in name and "/move" not in name:
+            headers.append({"X-Brain": str(pair.b.ids["brain"])})
+        for header in headers:
+            pair.reset()
+            ok, said = await pair.a.route(name, args, {**pair.a.headers, **header})
+            if ok or not said.startswith("409") or SECRET in said:
+                out.append(f"{name} with {header}: {said[:200]}")
+    assert rows_of(pair.b.id) == pair.b_rows
+    assert not out, "\n".join(out)
+
+
+# ── Nothing is missing ────────────────────────────────────────────────────────
+
+
+async def test_every_entry_that_names_a_row_is_here(app):
+    """A parameter is a known plain value, or has a case above, or is in EXEMPT with its reason."""
+    have = {(f"{m} /api/app{p}", key) for (m, p), args in ((n.split(" "), a) for n, a in ROUTES) for key in args}
+    have |= {(name, key) for name, args in REST + TOOLS for key in args}
+    have |= {(name, key) for name, query, _ in COMMANDS for key in query}
+    need = set()
+    spec = app.openapi()
+    for path, methods in spec["paths"].items():
+        for method, op in methods.items():
+            entry = f"{method.upper()} {path}"
+            need |= {(entry, p["name"]) for p in op.get("parameters", []) if p["in"] != "header"}
+            for media in op.get("requestBody", {}).get("content", {}).values():
+                model = media["schema"].get("$ref", "").rsplit("/", 1)[-1]
+                fields = spec["components"]["schemas"].get(model, {}).get("properties", {})
+                need |= {(entry, field) for field in fields}
+    for tool in await mcp_server.mcp.list_tools(run_middleware=False):
+        need |= {(tool.name, field) for field in tool.parameters.get("properties", {})}
+    for part in agent_cmd._APPS.values():
+        need |= {(name, arg) for name, command in part.commands.items() for arg in command.args}
+    missing = {(e, p) for e, p in need if p not in PLAIN} - have - set(EXEMPT)
+    assert not missing, "Give each a case in this file, or a reason in EXEMPT:\n" + "\n".join(
+        f"{entry}: {param}" for entry, param in sorted(missing)
+    )
+    stale = set(EXEMPT) - need
+    assert not stale, f"EXEMPT names parameters that are gone: {sorted(stale)}"
