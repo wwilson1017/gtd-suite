@@ -1243,7 +1243,11 @@ class Pair:
         if self.clean == (self.saved, self.version()):
             return ""
         return "".join(
-            f"\n{t}: {row}" for t, rows in rows_of(self.a.id).items() for row in rows if row not in self.a_rows[t]
+            f"\n{t}: {row}"
+            for t, rows in rows_of(self.a.id).items()
+            if t != "text_use"  # a count of bytes, which the length of the value sent changes
+            for row in rows
+            if row not in self.a_rows[t]
         )
 
     def touched(self, where: str, said: str) -> list[str]:
