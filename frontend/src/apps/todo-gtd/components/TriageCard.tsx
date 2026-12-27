@@ -13,6 +13,7 @@ import { InlineTitle } from '../../../shared/inline-edit';
 import { SaveStatus } from '../../../shared/autosave/SaveStatus';
 import { inTurn, useDraft } from '../../../shared/autosave/useDraft';
 import { todoDraft, todoKey, type TodoForm } from '../todoDraft';
+import { NoteLinks } from './NoteLinks';
 
 interface Props {
   todo: Todo;
@@ -463,6 +464,7 @@ export function TriageCard({ todo, projects, contexts, onProcessed, onChanged, o
               className={`${inputCls} block min-h-16 w-full`}
               aria-label="Notes"
             />
+            <NoteLinks notes={draft.notes} />
             {/* Who it involves — worth settling while clarifying, since "who" is half of
             what makes a waiting-for or an agenda item findable later. */}
             <span className={`${fieldCls} mt-3`}>Tags</span>
