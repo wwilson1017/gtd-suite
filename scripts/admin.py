@@ -457,9 +457,9 @@ def _set_email(args, email: str | None, command: str) -> None:
     print(
         f"List {args.list_id}: email "
         + (f"set to {stored}, unconfirmed" if stored else "removed")
-        + ". Sign-in links already mailed for this list no longer work."
+        + ". All browsers signed out. Sign-in links already mailed for this list no longer work."
         + (
-            " No sign-in mail goes to the address until someone signed in to the list confirms it under Connect."
+            " No sign-in mail goes to the address until the owner confirms it in Settings. Use signin-link for access."
             if stored
             else ""
         )

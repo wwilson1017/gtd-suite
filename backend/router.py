@@ -595,7 +595,9 @@ def set_email(body: EmailUpdate, request: Request, background: BackgroundTasks, 
     with db.transaction() as conn:
         if not email:
             plan_routes.require_email_in(conn, owner)
-        stored, verified = lists.set_email_in(conn, owner, email)
+        stored, verified = lists.set_email_in(
+            conn, owner, email, keep_hash=lists.hash_token(request.cookies[sessions.COOKIE])
+        )
         existing, taken = [], []
         if (
             stored

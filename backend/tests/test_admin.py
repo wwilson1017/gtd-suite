@@ -240,24 +240,31 @@ def test_sign_out_all_signs_every_browser_out_and_cancels_links(made, client, ru
     assert _log() == [("sign-out-all", made["id"])]
 
 
-def test_set_email_and_clear_email_cancel_sign_in_links(made, run, confirm):
+def test_set_email_and_clear_email_cancel_sign_in_links_and_sessions(made, run, confirm, client):
     def pending():
         return db.get_db().execute("SELECT COUNT(*) FROM signin_tokens").fetchone()[0]
 
     confirm(made["id"])
+    assert client.post(f"/api/signin/{signin.issue_link(made['id'])[0]}").status_code == 200
     signin.issue_link(made["id"])
     code, out = run("set-email", made["id"], "New@Example.com")
     assert code == 0 and "email set to new@example.com, unconfirmed" in out
+    assert "All browsers signed out" in out
     assert "Sign-in links already mailed" in out
     row = lists.get_list(made["id"])
     assert (row["email"], row["email_verified_at"]) == ("new@example.com", None) and pending() == 0
 
+    assert made["client"].get("/api/app/todos").status_code == 401
+    assert client.get("/api/app/session").status_code == 401
+    token, _ = signin.issue_link(made["id"])
+    assert client.post(f"/api/signin/{token}").status_code == 200
     signin.issue_link(made["id"])
     assert "nothing changed" in run("set-email", made["id"], "new@example.com")[1]
     assert pending() == 1  # the app's rule: only a CHANGE cancels them
-    assert made["client"].get("/api/app/todos").status_code == 200  # and never a session
+    assert client.get("/api/app/session").status_code == 200
 
     assert "email removed" in run("clear-email", made["id"])[1]
+    assert client.get("/api/app/session").status_code == 401
     assert lists.get_list(made["id"])["email"] is None and pending() == 0
     assert _log() == [("set-email", made["id"]), ("clear-email", made["id"])]
 

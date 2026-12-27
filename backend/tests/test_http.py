@@ -821,6 +821,19 @@ def test_regenerating_the_capture_link_leaves_the_agent_link_alone(capture):
     assert c.get(f"{capture['api']}/agent-link").json()["token"] == capture["agent_token"]
 
 
+@pytest.mark.parametrize("address", ["new@example.com", ""])
+def test_email_change_signs_out_only_other_browsers(client, new_list, address):
+    made = new_list()
+    browser = made["client"]
+    assert browser.put("/api/app/email", json={"email": "me@example.com"}).status_code == 200
+    assert client.post(f"/api/signin/{_link(made)}").status_code == 200
+    assert browser.put("/api/app/email", json={"email": " ME@example.com "}).status_code == 200
+    assert client.get("/api/app/session").status_code == 200
+    assert browser.put("/api/app/email", json={"email": address}).status_code == 200
+    assert client.get("/api/app/session").status_code == 401
+    assert browser.get("/api/app/session").status_code == 200
+
+
 def test_set_change_and_clear_the_email(new_list):
     made = new_list()
     c, lid = made["client"], made["list_id"]

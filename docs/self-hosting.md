@@ -253,7 +253,7 @@ Anywhere else, run it from the app directory with the app's `DATA_DIR`.
 | `show <id>` | One account's details; `--content` also prints its titles, and is logged |
 | `signin-link <id>` | A one-hour, single-use sign-in link. Nothing else changes |
 | `sign-out-all <id>` | Signs out every browser; links untouched |
-| `set-email <id> <email>`, `clear-email <id>` | Sets (unconfirmed) or removes the email |
+| `set-email <id> <email>`, `clear-email <id>` | Sets (unconfirmed) or removes the email. A change signs out every browser and cancels sign-in links. |
 | `disable <id>`, `enable <id>` | Turns an account's links and sign-ins off and back on. Deletes nothing |
 | `delete <id> --yes-delete-list-<id>` | Deletes an account for good, after a snapshot |
 | `snapshots` | The snapshot files |
