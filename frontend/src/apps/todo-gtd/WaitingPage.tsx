@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { SearchFilterBar } from '../../shared/search';
 import { listTodos } from './api';
 import { TodoEditSheet } from './components/TodoEditSheet';
-import { useRowActions, useTodos } from './hooks';
+import { useListLoad, useRowActions } from './hooks';
 import { EmptyState, LoadFailed, LoadingRows, TodoShell } from './TodoShell';
 import { useTodoSort } from './TodoSort';
 import type { Todo } from './types';
@@ -18,20 +18,21 @@ import { formatAge, matchesFilter } from './util';
  * Two fixed sections fed by two separate fetches, filtered through the shared
  * `SearchFilterBar`, page-owns-state. */
 export function WaitingPage() {
-  const { todos: waiting, failed: f1, reload: r1 } = useTodos(() => listTodos({ status: 'waiting_for', limit: 500 }));
-  const { todos: delegated, failed: f2, reload: r2 } = useTodos(() => listTodos({ status: 'delegated', limit: 500 }));
-  const reload = () => {
-    r1();
-    r2();
-  };
+  // Taken in together, so a todo that moved between the sections is never in both, or neither.
+  const [lists, setLists] = useState<[Todo[], Todo[]] | null>(null);
+  const { failed, reload } = useListLoad(
+    () =>
+      Promise.all([listTodos({ status: 'waiting_for', limit: 500 }), listTodos({ status: 'delegated', limit: 500 })]),
+    setLists,
+  );
+  const [waiting, delegated] = lists ?? [null, null];
   const { setStatus, after } = useRowActions(reload);
   const { projects, filters } = useTodoMeta();
   const { sorted, sortControl } = useTodoSort('waiting');
   const [search, setSearch] = useState('');
   const [editTodo, setEditTodo] = useState<Todo | null>(null);
 
-  const failed = f1 || f2;
-  const loading = waiting === null || delegated === null;
+  const loading = lists === null;
 
   const memoWaiting = useMemo(() => (waiting ?? []).filter((t) => matchesFilter(t, search)), [waiting, search]);
   const memoDelegated = useMemo(() => (delegated ?? []).filter((t) => matchesFilter(t, search)), [delegated, search]);

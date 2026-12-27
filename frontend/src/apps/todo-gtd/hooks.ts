@@ -45,44 +45,28 @@ export function notifyTodosChanged(focusInboxId?: number) {
 
 // Extras such as board links refresh with the page, but not on undo.
 const refreshListeners = new Set<(kind: RefreshKind) => void>();
-const loading = new Set<Promise<unknown>>();
+/** While a refresh is being asked for: the reads it starts. */
+let started: Promise<unknown>[] | null = null;
 
-/** A pull waits only for reads belonging to lists still on screen. */
-export function useTrackLoad() {
-  const pending = useRef(new Set<Promise<unknown>>());
-  const mounted = useRef(false);
-  useEffect(() => {
-    const reads = pending.current;
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-      reads.forEach((read) => loading.delete(read));
-      reads.clear();
-    };
-  }, []);
-  return useCallback(<T>(read: Promise<T>) => {
-    // A write that ends after its page has gone still reloads it: nobody waits for that.
-    if (!mounted.current) return read;
-    const reads = pending.current;
-    reads.add(read);
-    loading.add(read);
-    const done = () => {
-      reads.delete(read);
-      loading.delete(read);
-    };
-    read.then(done, done);
-    return read;
-  }, []);
+/** Every list read passes through here, so a pull waits for the reads it started and no others. */
+export function trackLoad<T>(read: Promise<T>): Promise<T> {
+  started?.push(read);
+  return read;
 }
 
 /** Reload whatever list is showing, and the shared meta. A pull waits for both to answer
  *  (a failed list shows its own Retry); a return (`quiet`) shows and waits for nothing. */
 export async function refreshLists(quiet = false): Promise<void> {
   const kind = quiet ? 'return' : 'pull';
-  listListeners.forEach((l) => l(kind));
-  refreshListeners.forEach((l) => l(kind));
-  const meta = refreshMeta(kind);
-  if (!quiet) await Promise.allSettled([meta, ...loading]);
+  const reads: Promise<unknown>[] = [refreshMeta(kind)];
+  started = reads;
+  try {
+    listListeners.forEach((l) => l(kind));
+    refreshListeners.forEach((l) => l(kind));
+  } finally {
+    started = null;
+  }
+  if (!quiet) await Promise.allSettled(reads);
 }
 
 /** Reload when the person asks for the latest or comes back; `onUndo` also takes an undo.
@@ -140,7 +124,6 @@ export function useListLoad<T>(fetch: () => Promise<T>, apply: (value: T) => voi
   useEffect(() => {
     current.current = { fetch, apply };
   });
-  const track = useTrackLoad();
   const seq = useRef(0);
   const floor = useRef(0);
   const invalidate = useCallback(() => {
@@ -151,7 +134,7 @@ export function useListLoad<T>(fetch: () => Promise<T>, apply: (value: T) => voi
       const id = ++seq.current;
       const yields = kind === 'pull' || kind === 'return';
       if (!yields && !extra) floor.current = id;
-      track(current.current.fetch())
+      trackLoad(current.current.fetch())
         .then((value) => {
           if (id < floor.current || (yields && editing())) return;
           current.current.apply(value);
@@ -162,7 +145,7 @@ export function useListLoad<T>(fetch: () => Promise<T>, apply: (value: T) => voi
           if (kind !== 'return' && !extra && id >= floor.current) setFailed(true);
         });
     },
-    [track, extra],
+    [extra],
   );
   const reload = useCallback(() => load(), [load]);
   useEffect(() => {

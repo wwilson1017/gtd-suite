@@ -113,6 +113,9 @@ export function todoBody(fields: Record<string, unknown>): Record<string, unknow
 
 export const todoKey = (id: number) => `todo:${id}`;
 
+/** "red,blue" as the server gives it back; a list still being typed ("red, ") stays as it is. */
+const respaced = (tags: string) => (/[,\s]$/.test(tags) ? tags : parseTags(tags).join(', '));
+
 /** The draft options every editor of a todo passes. `text`: the keys this editor saves on a pause. */
 export function todoDraft(todo: Todo, text: (keyof TodoForm)[]): DraftOptions<Todo, TodoForm> {
   return {
@@ -126,6 +129,7 @@ export function todoDraft(todo: Todo, text: (keyof TodoForm)[]): DraftOptions<To
       if ((fields.project as { project?: string } | undefined)?.project !== undefined) void refreshMeta();
       return next;
     },
+    same: (f) => ({ ...f, tags: respaced(f.tags), people: respaced(f.people) }),
     // Undo puts back the status and context someone else set since, not the ones it opened with.
     rebase: (opened, was, now) => ({
       ...opened,

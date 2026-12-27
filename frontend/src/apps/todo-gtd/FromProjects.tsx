@@ -18,7 +18,7 @@ import {
 } from '../projects-gtd/api';
 import type { Card, Item } from '../projects-gtd/types';
 import { Logo } from './components/Logo';
-import { useTrackLoad, useListRefresh, type RefreshKind } from './hooks';
+import { trackLoad, useListRefresh, type RefreshKind } from './hooks';
 import { useCrossAppHref } from './hop';
 import { useSession } from './session';
 import { useListTz } from './useTodoMeta';
@@ -90,36 +90,32 @@ export function FromProjects({ search, facets }: { search: string; facets: boole
   // Only the latest successful read lands, and none while a row's write is out or after one that ended
   // since: it may be from before the write. So a pull during a save leaves the group as it is.
   // `always` is a changed card's own read, which has to land.
-  const trackLoad = useTrackLoad();
   const accepted = useRef(0);
   const loadSeq = useRef(0);
   const saving = useRef(0);
-  const load = useCallback(
-    (always = false, quiet = false) => {
-      const seq = ++loadSeq.current;
-      return trackLoad(getAssignments()).then(
-        (mine) => {
-          if (always || (seq > accepted.current && saving.current === 0)) {
-            accepted.current = Math.max(accepted.current, seq);
-            // Coming back to the app keeps the checked rows in place, with their Undo.
-            setRows((shown) => {
-              const fresh = toRows(mine);
-              if (quiet) {
-                shown.forEach((r, i) => {
-                  if (r.done && !fresh.some((f) => f.key === r.key)) fresh.splice(i, 0, r);
-                });
-              }
-              return fresh;
-            });
-            setNote('');
-          }
-          return true;
-        },
-        () => false,
-      );
-    },
-    [trackLoad],
-  );
+  const load = useCallback((always = false, quiet = false) => {
+    const seq = ++loadSeq.current;
+    return trackLoad(getAssignments()).then(
+      (mine) => {
+        if (always || (seq > accepted.current && saving.current === 0)) {
+          accepted.current = Math.max(accepted.current, seq);
+          // Coming back to the app keeps the checked rows in place, with their Undo.
+          setRows((shown) => {
+            const fresh = toRows(mine);
+            if (quiet) {
+              shown.forEach((r, i) => {
+                if (r.done && !fresh.some((f) => f.key === r.key)) fresh.splice(i, 0, r);
+              });
+            }
+            return fresh;
+          });
+          setNote('');
+        }
+        return true;
+      },
+      () => false,
+    );
+  }, []);
   useEffect(() => {
     if (on) void load();
   }, [on, load]);

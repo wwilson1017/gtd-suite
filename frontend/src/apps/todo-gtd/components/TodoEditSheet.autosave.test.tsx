@@ -376,8 +376,12 @@ describe('Undo and Back', () => {
   it('offers Undo back to a context set on another device since the todo was opened', async () => {
     const inbox = { status: 'inbox', context: '' } as const;
     render(inbox);
+    // Saved, though not spelled as the server gives it back.
+    setValue(field('tgtd-tags'), 'red,blue');
+    leave(field('tgtd-tags'));
+    await act(async () => {});
     stored = { ...stored, context: '@home' };
-    act(() => root.render(sheet({ ...inbox, context: '@home', updated_at: '2026-08-06T12:05:00Z' }, ['@home'])));
+    act(() => root.render(sheet({ ...stored, updated_at: '2026-08-06T12:05:00Z' }, ['@home'])));
     setValue(field('tgtd-title'), 'Call the plumber back'); // our own edit moves nothing
     leave(field('tgtd-title'));
     setValue(field<HTMLSelectElement>('tgtd-status'), 'next_action');

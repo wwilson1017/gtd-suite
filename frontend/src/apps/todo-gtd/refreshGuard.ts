@@ -20,12 +20,17 @@ export function trackSave<T>(write: Promise<T>) {
 // Check again when a pull's or a return's read answers: an edit can start while it is away.
 export function editing() {
   if (saving) return true;
-  const el = document.activeElement;
+  const spent = (el: Element | null) => !!el?.closest('[data-spent]');
+  const focused = document.activeElement;
+  const el = spent(focused) ? null : focused;
   if (el instanceof HTMLInputElement && el.type !== 'checkbox' && el.value !== '') return true;
   if (el instanceof HTMLTextAreaElement || (el instanceof HTMLElement && el.isContentEditable)) return true;
   // # simplification: treat an open textarea as an edit. If more pages get
   // permanent boxes, mark their drafts as the Inbox does.
   // InlineTitle keeps its textarea mounted through the closing save. The Inbox
   // notes box is always there and marks its own unsaved changes.
-  return !!document.querySelector('[data-hold-refresh], textarea:not([data-triage-notes])');
+  // An Inbox card already filed holds nothing up, even if its own reload failed.
+  return [...document.querySelectorAll('[data-hold-refresh], textarea:not([data-triage-notes])')].some(
+    (e) => !spent(e),
+  );
 }

@@ -3,7 +3,7 @@
 // Pulling down at the top of a list reloads it and the shared meta, with a spinner until
 // they answer. A short pull, a sideways or upward move, a page already scrolled, a sheet
 // over the list and a field with text in it all leave the gesture alone.
-import { act, useEffect } from 'react';
+import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -29,13 +29,14 @@ vi.mock('../projects-gtd/api', async (original) => ({
   ...projects,
 }));
 
-import { notifyTodosChanged, useListLoad } from './hooks';
+import { notifyTodosChanged } from './hooks';
 import { NextActionsPage } from './NextActionsPage';
 import { ProjectsPage } from './ProjectsPage';
 import { ReviewPage } from './ReviewPage';
 import { bootstrap, resetSession } from './session';
 import { TodayPage } from './TodayPage';
 import { TodoShell } from './TodoShell';
+import { WaitingPage } from './WaitingPage';
 
 let container: HTMLDivElement;
 let root: Root;
@@ -197,8 +198,8 @@ describe('pull to refresh', () => {
   });
 
   it('gives up on a request that never answers, so the next pull works', async () => {
-    api.todayTodos.mockReturnValueOnce(new Promise(() => {}));
     await show(<TodayPage />);
+    api.todayTodos.mockReturnValueOnce(new Promise(() => {}));
     vi.useFakeTimers();
     const later = (ms: number) =>
       act(async () => {
@@ -226,29 +227,36 @@ describe('pull to refresh', () => {
     expect(spinner()).toBeNull();
   });
 
-  it('does not wait for a reload asked for after its page has gone', async () => {
-    let reload!: () => void;
-    let answer: Promise<unknown> = Promise.resolve();
-    const Left = () => {
-      const list = useListLoad(
-        () => answer,
-        () => {},
-      );
-      useEffect(() => {
-        reload = list.reload;
-      });
-      return null;
-    };
-    await show(<Left />);
+  it('waits for its own reads only, not an older one that is stuck', async () => {
     await show(<TodayPage />);
     vi.useFakeTimers();
-    answer = new Promise(() => {});
-    reload(); // a write that ended late
+    api.todayTodos.mockReturnValueOnce(new Promise(() => {}));
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
     await pull(150);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(600);
     });
     expect(spinner()).toBeNull();
+  });
+
+  it('keeps Waiting and Delegated together when typing starts between their answers', async () => {
+    const moved = { id: 1, title: 'Fence quote', status: 'waiting_for', tags: [], notes: '', updated_at: '2026-12-01' };
+    const first = (status: string) => Promise.resolve(status === 'waiting_for' ? [moved] : []);
+    api.listTodos.mockImplementation(({ status }: { status: string }) => first(status));
+    await show(<WaitingPage />);
+    const answers: Record<string, (todos: unknown[]) => void> = {};
+    api.listTodos.mockImplementation(({ status }: { status: string }) => new Promise((r) => (answers[status] = r)));
+    await pull(150);
+    await act(async () => answers.delegated([{ ...moved, status: 'delegated' }]));
+    const field = container.appendChild(document.createElement('input'));
+    field.value = 'Call the den';
+    field.focus();
+    await act(async () => answers.waiting_for([]));
+    expect(container.textContent!.split('Fence quote')).toHaveLength(2); // shown once
+    field.remove();
+    api.listTodos.mockReset();
   });
 
   it('gives way to something typed while it was out, without losing the first load', async () => {

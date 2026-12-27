@@ -25,6 +25,8 @@ vi.mock('../api', () => ({
 }));
 
 import { TriageCard } from './TriageCard';
+import { ApiError } from '../../../core/api/client';
+import { editing } from '../refreshGuard';
 import { TodoEditSheet } from './TodoEditSheet';
 import { toast } from '../../../shared/toast/toast';
 import { resetUndoQueue, takeAll } from '../undoQueue';
@@ -241,7 +243,7 @@ describe('step 3 — context is the only exit', () => {
     expect(updateTodoMock).toHaveBeenCalledWith(7, { context: '@garage', status: 'next_action' });
     expect(onProcessed).toHaveBeenCalledTimes(1);
     // The spent card may stay on screen when the reload fails: it must not hold up the next one.
-    expect(container.querySelector('[data-hold-refresh]')).toBeNull();
+    expect(editing()).toBe(false);
   });
 
   it("offers the item's own context even when the shared meta is empty", () => {
@@ -480,6 +482,18 @@ describe('a resolved card is spent', () => {
 
     expect(updateTodoMock).not.toHaveBeenCalled();
     expect(onProcessed).toHaveBeenCalledTimes(1);
+  });
+
+  it('holds up no refresh once completed, even with a note the server refused', async () => {
+    render();
+    const notes = container.querySelector<HTMLTextAreaElement>('textarea[data-triage-notes]')!;
+    setValue(notes, 'too long');
+    updateTodoMock.mockRejectedValueOnce(new ApiError(422, null, 'refused'));
+    click(button('2 min — Done ✓'));
+    await act(async () => {});
+    expect(onProcessed).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-hold-refresh]')).not.toBeNull(); // the note is still unsaved
+    expect(editing()).toBe(false);
   });
 
   it('stays usable when the write fails', async () => {
