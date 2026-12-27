@@ -1578,7 +1578,7 @@ def _check_text(conn: sqlite3.Connection) -> None:
         cap = common.text_cap_for(bool(row["email_verified_at"]), settings.open_signup(), plans.of(row))
         if cap is not None and row["bytes"] > cap:
             raise TextLimit("This account has reached its total text limit. Nothing was changed.")
-    disk = shutil.disk_usage(db_path().parent)
+    disk = shutil.disk_usage((_path or db_path()).parent)  # the open database, not what the settings say now
     if disk.free < min(2_000_000_000, disk.total / 20):
         raise TextLimit("This server is nearly out of space. Nothing was changed.")
 
