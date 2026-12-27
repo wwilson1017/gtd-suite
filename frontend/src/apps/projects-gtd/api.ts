@@ -3,6 +3,8 @@
 // and list-changed answers the same way for both apps.
 import { todoFetch } from '../todo-gtd/api';
 import type {
+  Filter,
+  SavedFilter,
   TrelloImport,
   ActivityEvent,
   Board,
@@ -38,6 +40,16 @@ export function createBoard(name: string, notes = '', tools?: string[]): Promise
 
 export function getBoard(id: number): Promise<Board> {
   return todoFetch<Board>(`/boards/${id}`);
+}
+
+export function saveFilter(boardId: number, name: string, filter: Filter): Promise<SavedFilter[]> {
+  return send<{ filters: SavedFilter[] }>('POST', `/boards/${boardId}/filters`, { name, filter }).then(
+    (r) => r.filters,
+  );
+}
+
+export function removeFilter(boardId: number, name: string): Promise<SavedFilter[]> {
+  return send<{ filters: SavedFilter[] }>('POST', `/boards/${boardId}/filters/remove`, { name }).then((r) => r.filters);
 }
 
 export function updateBoard(
@@ -148,6 +160,10 @@ export const moveCardToProject = (id: number, projectId: number, version?: numbe
 /** Copy a card (or make one from a card template): its column by default, or a project's Triage. */
 export const copyCard = (id: number, to: { column_id?: number; project_id?: number; title?: string } = {}) =>
   send<Card>('POST', `/cards/${id}/copy`, to);
+/** Show a card on another project's board too; again moves that mirror; remove takes it off. */
+export const mirrorCard = (id: number, to: { project_id: number; column_id?: number; remove?: boolean }) =>
+  send<Card>('POST', `/cards/${id}/mirror`, to);
+
 /** Every card template in the account's open projects (Trello's "Create from template"). */
 export interface CardTemplate {
   id: number;

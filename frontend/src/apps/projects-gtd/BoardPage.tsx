@@ -42,13 +42,16 @@ import { AutomationPanel } from './Automation';
 import { BackgroundPanel, backgroundClass, saved, saveInOrder } from './Background';
 import { CaptureLinkPanel } from './CaptureLink';
 import { CardTableView } from './CardTableView';
+import { CardTimelineView } from './CardTimelineView';
 import { dropIndex, moveLocal } from './boardOps';
 import { CardSheet } from './CardSheet';
+import { MirrorList } from './Mirrors';
 import { LabelsEditor } from './LabelsEditor';
 import { AddWormhole, WormholeTarget } from './Wormholes';
+import { SavedFilters } from './SavedFilters';
 import { SelectionBar, toggleSelected } from './CardSelection';
 import { ProjectsShell, usePeople } from './ProjectsShell';
-import type { Board, Card, Column, Project } from './types';
+import type { Board, Card, Column, Filter, Project } from './types';
 import { AvatarStack, ColorPicker, day, dueTone, Menu, Perma, savedFirst, type MenuItem } from './ui';
 
 const AGED_DAYS = 21; // Trello's Card Aging: an untouched card fades
@@ -78,14 +81,6 @@ function useStored<T>(key: string, initial: T): [T, (v: T) => void] {
   return [value, set];
 }
 
-export interface Filter {
-  text: string;
-  person: string;
-  label: string;
-  due: '' | 'overdue' | 'week' | 'none';
-  /** Trello's "marked complete" filter; missing in a filter saved before it existed. */
-  done?: '' | 'open' | 'done';
-}
 const NO_FILTER: Filter = { text: '', person: '', label: '', due: '', done: '' };
 
 export function matches(card: Card, f: Filter, meId: number | undefined, today: string): boolean {
@@ -371,6 +366,7 @@ interface ColumnProps {
   column: Column;
   color: string;
   cards: Card[];
+  mirrors: Card[];
   today: string;
   showNames: boolean;
   work: Column[];
@@ -541,7 +537,7 @@ function ColumnView(p: ColumnProps) {
     return (
       <Slim
         label={column.name}
-        count={column.cards.length}
+        count={column.cards.length + (column.mirrors?.length ?? 0)}
         color={color}
         onClick={p.onCollapse}
         onDrop={() => p.onDrop(column.id, null)}
@@ -700,6 +696,7 @@ function ColumnView(p: ColumnProps) {
           />
         ))}
       </ul>
+      <MirrorList mirrors={p.mirrors} column={column} board={board} today={today} reload={reload} setError={setError} />
       {board.status === 'active' && <AddCard board={board} column={column} onAdded={reload} setError={setError} />}
       {column.has_on_hold && (
         <div
@@ -742,6 +739,9 @@ function ColumnView(p: ColumnProps) {
 
 // ── The page ──────────────────────────────────────────────────────────────────
 
+// Counts saved-filter writes, so a board load that began before one can tell its filters are old.
+let filterSaves = 0;
+
 export function BoardPage() {
   const boardId = Number(useParams().id);
   // Keep pending saves and their responses scoped to the board that started them.
@@ -775,7 +775,8 @@ function BoardContent({ boardId }: { boardId: number }) {
   const [collapsed, setCollapsed] = useStored<number[]>(`bc-collapsed-${boardId}`, []);
   const [filter, setFilter] = useStored<Filter>(`bc-filter-${boardId}`, NO_FILTER);
   const [showNames, setShowNames] = useStored<boolean>('bc-label-names', false);
-  const [view, setView] = useStored<'board' | 'table'>(`bc-view-${boardId}`, 'board');
+  const [view, setView] = useStored<'board' | 'table' | 'timeline'>(`bc-view-${boardId}`, 'board');
+  const View = view === 'timeline' ? CardTimelineView : CardTableView;
   const [automating, setAutomating] = useState(false);
   const [rules, setRules] = useState<Rule[]>([]);
   const [newColumn, setNewColumn] = useState('');
@@ -790,12 +791,19 @@ function BoardContent({ boardId }: { boardId: number }) {
   const today = todayStr();
 
   const reload = useCallback((): Promise<Board | null> => {
-    // After this board's pending background saves, so coming back mid-save loads the newest pick.
+    let savesBefore = 0;
+    // After this board's pending background and filter saves, so coming back mid-save loads the newest.
     return saved(boardId)
-      .then(() => getBoard(boardId))
+      .then(() => saved(`filters:${boardId}`))
+      .then(() => {
+        savesBefore = filterSaves;
+        return getBoard(boardId);
+      })
       .then(
         (next) => {
-          setBoard(next);
+          // Filters saved since this load began are newer than its answer.
+          const stale = savesBefore !== filterSaves;
+          setBoard((b) => (stale && b?.id === next.id ? { ...next, filters: b.filters } : next));
           return next;
         },
         (e) => {
@@ -1034,6 +1042,7 @@ function BoardContent({ boardId }: { boardId: number }) {
     column,
     color,
     cards: shown.get(column.id) ?? [],
+    mirrors: (column.mirrors ?? []).filter((card) => matches(card, filter, me?.id, today)),
     today,
     showNames,
     work,
@@ -1077,6 +1086,11 @@ function BoardContent({ boardId }: { boardId: number }) {
             >
               <option value="">Anyone</option>
               <option value="me">My cards (q)</option>
+              {filter.person &&
+                filter.person !== 'me' &&
+                !people.some((p) => p.kind !== 'me' && String(p.id) === filter.person) && (
+                  <option value={filter.person}>Unavailable person</option>
+                )}
               {people
                 .filter((x) => x.kind !== 'me')
                 .map((x) => (
@@ -1085,7 +1099,7 @@ function BoardContent({ boardId }: { boardId: number }) {
                   </option>
                 ))}
             </select>
-            {(board.labels?.length ?? 0) > 0 && (
+            {(filter.label || (board.labels?.length ?? 0) > 0) && (
               <select
                 value={filter.label}
                 onChange={(e) => setFilter({ ...filter, label: e.target.value })}
@@ -1093,7 +1107,10 @@ function BoardContent({ boardId }: { boardId: number }) {
                 className="bc-input w-auto py-1.5 text-[14px]"
               >
                 <option value="">Any label</option>
-                {board.labels!.map((l) => (
+                {filter.label && !board.labels?.some((l) => String(l.id) === filter.label) && (
+                  <option value={filter.label}>Archived label</option>
+                )}
+                {board.labels?.map((l) => (
                   <option key={l.id} value={l.id}>
                     {l.name || l.color}
                   </option>
@@ -1127,6 +1144,18 @@ function BoardContent({ boardId }: { boardId: number }) {
               Clear (x)
             </button>
           )}
+          <SavedFilters
+            boardId={board.id}
+            saved={board.filters ?? []}
+            filter={filter}
+            canEdit={board.status === 'active'}
+            onApply={setFilter}
+            onError={setError}
+            onSaved={(filters) => {
+              filterSaves += 1;
+              setBoard((b) => (b && b.id === board.id ? { ...b, filters } : b));
+            }}
+          />
           <span className="ml-auto">
             <Menu
               label="Board options"
@@ -1149,8 +1178,19 @@ function BoardContent({ boardId }: { boardId: number }) {
                 },
                 { label: 'Share link…', hidden: board.status !== 'active', onClick: () => share() },
                 {
-                  label: view === 'board' ? 'Show as a table' : 'Show as a board',
-                  onClick: () => setView(view === 'board' ? 'table' : 'board'),
+                  label: 'Show as a board',
+                  hidden: view === 'board',
+                  onClick: () => setView('board'),
+                },
+                {
+                  label: 'Show as a table',
+                  hidden: view === 'table',
+                  onClick: () => setView('table'),
+                },
+                {
+                  label: 'Show as a timeline',
+                  hidden: view === 'timeline',
+                  onClick: () => setView('timeline'),
                 },
                 {
                   label: showNames ? 'Hide label names (;)' : 'Show label names (;)',
@@ -1202,8 +1242,8 @@ function BoardContent({ boardId }: { boardId: number }) {
               ))}
           </div>
         )}
-        {view === 'table' && (
-          <CardTableView
+        {view !== 'board' && (
+          <View
             board={board}
             cards={board.columns.flatMap((c) => shown.get(c.id) ?? [])}
             today={today}
@@ -1217,7 +1257,7 @@ function BoardContent({ boardId }: { boardId: number }) {
         )}
 
         <div
-          className={`-mx-2 mt-4 flex snap-x snap-mandatory items-start gap-3 overflow-x-auto sm:mx-0 sm:snap-none ${background ? `${backgroundClass(background)} min-h-[calc(100dvh-11rem)] p-3 sm:rounded-xl` : 'px-2 pb-4 sm:px-0'} ${view === 'table' ? 'hidden' : ''}`}
+          className={`-mx-2 mt-4 flex snap-x snap-mandatory items-start gap-3 overflow-x-auto sm:mx-0 sm:snap-none ${background ? `${backgroundClass(background)} min-h-[calc(100dvh-11rem)] p-3 sm:rounded-xl` : 'px-2 pb-4 sm:px-0'} ${view !== 'board' ? 'hidden' : ''}`}
         >
           {triage && <ColumnView {...columnEvents} {...columnProps(triage, '')} />}
           {work.map((column) => (
@@ -1276,7 +1316,7 @@ function BoardContent({ boardId }: { boardId: number }) {
             ) : (
               <Slim
                 label={later.name}
-                count={later.cards.length}
+                count={later.cards.length + (later.mirrors?.length ?? 0)}
                 color=""
                 onClick={() => setNotNow(true)}
                 onDrop={() => void drop(later.id, null, false)}

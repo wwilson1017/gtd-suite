@@ -354,7 +354,15 @@ class _Work:
             return sites._view(self.row_of(page_id), False)
 
         def put(page_id, html):
-            return sites._update_in(conn, list_id, page_id, content=html)
+            return sites._update_in(
+                conn,
+                list_id,
+                page_id,
+                content=html,
+                fmt="html",
+                by=sites.by_agent(self.client),
+                keep=self.row_of(page_id)["body"] != _SETTING_UP,
+            )
 
         store, events = view(state["store"])["data_url"], view(state["events"])["data_url"]
         deck = _inline("meeting.html", "render.js")
@@ -384,7 +392,15 @@ class _Work:
                 if self.status(i, builder=True) == "working"
             ],
         )
-        sites._update_in(self.conn, self.list_id, state["setup"], content=html)
+        sites._update_in(
+            self.conn,
+            self.list_id,
+            state["setup"],
+            content=html,
+            fmt="html",
+            by=sites.by_agent(self.client),
+            keep=self.row_of(state["setup"])["body"] != _SETTING_UP,
+        )
 
     def save(self, client_ref: str) -> None:
         self.conn.execute(
