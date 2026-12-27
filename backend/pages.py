@@ -283,7 +283,6 @@ def app_page(request: Request, rest: str = ""):
 
 
 @router.get("/w")
-@router.get("/w/")
 @router.get("/w/{token}")
 @router.get("/w/{token}/{rest:path}")
 def retired_web_link(token: str = "", rest: str = ""):
@@ -323,7 +322,6 @@ def capture_manifest(token: str, request: Request):
 
 
 @router.get("/c")
-@router.get("/c/")
 @router.get("/c/{token}")
 @router.get("/c/{token}/{rest:path}")
 def capture_page(request: Request, token: str = "", rest: str = ""):

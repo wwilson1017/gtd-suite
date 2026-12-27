@@ -192,6 +192,13 @@ class _AppPrefix:
         request = Request(scope)
 
         async def send_headers(message):
+            if message["type"] == "http.response.start" and message["status"] == 307:
+                # Only Starlette's trailing-slash redirect answers 307. It names http:// behind a
+                # proxy and has lost the app prefix: keep the browser on the address it used.
+                headers = MutableHeaders(raw=message["headers"])
+                to = urlsplit(headers["location"])
+                path = scope.get("app_prefix", "") + "/" + to.path.lstrip("/")
+                headers["location"] = to._replace(scheme="", netloc="", path=path).geturl()
             if message["type"] == "http.response.start" and not scope.get("site_response"):
                 headers = MutableHeaders(raw=message["headers"])
                 if settings.cookie_secure():
@@ -199,9 +206,7 @@ class _AppPrefix:
                 if headers.get("content-type", "").startswith("text/html"):
                     headers["X-Content-Type-Options"] = "nosniff"
                     # Brain's sandboxed srcDoc pages inherit this policy and run their own scripts.
-                    headers["Content-Security-Policy"] = (
-                        "frame-ancestors 'self'; base-uri 'self'; object-src 'none'; form-action 'self'"
-                    )
+                    headers["Content-Security-Policy"] = "frame-ancestors 'self'; form-action 'self'"
             await send(message)
 
         # The request's own origin stands in for a main address only on the main host.
@@ -275,9 +280,7 @@ class _ShortHost:
         await self.app(scope, receive, send)
 
 
-app = FastAPI(
-    title="todo-gtd", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False
-)
+app = FastAPI(title="todo-gtd", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(_AppPrefix)
 app.add_middleware(_ShortHost)
 app.add_middleware(site_host.SiteHost)

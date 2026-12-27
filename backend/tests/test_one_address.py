@@ -387,12 +387,17 @@ def test_origin_is_local_to_concurrent_requests_and_resets_on_error(single):
     asyncio.run(exercise())
 
 
-def test_extra_slashes_are_not_redirected(single):
-    for path in ("/notes/api/config/", "/api/config/", "/healthz/", "/mcp/", "/link/demo/", "/mcp/demo/", "/demo/mcp/"):
-        res = single.get(path, follow_redirects=False)
-        assert res.status_code == 404, path
-        assert "location" not in res.headers and "www-authenticate" not in res.headers
-    assert single.get("/notes/api/config").json()["app"] == "notes"
+def test_a_trailing_slash_redirect_names_no_host_or_scheme(single):
+    # Behind a proxy the app sees http, and these addresses carry tokens.
+    made = lists.create_list()
+    page = urlsplit(sites.publish(made["list_id"], "Plans")["address"]).path
+    for path in ("/notes/api/config", "/api/config", "/link/" + made["agent_token"], "/signin/demo", page):
+        res = single.get(path + "/?a=1", follow_redirects=False)
+        assert res.status_code == 307 and res.headers["location"] == path + "?a=1", path
+    assert single.get("/notes/api/config/").json()["app"] == "notes"
+    assert "Plans" in single.get(page + "/").text
+    for path in ("//evil.example/", "/notes//evil.example/", "/%2Fevil.example/"):
+        assert not single.get(path, follow_redirects=False).headers.get("location", "/").startswith("//")
 
 
 def test_a_short_link_cannot_point_at_a_short_address_on_the_main_host(single, monkeypatch):

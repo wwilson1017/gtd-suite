@@ -1153,7 +1153,6 @@ mcp_app = mcp.http_app(
     host_origin_protection="auto",
     allowed_origins=[],
 )
-mcp_app.router.redirect_slashes = False
 
 
 def _resolve(token: str, bearer: bool) -> tuple[int | None, list[str], dict | None, list[dict]]:

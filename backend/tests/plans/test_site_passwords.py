@@ -6,7 +6,7 @@ import datetime
 
 import pytest
 
-from backend import common, db, ratelimit, sites
+from backend import common, db, pages, ratelimit, sites
 from backend.common import ValidationError
 from backend.tests.conftest import confirm_list
 from backend.tests.test_sites import ON_SITES, acct, page, path_of, served  # noqa: F401 (fixtures)
@@ -40,11 +40,16 @@ def _pass(res, made):
 
 
 def test_a_locked_page_shows_its_form_never_its_content(locked, client):
+    sites.flush_views()  # views other tests left in memory
     res = client.get(path_of(locked), headers=ON_SITES)
     assert res.status_code == 403 and "This page is locked" in res.text
     assert SECRET_TEXT not in res.text and "www-authenticate" not in res.headers
     assert res.headers["cache-control"] == "no-store"
-    assert "form-action 'self'" in res.headers["content-security-policy"]
+    wrong = _try(client, locked, "nope")
+    assert wrong.status_code == 403
+    for form in (res, wrong):  # the form's own policy, not the app pages'
+        assert form.headers["content-security-policy"] == pages._LOCKED_HEADERS["Content-Security-Policy"]
+        assert "strict-transport-security" not in form.headers
     assert sites.flush_views() == 0  # the form is not a view
 
 

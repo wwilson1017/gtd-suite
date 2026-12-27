@@ -366,9 +366,7 @@ async def test_pages_answer_only_on_the_sites_host(http, acct):
     p = page(acct["id"], "# Only on Sites")
     res = await http.get(path_of(p))  # todo's host: the landing shell, not the page
     assert "Only on Sites" not in res.text
-    assert res.headers["content-security-policy"] == (
-        "frame-ancestors 'self'; base-uri 'self'; object-src 'none'; form-action 'self'"
-    )
+    assert res.headers["content-security-policy"] == ("frame-ancestors 'self'; form-action 'self'")
 
 
 # ── The short host (SITES_SHORT_URL) ──────────────────────────────────────────

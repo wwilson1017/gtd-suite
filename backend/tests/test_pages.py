@@ -252,9 +252,7 @@ def test_app_html_headers(client, built, monkeypatch):
         assert res.status_code == 200
         assert res.headers["strict-transport-security"] == "max-age=31536000"
         assert res.headers["x-content-type-options"] == "nosniff"
-        assert res.headers["content-security-policy"] == (
-            "frame-ancestors 'self'; base-uri 'self'; object-src 'none'; form-action 'self'"
-        )
+        assert res.headers["content-security-policy"] == ("frame-ancestors 'self'; form-action 'self'")
     for path in ("/api/config", "/icon.svg", "/api/config/"):
         res = client.get(path, follow_redirects=False)
         assert res.headers["strict-transport-security"] == "max-age=31536000"
