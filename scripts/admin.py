@@ -75,7 +75,16 @@ _LIST_ROW = f"""
 """
 # Delete children first (todos point at projects and areas, projects at areas);
 # all of these before the list's own row.
-_LIST_TABLES = (*apps.content_tables(), "sessions", "signin_tokens", "api_keys", "brain_reads", "brains", "ai_tools")
+_LIST_TABLES = (
+    *apps.content_tables(),
+    "sessions",
+    "signin_tokens",
+    "api_keys",
+    "brain_reads",
+    "brains",
+    "ai_tools",
+    "text_use",
+)
 
 
 # ── Output ────────────────────────────────────────────────────────────────────
@@ -633,7 +642,7 @@ def merge_brain(from_id: int, to_id: int, name: str, folder: str, *, yes: bool =
     report = _merge_brain_check_in(db.get_db(), from_id, to_id)
     if not yes:
         return report
-    with db.transaction() as conn:
+    with db.transaction(check_text=False) as conn:
         report = _merge_brain_check_in(conn, from_id, to_id)
         original = report["brain"]
         target = brain.create_brain_in(
@@ -686,7 +695,7 @@ def cmd_merge_brain(args) -> None:
 
 def cmd_site_status(args) -> None:
     """Operator takedown: independent of publishing and never prints a host code."""
-    with db.transaction() as conn:
+    with db.transaction(check_text=False) as conn:
         row = conn.execute("SELECT id, list_id FROM sites WHERE id = ? OR host = ?", (args.site, args.site)).fetchone()
         if row is None:
             raise SystemExit("Site not found")

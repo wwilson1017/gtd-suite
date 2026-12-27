@@ -46,6 +46,7 @@ def test_a_stored_level_is_live_within_its_period_and_three_days_of_grace(L):
 @pytest.mark.parametrize(
     "module,name,call",
     [
+        (db, "text_cap_for", lambda L: service.create_todo(L, "Sample")),
         (service, "caps_for", lambda L: service._check_cap(db.get_db(), L, "todos")),
         (notes, "note_cap_for", lambda L: notes._check_cap(db.get_db(), L)),
         (boards, "board_caps_for", lambda L: boards._check_cap(db.get_db(), L, "boards")),
@@ -127,3 +128,11 @@ def test_unconfirmed_grant_keeps_small_site_and_storage_limits(L):
     assert plan == "max"
     assert common.site_bytes_for(False, True, plan) == 25_000_000
     assert common.storage_quota_for(False, True, plan) == 25_000_000
+
+
+def test_text_limits():
+    assert common.text_cap_for(False, True) == 25_000_000
+    assert common.text_cap_for(True, True) == 250_000_000
+    assert common.text_cap_for(True, True, "pro") == 1_000_000_000
+    assert common.text_cap_for(True, True, "max") == 3_000_000_000
+    assert common.text_cap_for(True, False, "max") is None

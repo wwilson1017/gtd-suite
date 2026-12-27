@@ -143,6 +143,14 @@ def confirm_list(list_id: int, email: str = "me@example.com") -> None:
         lists.verify_email_in(conn, list_id)
 
 
+def drop_text_triggers(conn) -> None:
+    """Before recreating an older schema, remove triggers that name newer columns."""
+    for (name,) in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'text_use_*'"
+    ).fetchall():
+        conn.execute(f'DROP TRIGGER "{name}"')
+
+
 def turn_on(list_id: int, app: str) -> None:
     """Turn an app on for a list, as Apps under Connect does (test_apps.py tests that)."""
     with db.transaction() as conn:

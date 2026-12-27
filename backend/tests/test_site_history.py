@@ -5,7 +5,7 @@ import pytest
 from backend import backup, common, db, keys, lists, sites
 from backend.common import NotFoundError, ValidationError
 from backend.tests import test_sites
-from backend.tests.conftest import confirm_list
+from backend.tests.conftest import confirm_list, drop_text_triggers
 from backend.tests.test_mcp import call
 
 
@@ -203,6 +203,7 @@ def test_a_database_from_before_history_gains_it(acct, freeze):
     freeze("2026-11-02T12:00:00")
     updated = sites.update(lid, page["id"], status="unpublished")
     with db.transaction() as conn:
+        drop_text_triggers(conn)
         conn.execute("DROP TABLE site_versions")
         for column in ("version_at", "version_by", "version"):
             conn.execute(f"ALTER TABLE sites DROP COLUMN {column}")

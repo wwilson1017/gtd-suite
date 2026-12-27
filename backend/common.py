@@ -324,6 +324,15 @@ def caps_for(verified: bool, hosted: bool, plan: str | None = None) -> tuple[int
     return VERIFIED_CAPS if verified else ANON_CAPS
 
 
+def text_cap_for(verified: bool, hosted: bool, plan: str | None = None) -> int | None:
+    """Total bytes of SQLite content across the account's apps."""
+    if not hosted:
+        return None
+    if plan in caps.TEXT:
+        return caps.TEXT[plan]
+    return caps.TEXT_VERIFIED if verified else caps.TEXT_ANON
+
+
 def board_caps_for(verified: bool, hosted: bool, plan: str | None = None) -> tuple[int, int]:
     """The list's (boards, cards) caps, picked as caps_for picks its own."""
     if not hosted:

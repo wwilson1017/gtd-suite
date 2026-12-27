@@ -37,6 +37,7 @@ import sqlite3
 import string
 import threading
 import unicodedata
+from contextlib import suppress
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import unquote, urlsplit
 
@@ -551,7 +552,10 @@ def update(
         # lock; the write below checks them again. The hash itself runs outside the lock.
         _may_lock(db.get_db(), list_id, _row(db.get_db(), list_id, site_id, kind))
         hashed = _hash_password(password)
-    with db.transaction() as conn:
+    with db.transaction(
+        check_text=status != "unpublished"
+        or any(v is not None for v in (content, fmt, title, password, note, folder, data, expires, short_name))
+    ) as conn:
         return _update_in(
             conn,
             list_id,
@@ -1139,7 +1143,7 @@ def short_name_grace() -> None:
     """Stamp the first observed lapse; restore a level to keep the name, otherwise free it."""
     if not settings.open_signup():
         return
-    with db.transaction() as conn:
+    with db.transaction(check_text=False) as conn:
         now = common.now_iso()
         until = common.to_iso(common.utcnow() + timedelta(days=30))
         for row in conn.execute(
@@ -1483,7 +1487,7 @@ def read_data(list_id: int, site_id: int, since=0, limit=100, *, before=None, br
     if not browser:
         cutoff = common.to_iso(common.utcnow() - timedelta(seconds=30))
         if row["data_read_at"] is None or row["data_read_at"] <= cutoff:
-            with db.transaction() as conn:
+            with suppress(db.TextLimit), db.transaction() as conn:
                 conn.execute(
                     "UPDATE sites SET data_read_at = ? WHERE id = ? AND list_id = ? "
                     "AND (data_read_at IS NULL OR data_read_at <= ?)",
@@ -1764,29 +1768,38 @@ _DUE = (
 
 def expire_due() -> int:
     """Take down sites due by owner request, retaining their deadline and content."""
-    with db.transaction() as conn:
+    with db.transaction(check_text=False) as conn:
         return conn.execute(_DUE, (common.now_iso(),)).rowcount
 
 
 def flush_views() -> int:
-    """Write the counted views: swap the counter for an empty one, add each count in
-    one transaction, and put them back if the write fails. Returns how many."""
+    """Flush each account separately. Keep uncommitted counts for the next minute."""
     with _views_lock:
         pending = dict(_views)
         _views.clear()
-    if not pending:
-        return 0
+    total = sum(pending.values())
     try:
-        with db.transaction() as conn:
-            conn.executemany(
-                "UPDATE sites SET views = views + ? WHERE id = ?", [(n, site_id) for site_id, n in pending.items()]
-            )
-            _add_days_in(conn, pending)
-    except Exception:
+        batches: dict[int, dict[int, int]] = {}
+        for site_id, n in pending.items():
+            row = db.get_db().execute("SELECT list_id FROM sites WHERE id = ?", (site_id,)).fetchone()
+            # A deleted site has nothing to write and is counted as flushed.
+            batches.setdefault(row[0] if row else 0, {})[site_id] = n
+        for batch in batches.values():
+            try:
+                with db.transaction() as conn:
+                    conn.executemany(
+                        "UPDATE sites SET views = views + ? WHERE id = ?",
+                        [(n, site_id) for site_id, n in batch.items()],
+                    )
+                    _add_days_in(conn, batch)
+            except db.TextLimit:
+                continue
+            for site_id in batch:
+                del pending[site_id]
+    finally:
         with _views_lock:
             _views.update(pending)
-        raise
-    return sum(pending.values())
+    return total - sum(pending.values())
 
 
 VIEW_RANGES = (7, 30, 90, 365)
@@ -2257,7 +2270,7 @@ def sweep_blobs() -> int:
     referenced = (
         "EXISTS (SELECT 1 FROM site_files f WHERE f.list_id = site_blobs.list_id AND f.sha256 = site_blobs.sha256)"
     )
-    with db.transaction() as conn:
+    with db.transaction(check_text=False) as conn:
         conn.execute(f"UPDATE site_blobs SET unref_since = NULL WHERE status = 'active' AND {referenced}")
         conn.execute(
             f"UPDATE site_blobs SET unref_since = ? WHERE status = 'active' AND unref_since IS NULL "

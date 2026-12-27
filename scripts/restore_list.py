@@ -59,7 +59,7 @@ def restore(snapshot: Path, list_id: int, live: Path) -> dict[str, int]:
             for t in _TABLES
             if conn.execute("SELECT 1 FROM snap.sqlite_master WHERE type = 'table' AND name = ?", (t,)).fetchone()
         ]
-        with db.transaction(conn=conn):
+        with db.transaction(conn=conn, check_text=False):
             # Brain settings and live files are never restored. Only content is mapped.
             first = conn.execute(
                 "SELECT id FROM main.brains WHERE list_id = ? ORDER BY id LIMIT 1", (list_id,)

@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from backend import common, db, lists, logscrub, ratelimit, sessions, settings, site_host, sites
 from backend.common import ValidationError
-from backend.tests.conftest import turn_on
+from backend.tests.conftest import drop_text_triggers, turn_on
 
 
 @pytest.fixture()
@@ -355,6 +355,7 @@ def test_migration_backfills_hosts_and_legacy_paths_once(hosted, monkeypatch):
     # Data off at migration time, but its HTML still uses the old path-built snippet.
     old_js = sites.publish(hosted, '<script>fetch(location.pathname + "/data")</script>', data="off")
     with db.transaction() as conn:
+        drop_text_triggers(conn)
         conn.execute("DROP INDEX idx_sites_host")
         for column in ("host", "suspended_at", "expires_at", "legacy_path"):
             conn.execute(f"ALTER TABLE sites DROP COLUMN {column}")
@@ -485,6 +486,7 @@ def test_restore_keeps_live_host_and_takedown_and_fixes_old_snapshots(hosted):
     assert snapshot is not None
     # An old snapshot: taken before this PR's columns existed.
     old = sqlite3.connect(snapshot)
+    drop_text_triggers(old)
     old.execute("DROP INDEX IF EXISTS idx_sites_host")
     for column in ("legacy_path", "host", "suspended_at"):
         old.execute(f"ALTER TABLE sites DROP COLUMN {column}")

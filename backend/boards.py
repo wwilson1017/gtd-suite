@@ -314,7 +314,7 @@ def create_label(list_id: int, board_ref, name: str = "", color: str = "") -> di
 def update_label(list_id: int, label_id: int, fields: dict) -> dict:
     """Rename, recolour, archive or restore a label."""
     _check_fields(fields, LABEL_FIELDS)
-    with db.transaction() as conn:
+    with db.transaction(check_text=fields != {"status": "archived"}) as conn:
         row = conn.execute("SELECT * FROM labels WHERE id = ? AND list_id = ?", (label_id, list_id)).fetchone()
         if row is None:
             raise NotFoundError(f"Label not found: {label_id}")
@@ -654,7 +654,7 @@ def update_board(list_id: int, ref, fields: dict) -> dict:
     """Rename, re-note, archive or restore a board; pin it to the top of Home,
     give it dates (the Lineup) or a background."""
     _check_fields(fields, BOARD_FIELDS)
-    with db.transaction() as conn:
+    with db.transaction(check_text=fields != {"status": "archived"}) as conn:
         board = _board(conn, list_id, ref)
         sets = {}
         if "name" in fields:
@@ -731,7 +731,7 @@ def update_column(list_id: int, column_id: int, fields: dict) -> dict:
     an empty column can be archived, so no card is ever hidden by it; a restored
     one goes last. Triage, Not now and Done can only be renamed."""
     _check_fields(fields, COLUMN_FIELDS)
-    with db.transaction() as conn:
+    with db.transaction(check_text=fields != {"status": "archived"}) as conn:
         col = conn.execute("SELECT * FROM board_columns WHERE id = ? AND list_id = ?", (column_id, list_id)).fetchone()
         if col is None:
             raise NotFoundError(f"Column not found: {column_id}")
@@ -845,7 +845,7 @@ def move_all_cards(list_id: int, column_id: int, to_column, *, source: str = "ui
 
 def archive_all_cards(list_id: int, column_id: int, *, source: str = "ui", client: str | None = None) -> dict:
     """Trello's "Archive all cards in this list". Nothing is deleted."""
-    with db.transaction() as conn:
+    with db.transaction(check_text=False) as conn:
         col = conn.execute("SELECT * FROM board_columns WHERE id = ? AND list_id = ?", (column_id, list_id)).fetchone()
         if col is None:
             raise NotFoundError(f"Column not found: {column_id}")
@@ -1091,12 +1091,14 @@ def update_card(
     archived). With `version`, refused (ConflictError) when the card changed since."""
     _check_fields(fields, CARD_FIELDS)
     spawned = None
-    with db.transaction() as conn:
+    with db.transaction(check_text=fields != {"status": "archived"}) as conn:
         card = conn.execute("SELECT * FROM cards WHERE id = ? AND list_id = ?", (card_id, list_id)).fetchone()
         if card is None:
             raise NotFoundError(f"Card not found: {card_id}")
         card = dict(card)
         _check_version(card, version)
+        if card["status"] == "archived" and fields == {"status": "archived"}:
+            return get_card(list_id, card_id)
         board_id = card["board_id"]
         sets = _card_fields(conn, list_id, board_id, fields)
         _check_range(sets.get("starts_on", card["starts_on"]), sets.get("due_date", card["due_date"]))
@@ -1303,7 +1305,7 @@ def mirror_card(
     Triage unless a column is named. Fires no rules and leaves the card's version alone."""
     if isinstance(board, bool):  # a command's JSON true is not project 1
         raise ValidationError("Name the project by its id or name")
-    with db.transaction() as conn:
+    with db.transaction(check_text=not remove) as conn:
         card = get_card(list_id, card_id)
         target = _board(conn, list_id, board)
         if target["id"] == card["board_id"]:

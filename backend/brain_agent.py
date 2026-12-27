@@ -178,9 +178,9 @@ def _may_write(*paths) -> None:
 
 
 @contextlib.contextmanager
-def _write():
+def _write(*, archive: bool = False):
     try:
-        with db.transaction() as conn:
+        with db.transaction(check_text=not archive) as conn:
             yield conn
     except ConflictError as exc:
         raise ValidationError(str(exc)) from None
@@ -328,7 +328,7 @@ def brain_memory_update(
     b = _item("memory", id)
     dest = _select(brain) if brain is not None else b
     status = None if archived is None else "archived" if archived else "active"
-    with _write() as conn:
+    with _write(archive=archived is True and text is None and review_on is None and brain is None) as conn:
         item = store.update_memory_in(
             conn,
             b["id"],
@@ -414,7 +414,7 @@ def brain_page_write(
     dest, target = _split(move_to) if move_to is not None else (b, None)
     _may_write(path, target)
     status = None if archived is None else "archived" if archived else "active"
-    with _write() as conn:
+    with _write(archive=archived is True and all(v is None for v in (body, title, format, move_to))) as conn:
         if dest["id"] != b["id"]:
             # A cross-brain move starts with an existing page, never a newly-created one.
             store.get_page(b["id"], path=path, restricted=bool(_folders()))
