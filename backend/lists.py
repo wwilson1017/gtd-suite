@@ -306,7 +306,7 @@ def set_email_in(conn, list_id: int, email: str | None, *, keep_hash: str | None
 
 
 def set_email(list_id: int, email: str | None) -> str | None:
-    """set_email_in in its own transaction, mailing nothing (scripts/admin.py)."""
+    """set_email_in in its own transaction, mailing nothing."""
     with db.transaction() as conn:
         return set_email_in(conn, list_id, email)[0]
 

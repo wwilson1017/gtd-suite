@@ -444,16 +444,19 @@ def cmd_sign_out_all(args) -> None:
 
 
 def _set_email(args, email: str | None, command: str) -> None:
-    before = _require(args.list_id)["email"]
+    _require(args.list_id)
     try:
-        stored = lists.set_email(args.list_id, email)
+        # One transaction: a browser saving the same address meanwhile would stay signed in.
+        with db.transaction() as conn:
+            before = conn.execute("SELECT email FROM lists WHERE id = ?", (args.list_id,)).fetchone()["email"]
+            stored, _ = lists.set_email_in(conn, args.list_id, email)
+            if stored != before:
+                _log(conn, command, args.list_id)
     except common.ValidationError as e:
         raise SystemExit(str(e))
     if stored == before:
         print(f"List {args.list_id}: nothing changed (the email was already that).")
         return
-    with db.transaction() as conn:
-        _log(conn, command, args.list_id)
     print(
         f"List {args.list_id}: email "
         + (f"set to {stored}, unconfirmed" if stored else "removed")

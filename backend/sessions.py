@@ -55,18 +55,19 @@ def create_in(conn, list_id: int) -> str:
 def resolve(token: str | None) -> dict | None:
     """The live session behind a cookie value — ``{token_hash, list_id}`` — or
     None: missing, unknown, revoked, expired, or the list is disabled."""
+    return resolve_in(db.get_db(), token)
+
+
+def resolve_in(conn, token: str | None) -> dict | None:
+    """resolve on the caller's connection, for a second look inside its transaction."""
     if not token:
         return None
     cutoff = common.to_iso(common.utcnow() - LIFETIME)
-    row = (
-        db.get_db()
-        .execute(
-            "SELECT s.token_hash, s.list_id FROM sessions s JOIN lists l ON l.id = s.list_id "
-            "WHERE s.token_hash = ? AND l.disabled_at IS NULL AND s.last_used_at >= ? AND s.created_at > ?",
-            (lists.hash_token(token), cutoff, cutoff),
-        )
-        .fetchone()
-    )
+    row = conn.execute(
+        "SELECT s.token_hash, s.list_id FROM sessions s JOIN lists l ON l.id = s.list_id "
+        "WHERE s.token_hash = ? AND l.disabled_at IS NULL AND s.last_used_at >= ? AND s.created_at > ?",
+        (lists.hash_token(token), cutoff, cutoff),
+    ).fetchone()
     return dict(row) if row else None
 
 

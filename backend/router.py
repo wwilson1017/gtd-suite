@@ -579,10 +579,10 @@ router.include_router(links_router)
 account_router = APIRouter(prefix="/app", dependencies=[Depends(session_owner)])
 
 
-def _same_session_in(request: Request, owner: int) -> str:
+def _same_session_in(conn, request: Request, owner: int) -> str:
     """The session's hash, read again under the write lock: a browser signed out while
-    its request waited changes no email and mints no link. Call inside db.transaction()."""
-    session = sessions.resolve(request.cookies.get(sessions.COOKIE))
+    its request waited changes no email and mints no link."""
+    session = sessions.resolve_in(conn, request.cookies.get(sessions.COOKIE))
     if session is None or session["list_id"] != owner:
         raise HTTPException(status_code=401, detail="Not signed in", headers=_NO_STORE)
     return session["token_hash"]
@@ -602,7 +602,7 @@ def set_email(body: EmailUpdate, request: Request, background: BackgroundTasks, 
     email = _call(validate_email, body.email)
     token = None
     with db.transaction() as conn:
-        keep = _same_session_in(request, owner)
+        keep = _same_session_in(conn, request, owner)
         if not email:
             plan_routes.require_email_in(conn, owner)
         stored, verified = lists.set_email_in(conn, owner, email, keep_hash=keep)
@@ -666,7 +666,7 @@ def create_signin_link(request: Request, app: str | None = None, owner: int = De
         if not base:
             raise HTTPException(status_code=404, detail="Not found", headers=_NO_STORE)
     with db.transaction() as conn:
-        _same_session_in(request, owner)
+        _same_session_in(conn, request, owner)
         token, expires_at = signin.issue_link_in(conn, owner)
     return {"url": f"{base}/signin/{token}", "expires_at": expires_at}
 
