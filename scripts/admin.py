@@ -444,11 +444,10 @@ def cmd_sign_out_all(args) -> None:
 
 
 def _set_email(args, email: str | None, command: str) -> None:
-    _require(args.list_id)
     try:
         # One transaction: a browser saving the same address meanwhile would stay signed in.
         with db.transaction() as conn:
-            before = conn.execute("SELECT email FROM lists WHERE id = ?", (args.list_id,)).fetchone()["email"]
+            before = _require(args.list_id)["email"]
             stored, _ = lists.set_email_in(conn, args.list_id, email)
             if stored != before:
                 _log(conn, command, args.list_id)

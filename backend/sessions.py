@@ -97,11 +97,6 @@ def revoke_all_in(conn, list_id: int, *, keep_hash: str | None = None) -> None:
     conn.execute("DELETE FROM signin_tokens WHERE list_id = ?", (list_id,))
 
 
-def revoke_all(list_id: int) -> None:
-    with db.transaction() as conn:
-        revoke_all_in(conn, list_id)
-
-
 def set_cookie(response: Response, token: str) -> None:
     """For create, redeem and reset only. ``Secure`` follows the configured base
     address: behind Railway the app itself sees plain http."""

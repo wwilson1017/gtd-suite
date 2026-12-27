@@ -581,7 +581,7 @@ account_router = APIRouter(prefix="/app", dependencies=[Depends(session_owner)])
 
 def _same_session_in(conn, request: Request, owner: int) -> str:
     """The session's hash, read again under the write lock: a browser signed out while
-    its request waited changes no email and mints no link."""
+    its request waited changes no email, mints no link and signs nobody out."""
     session = sessions.resolve_in(conn, request.cookies.get(sessions.COOKIE))
     if session is None or session["list_id"] != owner:
         raise HTTPException(status_code=401, detail="Not signed in", headers=_NO_STORE)
@@ -691,10 +691,12 @@ def sign_out(request: Request):
 
 
 @account_router.post("/signout-all")
-def sign_out_everywhere(owner: int = Depends(session_owner)):
+def sign_out_everywhere(request: Request, owner: int = Depends(session_owner)):
     """Sign every browser out of the list, this one included, and cancel its
     unspent sign-in links. The agent and capture links are untouched."""
-    sessions.revoke_all(owner)
+    with db.transaction() as conn:
+        _same_session_in(conn, request, owner)
+        sessions.revoke_all_in(conn, owner)
     return {"ok": True}
 
 
