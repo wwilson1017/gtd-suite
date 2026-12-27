@@ -373,6 +373,18 @@ describe('Undo and Back', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('offers Undo back to a context set on another device since the todo was opened', async () => {
+    const inbox = { status: 'inbox', context: '' } as const;
+    render(inbox);
+    stored = { ...stored, context: '@home' };
+    act(() => root.render(sheet({ ...inbox, context: '@home', updated_at: '2026-08-06T12:05:00Z' }, ['@home'])));
+    setValue(field('tgtd-title'), 'Call the plumber back'); // our own edit moves nothing
+    leave(field('tgtd-title'));
+    setValue(field<HTMLSelectElement>('tgtd-status'), 'next_action');
+    await press('Close');
+    expect(takeAll().map((e) => e.restore)).toEqual([{ status: 'inbox', context: '@home' }]);
+  });
+
   it('Undo of a filing, then a new context and status, offers Undo back to the inbox', async () => {
     const { key } = queueUndo({ ...TODO, status: 'inbox', context: '' }, 'filed');
     render({}, ['@calls', '@home']);

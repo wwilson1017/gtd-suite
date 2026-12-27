@@ -18,7 +18,7 @@ import {
 } from '../projects-gtd/api';
 import type { Card, Item } from '../projects-gtd/types';
 import { Logo } from './components/Logo';
-import { useTrackLoad, useListRefresh } from './hooks';
+import { useTrackLoad, useListRefresh, type RefreshKind } from './hooks';
 import { useCrossAppHref } from './hop';
 import { useSession } from './session';
 import { useListTz } from './useTodoMeta';
@@ -125,8 +125,8 @@ export function FromProjects({ search, facets }: { search: string; facets: boole
   }, [on, load]);
   // Not on Todo's undo, which would take away the checked rows and their own Undo.
   const refresh = useCallback(
-    (quiet: boolean) => {
-      if (on) void load(false, quiet);
+    (kind: RefreshKind) => {
+      if (on) void load(false, kind === 'return');
     },
     [on, load],
   );

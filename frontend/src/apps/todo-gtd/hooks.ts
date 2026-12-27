@@ -24,7 +24,9 @@ const REOPENED_REPEAT_MANY = 'Reopened — their next occurrences already exist 
 // DIFFERENT list than the one they completed from — and undo must make the todo
 // reappear in its original list, not merely on the server. Fired only by the
 // undo path and by refreshLists, so no other mutation's refetch behavior changes.
-const listListeners = new Set<(quiet: boolean) => void>();
+/** What asked for a reload. A pull and a return leave the page alone while something is being typed. */
+export type RefreshKind = 'undo' | 'pull' | 'return';
+const listListeners = new Set<(kind: RefreshKind) => void>();
 
 // where the Inbox's triage card should land next, set by an undo that put an
 // item back in the inbox. Module state for the same reason the queue itself is: TodoShell
@@ -38,24 +40,29 @@ let pendingInboxFocus: number | null = null;
 /** `focusInboxId` asks the Inbox to promote that todo to its triage card. */
 export function notifyTodosChanged(focusInboxId?: number) {
   if (focusInboxId !== undefined) pendingInboxFocus = focusInboxId;
-  listListeners.forEach((l) => l(false));
+  listListeners.forEach((l) => l('undo'));
 }
 
 // Extras such as board links refresh with the page, but not on undo.
-const refreshListeners = new Set<(quiet: boolean) => void>();
+const refreshListeners = new Set<(kind: RefreshKind) => void>();
 const loading = new Set<Promise<unknown>>();
 
 /** A pull waits only for reads belonging to lists still on screen. */
 export function useTrackLoad() {
   const pending = useRef(new Set<Promise<unknown>>());
+  const mounted = useRef(false);
   useEffect(() => {
     const reads = pending.current;
+    mounted.current = true;
     return () => {
+      mounted.current = false;
       reads.forEach((read) => loading.delete(read));
       reads.clear();
     };
   }, []);
   return useCallback(<T>(read: Promise<T>) => {
+    // A write that ends after its page has gone still reloads it: nobody waits for that.
+    if (!mounted.current) return read;
     const reads = pending.current;
     reads.add(read);
     loading.add(read);
@@ -71,15 +78,16 @@ export function useTrackLoad() {
 /** Reload whatever list is showing, and the shared meta. A pull waits for both to answer
  *  (a failed list shows its own Retry); a return (`quiet`) shows and waits for nothing. */
 export async function refreshLists(quiet = false): Promise<void> {
-  listListeners.forEach((l) => l(quiet));
-  refreshListeners.forEach((l) => l(quiet));
-  const meta = refreshMeta(quiet ? 'return' : 'pull');
+  const kind = quiet ? 'return' : 'pull';
+  listListeners.forEach((l) => l(kind));
+  refreshListeners.forEach((l) => l(kind));
+  const meta = refreshMeta(kind);
   if (!quiet) await Promise.allSettled([meta, ...loading]);
 }
 
 /** Reload when the person asks for the latest or comes back; `onUndo` also takes an undo.
- *  `reload` must be stable, and is told whether the refresh is a quiet one. */
-export function useListRefresh(reload: (quiet: boolean) => void, onUndo = false) {
+ *  `reload` must be stable, and is told what asked for it. */
+export function useListRefresh(reload: (kind: RefreshKind) => void, onUndo = false) {
   useEffect(() => {
     const listeners = onUndo ? listListeners : refreshListeners;
     listeners.add(reload);
@@ -123,8 +131,9 @@ export function useInboxFocus(focus: (id: number) => void) {
   }, []);
 }
 
-/** A normal load supersedes earlier reads immediately. A quiet read only
- * supersedes them on success, so a failed return cannot lose the first load. */
+/** A load, or the reload after a write, supersedes earlier reads at once. A pull or a return
+ * does so only when it lands: it may fail, or give way to something typed meanwhile, and must
+ * not lose the first load. */
 export function useListLoad<T>(fetch: () => Promise<T>, apply: (value: T) => void, key: unknown = null, extra = false) {
   const [failed, setFailed] = useState(false);
   const current = useRef({ fetch, apply });
@@ -138,23 +147,24 @@ export function useListLoad<T>(fetch: () => Promise<T>, apply: (value: T) => voi
     floor.current = ++seq.current;
   }, []);
   const load = useCallback(
-    (quiet: boolean) => {
+    (kind?: RefreshKind) => {
       const id = ++seq.current;
-      if (!quiet && !extra) floor.current = id;
+      const yields = kind === 'pull' || kind === 'return';
+      if (!yields && !extra) floor.current = id;
       track(current.current.fetch())
         .then((value) => {
-          if (id < floor.current || (quiet && editing())) return;
+          if (id < floor.current || (yields && editing())) return;
           current.current.apply(value);
           floor.current = id;
           setFailed(false);
         })
         .catch(() => {
-          if (!quiet && !extra && id >= floor.current) setFailed(true);
+          if (kind !== 'return' && !extra && id >= floor.current) setFailed(true);
         });
     },
     [track, extra],
   );
-  const reload = useCallback(() => load(false), [load]);
+  const reload = useCallback(() => load(), [load]);
   useEffect(() => {
     reload();
     return invalidate;

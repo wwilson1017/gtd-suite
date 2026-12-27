@@ -240,6 +240,8 @@ describe('step 3 — context is the only exit', () => {
 
     expect(updateTodoMock).toHaveBeenCalledWith(7, { context: '@garage', status: 'next_action' });
     expect(onProcessed).toHaveBeenCalledTimes(1);
+    // The spent card may stay on screen when the reload fails: it must not hold up the next one.
+    expect(container.querySelector('[data-hold-refresh]')).toBeNull();
   });
 
   it("offers the item's own context even when the shared meta is empty", () => {

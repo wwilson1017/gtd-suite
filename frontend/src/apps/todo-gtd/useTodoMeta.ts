@@ -32,14 +32,14 @@ let queued: Promise<void> | null = null;
 
 let sequence = 0;
 let accepted = 0;
-async function fetchMeta(owner: string, quiet: boolean): Promise<void> {
+async function fetchMeta(owner: string, yields: boolean): Promise<void> {
   try {
     const id = ++sequence;
     const [filters, projects] = await Promise.all([getFilters(), listProjects()]);
     // Commit only if the owner hasn't changed mid-flight: a late response
     // fetched for a PREVIOUS list must neither overwrite the new owner's cache
-    // nor be shown to them.
-    if (cacheOwner === owner && id > accepted && !(quiet && editing())) {
+    // nor be shown to them. A pull or a return also gives way to an edit started since.
+    if (cacheOwner === owner && id > accepted && !(yields && editing())) {
       accepted = id;
       cache = { filters, projects, loaded: true };
       listeners.forEach((l) => l(cache));
@@ -49,10 +49,10 @@ async function fetchMeta(owner: string, quiet: boolean): Promise<void> {
   }
 }
 
-function startFetch(quiet = false): Promise<void> {
+function startFetch(yields = false): Promise<void> {
   const owner = cacheOwner;
   inflightOwner = owner;
-  const p: Promise<void> = fetchMeta(owner, quiet).then(() => {
+  const p: Promise<void> = fetchMeta(owner, yields).then(() => {
     if (inflight === p) inflight = null;
   });
   inflight = p;
@@ -66,7 +66,7 @@ export function refreshMeta(reason?: 'pull' | 'return'): Promise<void> {
   // A return or pull must get past a stuck read, including a queued follow-up.
   if (reason) {
     queued = null;
-    return startFetch(reason === 'return');
+    return startFetch(true);
   }
   if (inflight && inflightOwner === cacheOwner) {
     if (!queued) {

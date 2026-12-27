@@ -3,7 +3,7 @@
 // Pulling down at the top of a list reloads it and the shared meta, with a spinner until
 // they answer. A short pull, a sideways or upward move, a page already scrolled, a sheet
 // over the list and a field with text in it all leave the gesture alone.
-import { act } from 'react';
+import { act, useEffect } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -29,7 +29,7 @@ vi.mock('../projects-gtd/api', async (original) => ({
   ...projects,
 }));
 
-import { notifyTodosChanged } from './hooks';
+import { notifyTodosChanged, useListLoad } from './hooks';
 import { NextActionsPage } from './NextActionsPage';
 import { ProjectsPage } from './ProjectsPage';
 import { ReviewPage } from './ReviewPage';
@@ -224,6 +224,56 @@ describe('pull to refresh', () => {
       await vi.advanceTimersByTimeAsync(600);
     });
     expect(spinner()).toBeNull();
+  });
+
+  it('does not wait for a reload asked for after its page has gone', async () => {
+    let reload!: () => void;
+    let answer: Promise<unknown> = Promise.resolve();
+    const Left = () => {
+      const list = useListLoad(
+        () => answer,
+        () => {},
+      );
+      useEffect(() => {
+        reload = list.reload;
+      });
+      return null;
+    };
+    await show(<Left />);
+    await show(<TodayPage />);
+    vi.useFakeTimers();
+    answer = new Promise(() => {});
+    reload(); // a write that ended late
+    await pull(150);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(spinner()).toBeNull();
+  });
+
+  it('gives way to something typed while it was out, without losing the first load', async () => {
+    const answers: ((todos: unknown[]) => void)[] = [];
+    api.todayTodos.mockImplementation(() => new Promise((r) => answers.push(r)));
+    await show(<TodayPage />);
+    const title = document.title;
+    let filters!: (value: unknown) => void;
+    api.getFilters.mockReturnValue(new Promise((r) => (filters = r)));
+    await pull(150);
+    const field = container.appendChild(document.createElement('input'));
+    field.value = 'Call the den';
+    field.focus();
+    const todo = (name: string) => ({ id: 1, title: name, status: 'next_action', star: true, tags: [], notes: '' });
+    await act(async () => {
+      answers[1]([todo('From the pull')]);
+      filters({ name: 'New list', contexts: [], tags: [], status_counts: {} });
+    });
+    expect(container.textContent).not.toContain('From the pull');
+    expect(document.title).toBe(title);
+    await act(async () => answers[0]([todo('From the first load')]));
+    expect(container.textContent).toContain('From the first load');
+    field.remove();
+    api.todayTodos.mockReset();
+    api.getFilters.mockReset();
   });
 
   it('rechecks whether the weekly review is due', async () => {

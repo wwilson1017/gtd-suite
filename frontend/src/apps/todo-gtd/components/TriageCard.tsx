@@ -174,6 +174,9 @@ export function TriageCard({ todo, projects, contexts, onProcessed, onChanged, o
     // title and the rule it completed under are the ones just stored.
     if (kind) queueUndo({ ...before, title: next.title, repeat: next.repeat }, kind);
     else dropUndo(todo.id);
+    // Nothing is being typed any more: a half-made context or project must not hold up a refresh.
+    setNewContext(null);
+    setNewProject(null);
     // Deliberately stays busy — this card is spent. The parent's reload is async and keeps
     // rendering the just-filed todo until it lands; re-enabling in that window would let a
     // second write hit an item that has already left the inbox. Normally the reload swaps in

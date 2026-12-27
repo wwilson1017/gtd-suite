@@ -17,7 +17,7 @@ export function trackSave<T>(write: Promise<T>) {
   });
 }
 
-// Check again when a quiet read answers: an edit can start while it is away.
+// Check again when a pull's or a return's read answers: an edit can start while it is away.
 export function editing() {
   if (saving) return true;
   const el = document.activeElement;

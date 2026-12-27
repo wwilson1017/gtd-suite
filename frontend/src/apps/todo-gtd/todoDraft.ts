@@ -126,6 +126,12 @@ export function todoDraft(todo: Todo, text: (keyof TodoForm)[]): DraftOptions<To
       if ((fields.project as { project?: string } | undefined)?.project !== undefined) void refreshMeta();
       return next;
     },
+    // Undo puts back the status and context someone else set since, not the ones it opened with.
+    rebase: (opened, was, now) => ({
+      ...opened,
+      status: now.status === was.status ? opened.status : now.status,
+      context: now.context === was.context ? opened.context : now.context,
+    }),
     text: () => text,
     held: ['status'],
     // A new project's name comes back as its id: the picker shows it chosen.
