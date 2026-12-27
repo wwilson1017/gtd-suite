@@ -15,6 +15,7 @@ A new route, tool or command fails test_every_entry_is_here until it has a case,
 parameter that is not known to be plain. The database is put back from a copy after each request.
 """
 
+import base64
 import ast
 import copy
 import dis
@@ -192,6 +193,7 @@ ROUTES: list[tuple[str, dict]] = [
     ("GET /activity", {"person_id": "<me>"}),
     ("GET /activity", {"item_id": "<item>"}),
     ("GET /assignments", {"person_id": "<person>"}),
+    ("GET /assignments", {"person_id": "<me>"}),  # whom the mentions are of
     ("POST /inbox/read", {"item_id": "<message>"}),
     ("POST /inbox/read", {"card_id": "<card>"}),
     ("POST /inbox/read", {"project_id": "<board>"}),
@@ -967,6 +969,8 @@ class Account:
         await app("POST", items, type="todo", title=w)
         await app("POST", f"/items/{newest('recordings')}/complete", completed=True)
         await app("POST", "/inbox/bubble-up", project_id=ids["board2"], when="now")
+        await app("POST", "/inbox/read", item_id=ids["item2"], read=False)
+        await app("POST", "/signin-link")  # and not opened
         # Sites
         await add("site", "sites", "/sites", content=w, format="markdown", title=w, folder=w)
         site = f"/sites/{ids['site']}"
@@ -1226,8 +1230,13 @@ class Pair:
         """An id like B's that no row has."""
         theirs = self.b.ids[kind]
         if kind.endswith("_ref"):
-            return f"memory:{NOBODY + i}"
-        return NOBODY + i if isinstance(theirs, int) else theirs.replace(self.b.word, "nobody")
+            unknown = f"memory:{NOBODY + i}"
+        elif kind == "blob":
+            unknown = hashlib.sha256(b"nobody").hexdigest()
+        else:
+            unknown = NOBODY + i if isinstance(theirs, int) else theirs.replace(self.b.word, "nobody")
+        assert unknown != theirs, kind
+        return unknown
 
     def did(self) -> str:
         """What the last request changed in A."""
@@ -1249,7 +1258,10 @@ class Pair:
 def plain(text: str, *sent) -> str:
     """An answer without the values that were sent, and without the clock."""
     text = re.sub(r"\d{4}-?\d\d-?\d\dT[\d:.]+(Z|\+00:00)?|X-Amz-Signature=\w+", "<time>", text)
-    for value in sorted(map(str, sent), key=len, reverse=True):
+    sent = [str(value) for value in sent]
+    # A hash comes back in base64 too, in an upload's headers
+    sent += [base64.b64encode(bytes.fromhex(v)).decode() for v in sent if re.fullmatch(r"[0-9a-f]{64}", v)]
+    for value in sorted(sent, key=len, reverse=True):
         text = re.sub(rf"(?<!\d){re.escape(value)}(?!\d)", "<sent>", text)
     return text
 
@@ -1322,7 +1334,8 @@ async def test_a_meeting_finds_its_projects_in_its_own_account(pair):
     await pair.a.tool(
         "meeting_setup", action="create", client_ref="m", template=TEMPLATE, hosts=["Ana"], boards={"safety": name}
     )
-    state = json.loads(db.get_db().execute("SELECT state FROM meetings WHERE list_id = ?", (pair.a.id,)).fetchone()[0])
+    made = db.get_db().execute("SELECT state FROM meetings WHERE list_id = ? AND client_ref = 'm'", (pair.a.id,))
+    state = json.loads(made.fetchone()[0])
     owner = db.get_db().execute("SELECT list_id FROM boards WHERE id = ?", (state["boards"]["safety"]["id"],))
     assert owner.fetchone()[0] == pair.a.id
     assert rows_of(pair.b.id) == pair.b_rows
