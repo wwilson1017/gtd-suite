@@ -387,12 +387,12 @@ def test_origin_is_local_to_concurrent_requests_and_resets_on_error(single):
     asyncio.run(exercise())
 
 
-def test_a_trailing_slash_redirect_keeps_the_prefix(single):
-    res = single.get("/notes/api/config/", follow_redirects=False)
-    assert res.status_code == 307 and urlsplit(res.headers["location"]).path == "/notes/api/config"
-    assert single.get("/notes/api/config/").json()["app"] == "notes"
-    res = single.get("/api/config/", follow_redirects=False)
-    assert urlsplit(res.headers["location"]).path == "/api/config"
+def test_extra_slashes_are_not_redirected(single):
+    for path in ("/notes/api/config/", "/api/config/", "/healthz/", "/mcp/", "/link/demo/", "/mcp/demo/", "/demo/mcp/"):
+        res = single.get(path, follow_redirects=False)
+        assert res.status_code == 404, path
+        assert "location" not in res.headers and "www-authenticate" not in res.headers
+    assert single.get("/notes/api/config").json()["app"] == "notes"
 
 
 def test_a_short_link_cannot_point_at_a_short_address_on_the_main_host(single, monkeypatch):

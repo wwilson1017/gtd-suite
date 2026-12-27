@@ -190,6 +190,20 @@ class _AppPrefix:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         request = Request(scope)
+
+        async def send_headers(message):
+            if message["type"] == "http.response.start" and not scope.get("site_response"):
+                headers = MutableHeaders(raw=message["headers"])
+                if settings.cookie_secure():
+                    headers["Strict-Transport-Security"] = "max-age=31536000"
+                if headers.get("content-type", "").startswith("text/html"):
+                    headers["X-Content-Type-Options"] = "nosniff"
+                    # Brain's sandboxed srcDoc pages inherit this policy and run their own scripts.
+                    headers["Content-Security-Policy"] = (
+                        "frame-ancestors 'self'; base-uri 'self'; object-src 'none'; form-action 'self'"
+                    )
+            await send(message)
+
         # The request's own origin stands in for a main address only on the main host.
         main = settings.configured_base_url() or (str(request.base_url) if settings.on_main_host(request) else "")
         origin = urlsplit(main)
@@ -205,30 +219,14 @@ class _AppPrefix:
                 parts = rest.split("/")
                 if parts[0] in ("link", "mcp") or (len(parts) > 1 and parts[1] == "mcp"):
                     return await PlainTextResponse("Not found", status_code=404, headers=pages.PAGE_HEADERS)(
-                        scope, receive, send
+                        scope, receive, send_headers
                     )
                 scope = dict(scope, path="/" + rest, app_prefix="/" + key)
                 if scope.get("raw_path"):  # optional in ASGI; the prefix is plain ASCII, so the same cut fits
                     scope["raw_path"] = scope["raw_path"][len(key) + 1 :] or b"/"
-                send = self._keep_prefix(send, "/" + key, "/" + rest)
-            await self.app(scope, receive, send)
+            await self.app(scope, receive, send_headers)
         finally:
             settings._origin.reset(token)
-
-    @staticmethod
-    def _keep_prefix(send, prefix: str, path: str):
-        """Starlette's trailing-slash redirect is built from the path the routes saw, which
-        has lost the prefix: put it back, or /notes/app/ would land in the anchor app."""
-
-        async def resend(message):
-            if message["type"] == "http.response.start" and message["status"] in (307, 308):
-                headers = MutableHeaders(raw=message["headers"])
-                to = urlsplit(headers.get("location", ""))
-                if to.path != path and to.path.rstrip("/") == path.rstrip("/"):
-                    headers["location"] = to._replace(path=prefix + to.path).geturl()
-            await send(message)
-
-        return resend
 
 
 class _ShortHost:
@@ -277,7 +275,9 @@ class _ShortHost:
         await self.app(scope, receive, send)
 
 
-app = FastAPI(title="todo-gtd", lifespan=lifespan)
+app = FastAPI(
+    title="todo-gtd", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None, redirect_slashes=False
+)
 app.add_middleware(_AppPrefix)
 app.add_middleware(_ShortHost)
 app.add_middleware(site_host.SiteHost)
