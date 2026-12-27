@@ -1,10 +1,19 @@
 // A write sent when the tab was hidden can still be on its way back, even
 // after its editor has closed.
 let saving = 0;
+/** Requests have no timeout of their own: past this a stuck save no longer holds up a refresh. */
+const MAX_SAVE_MS = 10_000;
 export function trackSave<T>(write: Promise<T>) {
   saving++;
+  let counted = true;
+  const done = () => {
+    if (counted) saving--;
+    counted = false;
+  };
+  const timer = setTimeout(done, MAX_SAVE_MS);
   return write.finally(() => {
-    saving--;
+    clearTimeout(timer);
+    done();
   });
 }
 

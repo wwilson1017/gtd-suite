@@ -125,6 +125,17 @@ describe('InboxPage triage selection', () => {
     expect(onCard()).toBe(FIRST.title);
   });
 
+  it('refreshes on return after a filing whose reload failed', async () => {
+    await render();
+    listTodosMock.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => button('2 min — Done ✓').click());
+    listTodosMock.mockResolvedValue([SECOND]);
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(onCard()).toBe(SECOND.title);
+  });
+
   it('leaves the sheet open and ignores a return read that lands while editing', async () => {
     await render();
     let finish!: (items: Todo[]) => void;

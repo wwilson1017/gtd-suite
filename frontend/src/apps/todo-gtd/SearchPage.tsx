@@ -39,12 +39,12 @@ export function SearchPage() {
   const { toggleDone, toggleStar, after } = useRowActions(reload);
 
   const knownContexts = filters?.contexts ?? [];
-  // Check only on fresh filters: a local rename picks its new name before
-  // the filters containing that name arrive.
+  // Only a context that was there and has gone: a local rename picks its new name
+  // before the filters containing that name arrive.
   const [previous, setPrevious] = useState(filters);
   if (filters !== previous) {
     setPrevious(filters);
-    if (filters && context && !knownContexts.includes(context)) setContext('');
+    if (filters && previous?.contexts.includes(context) && !knownContexts.includes(context)) setContext('');
   }
   const canRename = (c: string) => knownContexts.includes(c);
   const renamed = (from: string, to: string) => {

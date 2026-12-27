@@ -95,13 +95,22 @@ export function FromProjects({ search, facets }: { search: string; facets: boole
   const loadSeq = useRef(0);
   const saving = useRef(0);
   const load = useCallback(
-    (always = false) => {
+    (always = false, quiet = false) => {
       const seq = ++loadSeq.current;
       return trackLoad(getAssignments()).then(
         (mine) => {
           if (always || (seq > accepted.current && saving.current === 0)) {
             accepted.current = Math.max(accepted.current, seq);
-            setRows(toRows(mine));
+            // Coming back to the app keeps the checked rows in place, with their Undo.
+            setRows((shown) => {
+              const fresh = toRows(mine);
+              if (quiet) {
+                shown.forEach((r, i) => {
+                  if (r.done && !fresh.some((f) => f.key === r.key)) fresh.splice(i, 0, r);
+                });
+              }
+              return fresh;
+            });
             setNote('');
           }
           return true;
@@ -115,9 +124,12 @@ export function FromProjects({ search, facets }: { search: string; facets: boole
     if (on) void load();
   }, [on, load]);
   // Not on Todo's undo, which would take away the checked rows and their own Undo.
-  const refresh = useCallback(() => {
-    if (on) void load();
-  }, [on, load]);
+  const refresh = useCallback(
+    (quiet: boolean) => {
+      if (on) void load(false, quiet);
+    },
+    [on, load],
+  );
   useListRefresh(refresh);
 
   const patch = (key: string, change: Partial<Row>) =>

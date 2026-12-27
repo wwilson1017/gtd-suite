@@ -233,7 +233,7 @@ export function TriageCard({ todo, projects, contexts, onProcessed, onChanged, o
 
   return (
     <div
-      data-hold-refresh={busy || d.status !== 'saved' || newContext !== null || newProject !== null || undefined}
+      data-hold-refresh={d.status !== 'saved' || newContext !== null || newProject !== null || undefined}
       className="rounded-xl border border-line bg-cream p-4 sm:p-5 shadow-sm"
     >
       <div className="flex items-start justify-between gap-3">

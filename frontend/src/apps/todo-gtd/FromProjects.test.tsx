@@ -462,6 +462,19 @@ describe('the "From Projects GTD" group', () => {
     expect(group()?.textContent).toContain('Book the inspection');
   });
 
+  it('keeps a checked row and its Undo in place when the person comes back', async () => {
+    projects.completeItem.mockResolvedValue(todo({ completed: true }));
+    await show();
+    await click(box('Book the inspection'));
+    projects.getAssignments.mockResolvedValue({ todos: [], cards: [card()] });
+    const before = group()?.textContent;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(projects.getAssignments).toHaveBeenCalledTimes(2);
+    expect([group()?.textContent, undo('Book the inspection')?.textContent]).toEqual([before, 'Undo']);
+  });
+
   it('keeps a row checked when a refresh read before the check answers after it', async () => {
     projects.completeItem.mockResolvedValue(todo({ completed: true }));
     await show();
