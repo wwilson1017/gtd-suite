@@ -821,6 +821,22 @@ def test_regenerating_the_capture_link_leaves_the_agent_link_alone(capture):
     assert c.get(f"{capture['api']}/agent-link").json()["token"] == capture["agent_token"]
 
 
+def test_a_browser_signed_out_mid_request_changes_no_email_and_gets_no_link(new_list, monkeypatch):
+    # The session passes its first check, then another browser's email change commits.
+    # touch() is the last step of that check, so it stands in for the other browser here.
+    for method, path, body in (
+        ("PUT", "/api/app/email", {"email": "late@example.com"}),
+        ("POST", "/api/app/signin-link", None),
+    ):
+        made = new_list()
+        with monkeypatch.context() as m:
+            m.setattr(sessions, "touch", lambda token_hash, lid=made["list_id"]: sessions.revoke_all(lid))
+            response = made["client"].request(method, path, json=body)
+        assert response.status_code == 401 and response.headers["cache-control"] == "no-store"
+        assert lists.get_list(made["list_id"])["email"] is None
+        assert not db.get_db().execute("SELECT 1 FROM signin_tokens").fetchone()
+
+
 @pytest.mark.parametrize("address", ["new@example.com", ""])
 def test_email_change_signs_out_only_other_browsers(client, new_list, address):
     made = new_list()

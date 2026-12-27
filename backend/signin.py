@@ -222,7 +222,7 @@ def issue_link_in(conn, list_id: int, *, mailed_to: str | None = None) -> tuple[
 
 
 def issue_link(list_id: int) -> tuple[str, str]:
-    """A link for Connect's "Sign in on another device" (not mailed)."""
+    """issue_link_in in its own transaction (not mailed)."""
     with db.transaction() as conn:
         return issue_link_in(conn, list_id)
 
