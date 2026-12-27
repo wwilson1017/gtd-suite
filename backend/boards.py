@@ -1082,22 +1082,24 @@ def update_card(
     fields: dict,
     version: int | None = None,
     *,
+    append: str | None = None,
     source: str = "ui",
     client: str | None = None,
 ) -> dict:
-    """Edit a card's fields; put it on or off hold in its column; complete it
+    """Edit a card's fields (and, with `append`, add to its notes as append_note
+    does, all or nothing); put it on or off hold in its column; complete it
     (to the top of Done) or re-open it (out of Done, to its first work column, or
     Triage); archive it, or bring it back (to its column, or Triage if that one is
     archived). With `version`, refused (ConflictError) when the card changed since."""
     _check_fields(fields, CARD_FIELDS)
     spawned = None
-    with db.transaction(check_text=fields != {"status": "archived"}) as conn:
+    with db.transaction(check_text=append is not None or fields != {"status": "archived"}) as conn:
         card = conn.execute("SELECT * FROM cards WHERE id = ? AND list_id = ?", (card_id, list_id)).fetchone()
         if card is None:
             raise NotFoundError(f"Card not found: {card_id}")
         card = dict(card)
         _check_version(card, version)
-        if card["status"] == "archived" and fields == {"status": "archived"}:
+        if card["status"] == "archived" and fields == {"status": "archived"} and append is None:
             return get_card(list_id, card_id)
         board_id = card["board_id"]
         sets = _card_fields(conn, list_id, board_id, fields)
@@ -1154,6 +1156,8 @@ def update_card(
             card_id=card_id,
             detail=target["name"] if action == "reopened" and target else "",
         )
+        if append is not None:
+            _append_in(conn, list_id, card_id, append, client or "agent")
     if action in ("completed", "reopened"):
         assert target is not None  # These actions are set only when a target column exists.
         # Completing or re-opening relocates the card: rules see the move as well.
@@ -1170,29 +1174,33 @@ def append_note(list_id: int, card_id: int, text: str, by: str | None = None) ->
     """Add `text` to the end of a card's notes, after a blank line: a log an agent
     can keep without rewriting what is there. With `by` (the AI tool's name), the
     entry starts with the list's date and that name."""
+    with db.transaction() as conn:
+        _append_in(conn, list_id, card_id, text, by)
+    return get_card(list_id, card_id)
+
+
+def _append_in(conn, list_id: int, card_id: int, text: str, by: str | None) -> None:
     text = str(text or "").strip()
     if not text:
         raise ValidationError("Nothing to append")
-    with db.transaction() as conn:
-        card = get_card(list_id, card_id)
-        if by is not None:
-            tz = conn.execute("SELECT tz FROM lists WHERE id = ?", (list_id,)).fetchone()["tz"]
-            text = f"{common.business_today(tz).isoformat()} · {by}: {text}"
-        old = card["notes"].rstrip()
-        notes = common.validate_notes(f"{old}\n\n{text}" if old else text)
-        _touch(conn, "cards", card_id, {"notes": notes})
-        _touch(conn, "boards", card["board_id"], {})
-        _trail(
-            conn,
-            list_id,
-            card["board_id"],
-            "edited",
-            "ui" if by is None else "agent",
-            None if by == "agent" else by,
-            card_id=card_id,
-            detail=recordings._excerpt(text),
-        )
-    return get_card(list_id, card_id)
+    card = get_card(list_id, card_id)
+    if by is not None:
+        tz = conn.execute("SELECT tz FROM lists WHERE id = ?", (list_id,)).fetchone()["tz"]
+        text = f"{common.business_today(tz).isoformat()} · {by}: {text}"
+    old = card["notes"].rstrip()
+    notes = common.validate_notes(f"{old}\n\n{text}" if old else text)
+    _touch(conn, "cards", card_id, {"notes": notes})
+    _touch(conn, "boards", card["board_id"], {})
+    _trail(
+        conn,
+        list_id,
+        card["board_id"],
+        "edited",
+        "ui" if by is None else "agent",
+        None if by == "agent" else by,
+        card_id=card_id,
+        detail=recordings._excerpt(text),
+    )
 
 
 def move_card(

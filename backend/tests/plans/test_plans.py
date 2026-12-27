@@ -131,7 +131,7 @@ def test_unconfirmed_grant_keeps_small_site_and_storage_limits(L):
 
 
 def test_text_limits():
-    assert common.text_cap_for(False, True) == 25_000_000
+    assert common.text_cap_for(False, True) == common.text_cap_for(False, True, "max") == 25_000_000
     assert common.text_cap_for(True, True) == 250_000_000
     assert common.text_cap_for(True, True, "pro") == 1_000_000_000
     assert common.text_cap_for(True, True, "max") == 3_000_000_000

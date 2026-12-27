@@ -1773,33 +1773,25 @@ def expire_due() -> int:
 
 
 def flush_views() -> int:
-    """Flush each account separately. Keep uncommitted counts for the next minute."""
+    """Write the counted views: swap the counter for an empty one, add each count in
+    one transaction, and put them back if the write fails. Returns how many."""
     with _views_lock:
         pending = dict(_views)
         _views.clear()
-    total = sum(pending.values())
+    if not pending:
+        return 0
     try:
-        batches: dict[int, dict[int, int]] = {}
-        for site_id, n in pending.items():
-            row = db.get_db().execute("SELECT list_id FROM sites WHERE id = ?", (site_id,)).fetchone()
-            # A deleted site has nothing to write and is counted as flushed.
-            batches.setdefault(row[0] if row else 0, {})[site_id] = n
-        for batch in batches.values():
-            try:
-                with db.transaction() as conn:
-                    conn.executemany(
-                        "UPDATE sites SET views = views + ? WHERE id = ?",
-                        [(n, site_id) for site_id, n in batch.items()],
-                    )
-                    _add_days_in(conn, batch)
-            except db.TextLimit:
-                continue
-            for site_id in batch:
-                del pending[site_id]
-    finally:
+        # At most a row per site and day, pruned: a full account still counts its views.
+        with db.transaction(check_text=False) as conn:
+            conn.executemany(
+                "UPDATE sites SET views = views + ? WHERE id = ?", [(n, site_id) for site_id, n in pending.items()]
+            )
+            _add_days_in(conn, pending)
+    except Exception:
         with _views_lock:
             _views.update(pending)
-    return total - sum(pending.values())
+        raise
+    return sum(pending.values())
 
 
 VIEW_RANGES = (7, 30, 90, 365)

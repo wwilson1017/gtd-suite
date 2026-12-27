@@ -328,7 +328,7 @@ def brain_memory_update(
     b = _item("memory", id)
     dest = _select(brain) if brain is not None else b
     status = None if archived is None else "archived" if archived else "active"
-    with _write(archive=archived is True and text is None and review_on is None and brain is None) as conn:
+    with _write(archive=archived is True and text is None and review_on is None and dest["id"] == b["id"]) as conn:
         item = store.update_memory_in(
             conn,
             b["id"],

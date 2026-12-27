@@ -22,7 +22,7 @@ from backend import (
     signin,
     sites,
 )
-from backend.tests.conftest import drop_text_triggers
+from backend.tests.conftest import drop_text_triggers, turn_on
 from scripts import restore_list
 
 
@@ -148,6 +148,19 @@ async def test_agent_tool_refusal(connect, monkeypatch):
     assert recount(made["list_id"]) == 0
 
 
+@pytest.mark.anyio
+async def test_a_memory_is_archived_by_its_brains_name_on_a_full_account(connect, monkeypatch):
+    made = lists.create_list()
+    turn_on(made["list_id"], "brain")
+    async with connect(f"http://testserver/link/{made['agent_token']}") as client:
+        await client.call_tool("brain_remember", {"memories": ["Likes tea"]})
+        memory = db.get_db().execute("SELECT id FROM brain_memories").fetchone()[0]
+        folder = db.get_db().execute("SELECT folder FROM brains").fetchone()[0]
+        monkeypatch.setattr(common, "text_cap_for", lambda *args: 1)
+        out = await client.call_tool("brain_memory_update", {"id": memory, "archived": True, "brain": folder})
+        assert out.data["memory"]["status"] == "archived"
+
+
 def test_net_growth_and_restore(L, monkeypatch):
     todo = service.create_todo(L, "Long name")
     before = total(L)
@@ -221,10 +234,8 @@ def test_minute_jobs(L, confirm, freeze, monkeypatch):
     assert len(errors) == 2 and all(r["last_run_at"] and "total text limit" in r["last_error"] for r in errors)
     assert recordings.publish_scheduled() == 1
     assert sites.expire_due() == 2
-    assert sites.flush_views() == 1
-    assert db.get_db().execute("SELECT site_id FROM site_views").fetchone()[0] == pages[1]
-    confirm(L, "second@example.com")
-    assert sites.flush_views() == 1
+    assert sites.flush_views() == 2  # a full account's views still count, on their own day
+    assert {r[0] for r in db.get_db().execute("SELECT site_id FROM site_views")} == set(pages)
     for lid in (L, other):
         assert total(lid) == recount(lid)
 
@@ -252,6 +263,33 @@ def test_archive_only_and_retry(L, monkeypatch):
         recordings.update(L, msg["id"], {"status": "archived"})
     with pytest.raises(common.ValidationError, match="total text limit"):
         brain.write_page(bid, "new", "More", status="archived")
+
+
+def test_an_archive_that_loses_to_the_trash_is_refused(L, monkeypatch):
+    msg = recordings.create(L, boards.create_board(L, "Work")["id"], "message", {"title": "News"})
+    monkeypatch.setattr(common, "text_cap_for", lambda *args: 1)
+    begin = db.transaction
+
+    def trash_first(**kwargs):  # another request, between the archive's look and its lock
+        monkeypatch.setattr(db, "transaction", begin)
+        recordings.update(L, msg["id"], {"status": "trashed"})
+        return begin(**kwargs)
+
+    monkeypatch.setattr(db, "transaction", trash_first)
+    with pytest.raises(common.ConflictError):
+        recordings.update(L, msg["id"], {"status": "archived"})
+    assert recordings.get(L, msg["id"])["status"] == "trashed"
+
+
+def test_a_card_edit_with_a_note_is_all_or_nothing(L, monkeypatch):
+    card = boards.create_card(L, boards.create_board(L, "Work")["id"], "Plan")
+    before = total(L)
+    monkeypatch.setattr(common, "text_cap_for", lambda *args: before + 600)
+    with pytest.raises(common.ValidationError, match="total text limit"):
+        boards.update_card(L, card["id"], {"title": "Plans"}, append="x" * 600, source="agent")
+    assert boards.get_card(L, card["id"])["title"] == "Plan" and total(L) == before
+    saved = boards.update_card(L, card["id"], {"title": "Plans"}, append="Short", source="agent")
+    assert saved["title"] == "Plans" and saved["notes"].endswith("agent: Short")
 
 
 def test_unchanged_text_leaves_counter_alone(L, monkeypatch):

@@ -328,9 +328,9 @@ def text_cap_for(verified: bool, hosted: bool, plan: str | None = None) -> int |
     """Total bytes of SQLite content across the account's apps."""
     if not hosted:
         return None
-    if plan in caps.TEXT:
-        return caps.TEXT[plan]
-    return caps.TEXT_VERIFIED if verified else caps.TEXT_ANON
+    if not verified:
+        return caps.TEXT_ANON
+    return caps.TEXT.get(plan or "", caps.TEXT_VERIFIED)
 
 
 def board_caps_for(verified: bool, hosted: bool, plan: str | None = None) -> tuple[int, int]:

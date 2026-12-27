@@ -1133,6 +1133,8 @@ def update(
             raise ValidationError(f"The {TYPES[row['type']].label} is the person's to set. You can read it.")
         if version is not None and version != row["version"]:
             raise ConflictError("This changed since it was opened. Nothing was saved; reload it to see the change.")
+        if free and row["status"] == "trashed" and fields["status"] != "trashed":
+            raise ConflictError("This changed since it was opened. Nothing was saved; reload it to see the change.")
         if put_away and row["status"] == fields["status"]:
             return get(list_id, rec_id)
         cols = _clean(conn, list_id, row["type"], fields, creating=False)

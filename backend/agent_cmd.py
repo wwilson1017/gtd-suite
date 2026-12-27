@@ -692,13 +692,12 @@ def _update_card(ctx, args, body):
     )
     body = _card_people(body)
     append = body.pop("append", None)
-    card = (
-        boards.update_card(ctx.list_id, args["id"], body, source="agent", client=ctx.client)
-        if body
-        else boards.get_card(ctx.list_id, args["id"])
-    )
-    if append is not None:
+    if body:
+        card = boards.update_card(ctx.list_id, args["id"], body, append=append, source="agent", client=ctx.client)
+    elif append is not None:
         card = boards.append_note(ctx.list_id, args["id"], append, by=ctx.client or "agent")
+    else:
+        card = boards.get_card(ctx.list_id, args["id"])
     return {"card": card}
 
 
