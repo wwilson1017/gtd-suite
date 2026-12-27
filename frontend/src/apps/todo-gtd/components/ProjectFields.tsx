@@ -99,7 +99,7 @@ export function ProjectDetails({
   const options = withOwnArea(areas, project.area_id, project.area_name);
 
   return (
-    <>
+    <div data-hold-refresh={d.status !== 'saved' || undefined}>
       <ProjectFields
         values={d.draft}
         areas={options}
@@ -112,6 +112,6 @@ export function ProjectDetails({
           {d.error}
         </p>
       )}
-    </>
+    </div>
   );
 }

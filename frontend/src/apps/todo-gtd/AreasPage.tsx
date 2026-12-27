@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { apiErrorMessage } from '../../core/api/client';
 import { InlineTitle } from '../../shared/inline-edit';
 import { createArea, listAreas, listProjects, listTodos, updateArea } from './api';
 import { TodoEditSheet } from './components/TodoEditSheet';
 import { TodoRow } from './components/TodoRow';
-import { trackLoad, useRowActions, useTodosChanged } from './hooks';
+import { useListLoad, useRowActions } from './hooks';
 import { todoPath } from './publicMode';
 import { EmptyState, LoadFailed, LoadingRows, TodoShell } from './TodoShell';
 import type { Todo, TodoArea, TodoProject } from './types';
@@ -23,42 +23,25 @@ export function AreasPage() {
   const [areas, setAreas] = useState<TodoArea[] | null>(null);
   const [projects, setProjects] = useState<TodoProject[]>([]);
   const [todos, setTodos] = useState<Todo[]>([]);
-  const [failed, setFailed] = useState(false);
   const [name, setName] = useState('');
   const [error, setError] = useState('');
   const [editTodo, setEditTodo] = useState<Todo | null>(null);
   const meta = useTodoMeta();
 
-  const [loadSeq, setLoadSeq] = useState(0);
-  const reload = useCallback(() => {
-    setLoadSeq((s) => s + 1);
-  }, []);
-  useTodosChanged(reload);
-
-  useEffect(() => {
-    let cancelled = false;
-    trackLoad(
+  const { failed, reload } = useListLoad(
+    () =>
       Promise.all([
         listAreas(),
         listProjects('active'),
         listTodos({ status: 'next_action', limit: 500 }),
         listTodos({ status: 'someday_maybe', limit: 500 }),
       ]),
-    )
-      .then(([a, p, next, someday]) => {
-        if (cancelled) return;
-        setAreas(a);
-        setProjects(p);
-        setTodos([...next, ...someday]);
-        setFailed(false);
-      })
-      .catch(() => {
-        if (!cancelled) setFailed(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [loadSeq]);
+    ([a, p, next, someday]) => {
+      setAreas(a);
+      setProjects(p);
+      setTodos([...next, ...someday]);
+    },
+  );
 
   const { toggleDone, toggleStar, after } = useRowActions(reload);
 
@@ -94,6 +77,7 @@ export function AreasPage() {
   return (
     <TodoShell active="areas" onAdded={reload}>
       <form
+        data-hold-refresh={!!name || undefined}
         onSubmit={(e) => {
           e.preventDefault();
           void add();

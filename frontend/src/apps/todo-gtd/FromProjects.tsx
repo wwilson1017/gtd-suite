@@ -18,7 +18,7 @@ import {
 } from '../projects-gtd/api';
 import type { Card, Item } from '../projects-gtd/types';
 import { Logo } from './components/Logo';
-import { trackLoad, useListRefresh } from './hooks';
+import { useTrackLoad, useListRefresh } from './hooks';
 import { useCrossAppHref } from './hop';
 import { useSession } from './session';
 import { useListTz } from './useTodoMeta';
@@ -87,21 +87,30 @@ export function FromProjects({ search, facets }: { search: string; facets: boole
   const today = todayStr(new Date(), useListTz());
 
   // An extra: when it cannot be read, the page shows without it. Answers whether it was read.
-  // Only the latest read lands, and none while a row's write is out or after one that ended
+  // Only the latest successful read lands, and none while a row's write is out or after one that ended
   // since: it may be from before the write. So a pull during a save leaves the group as it is.
   // `always` is a changed card's own read, which has to land.
+  const trackLoad = useTrackLoad();
+  const accepted = useRef(0);
   const loadSeq = useRef(0);
   const saving = useRef(0);
-  const load = useCallback((always = false) => {
-    const seq = ++loadSeq.current;
-    return trackLoad(getAssignments()).then(
-      (mine) => {
-        if (always || (seq === loadSeq.current && saving.current === 0)) setRows(toRows(mine));
-        return true;
-      },
-      () => false,
-    );
-  }, []);
+  const load = useCallback(
+    (always = false) => {
+      const seq = ++loadSeq.current;
+      return trackLoad(getAssignments()).then(
+        (mine) => {
+          if (always || (seq > accepted.current && saving.current === 0)) {
+            accepted.current = Math.max(accepted.current, seq);
+            setRows(toRows(mine));
+            setNote('');
+          }
+          return true;
+        },
+        () => false,
+      );
+    },
+    [trackLoad],
+  );
   useEffect(() => {
     if (on) void load();
   }, [on, load]);
@@ -124,7 +133,7 @@ export function FromProjects({ search, facets }: { search: string; facets: boole
     try {
       const change = await call().finally(() => {
         saving.current--;
-        loadSeq.current++;
+        accepted.current = ++loadSeq.current;
       });
       patch(row.key, { busy: false, ...change });
     } catch (e) {

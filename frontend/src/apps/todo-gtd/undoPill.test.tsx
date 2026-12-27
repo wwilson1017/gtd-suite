@@ -50,7 +50,7 @@ import { ReviewPage } from './ReviewPage';
 import { TriageCard } from './components/TriageCard';
 import { TodoEditSheet } from './components/TodoEditSheet';
 import { UndoPill } from './components/UndoPill';
-import { resetInboxFocus, useInboxFocus, useRowActions, useTodosChanged } from './hooks';
+import { resetInboxFocus, useInboxFocus, useListRefresh, useRowActions } from './hooks';
 import { resetToasts, useToasts } from '../../shared/toast/toast';
 import type { Todo } from './types';
 import { UNDO_WINDOW_MS, queueUndo, resetUndoQueue } from './undoQueue';
@@ -596,7 +596,7 @@ describe('settle-stage fixes', () => {
  *  ProjectDetailPage have. Undo must reach it even though it never saw the
  *  completion, which is the whole point of the broadcast. */
 function BroadcastHarness({ onReload }: { onReload: () => void }) {
-  useTodosChanged(onReload);
+  useListRefresh(onReload, true);
   // TodoShell owns the real toast stack; this stands in for it so the failure
   // path's message is asserted where a user would actually read it.
   const toasts = useToasts();

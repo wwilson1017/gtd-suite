@@ -232,7 +232,10 @@ export function TriageCard({ todo, projects, contexts, onProcessed, onChanged, o
   };
 
   return (
-    <div className="rounded-xl border border-line bg-cream p-4 sm:p-5 shadow-sm">
+    <div
+      data-hold-refresh={busy || d.status !== 'saved' || newContext !== null || newProject !== null || undefined}
+      className="rounded-xl border border-line bg-cream p-4 sm:p-5 shadow-sm"
+    >
       <div className="flex items-start justify-between gap-3">
         <InlineTitle
           title={draft.title.trim() ? draft.title : latest.title}
@@ -456,6 +459,7 @@ export function TriageCard({ todo, projects, contexts, onProcessed, onChanged, o
           <>
             <span className={`${fieldCls} mt-3`}>Notes</span>
             <textarea
+              data-triage-notes
               value={draft.notes}
               disabled={busy}
               onChange={(e) => d.edit({ notes: e.target.value })}

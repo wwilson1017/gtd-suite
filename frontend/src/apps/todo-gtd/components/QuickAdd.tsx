@@ -67,6 +67,7 @@ export function QuickAdd({ onAdded }: Props) {
   return (
     <div>
       <form
+        data-hold-refresh={busy || !!input || undefined}
         onSubmit={(e) => {
           e.preventDefault();
           void submit();

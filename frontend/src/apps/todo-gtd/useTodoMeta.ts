@@ -9,6 +9,7 @@
 // The cache is keyed by the list's owner — the list id the session pinned — so a
 // snapshot fetched for one list can never be served for another, even as a flash.
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { editing } from './refreshGuard';
 import { getFilters, listProjects } from './api';
 import { useSession } from './session';
 import { setUndoOwner } from './undoQueue';
@@ -26,16 +27,20 @@ let cacheOwner = '';
 const listeners = new Set<(m: TodoMeta) => void>();
 let inflight: Promise<void> | null = null;
 let inflightOwner = '';
-// At most one follow-up fetch chained behind `inflight` — see refreshMeta.
+// At most one follow-up requested in the same turn.
 let queued: Promise<void> | null = null;
 
-async function fetchMeta(owner: string): Promise<void> {
+let sequence = 0;
+let accepted = 0;
+async function fetchMeta(owner: string, quiet: boolean): Promise<void> {
   try {
+    const id = ++sequence;
     const [filters, projects] = await Promise.all([getFilters(), listProjects()]);
     // Commit only if the owner hasn't changed mid-flight: a late response
     // fetched for a PREVIOUS list must neither overwrite the new owner's cache
     // nor be shown to them.
-    if (cacheOwner === owner) {
+    if (cacheOwner === owner && id > accepted && !(quiet && editing())) {
+      accepted = id;
       cache = { filters, projects, loaded: true };
       listeners.forEach((l) => l(cache));
     }
@@ -44,39 +49,33 @@ async function fetchMeta(owner: string): Promise<void> {
   }
 }
 
-function startFetch(): Promise<void> {
+function startFetch(quiet = false): Promise<void> {
   const owner = cacheOwner;
   inflightOwner = owner;
-  const p: Promise<void> = fetchMeta(owner).then(() => {
+  const p: Promise<void> = fetchMeta(owner, quiet).then(() => {
     if (inflight === p) inflight = null;
   });
   inflight = p;
   return p;
 }
 
-/** Module-level so mutation helpers (hooks.ts) can revalidate without a
- * component handle. The owner is re-read from the last useTodoMeta mount.
- * An in-flight fetch is reused only for the SAME owner — an account switch
- * mid-flight starts a fresh fetch instead of stranding the new account
- * waiting on a result that will be discarded.
- *
- * A refresh asked for WHILE one is in flight does NOT join it. Every caller is
- * a mutation saying "something changed just now", and the running fetch may
- * already have read its half of the data before that write committed —
- * `getFilters()` and `listProjects()` resolve independently, so the slower one
- * decides when the pair commits. Joining it can therefore install a snapshot
- * that predates the change: a project created mid-fetch stays missing from the
- * dropdown, which TriageCard's recovery toast explicitly tells the user to pick
- * from, and the select can hold a project_id with no matching option. So chain
- * exactly ONE follow-up — a burst of mutations collapses into a single extra
- * fetch rather than one per call. */
-export function refreshMeta(): Promise<void> {
+// A write needs a fresh pair of reads: one of the running pair may already
+// have answered before the write. Combine calls made in the same turn, but
+// never wait for the older request. It may be stuck.
+export function refreshMeta(reason?: 'pull' | 'return'): Promise<void> {
+  // A return or pull must get past a stuck read, including a queued follow-up.
+  if (reason) {
+    queued = null;
+    return startFetch(reason === 'return');
+  }
   if (inflight && inflightOwner === cacheOwner) {
     if (!queued) {
-      queued = inflight.then(() => {
+      const next: Promise<void> = Promise.resolve().then(() => {
+        if (queued !== next) return;
         queued = null;
         return startFetch();
       });
+      queued = next;
     }
     return queued;
   }

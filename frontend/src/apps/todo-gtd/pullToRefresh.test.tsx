@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({
   getSession: vi.fn(),
+  getAiTools: vi.fn().mockResolvedValue({ ai_tools: [] }),
   getConfig: vi.fn(),
   getFilters: vi.fn(),
   listProjects: vi.fn(),
@@ -92,6 +93,62 @@ afterEach(async () => {
   Object.assign(window, { scrollY: 0 });
 });
 
+describe('refresh on return', () => {
+  it('ignores hidden events, combines visible and focus, and quietly retries on a later focus', async () => {
+    await show(<TodayPage />);
+    vi.useFakeTimers();
+    api.todayTodos.mockClear().mockRejectedValueOnce(new Error('offline'));
+    api.getFilters.mockClear();
+    Object.assign(window, { scrollY: 300 });
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    const resume = () =>
+      act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new Event('focus'));
+      });
+    await resume();
+    expect(api.todayTodos).not.toHaveBeenCalled();
+    visibility.mockRestore();
+    const before = container.textContent;
+    await resume();
+    await vi.advanceTimersByTimeAsync(300);
+    await resume();
+    expect(api.todayTodos).toHaveBeenCalledTimes(1);
+    expect(api.getFilters).toHaveBeenCalledTimes(1);
+    expect(spinner()).toBeNull();
+    expect(window.scrollY).toBe(300);
+    expect(container.textContent).toBe(before);
+    await vi.advanceTimersByTimeAsync(3000);
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(api.todayTodos).toHaveBeenCalledTimes(2);
+  });
+
+  it('gets new badges past a stuck read and ignores the late answer', async () => {
+    let finish!: (value: unknown) => void;
+    api.getFilters.mockReturnValue(new Promise((r) => (finish = r)));
+    await show(<TodayPage />);
+    api.getFilters.mockResolvedValue({ name: 'New list', status_counts: { inbox: 3 } });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(document.title).toBe('New list');
+    await act(async () => finish({ name: 'Old list', status_counts: { inbox: 1 } }));
+    expect(document.title).toBe('New list');
+  });
+
+  it('removes the listeners when going to Settings', async () => {
+    await show(<TodayPage />);
+    await show(<TodoShell active="connect">Settings</TodoShell>);
+    api.getFilters.mockClear();
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(api.getFilters).not.toHaveBeenCalled();
+  });
+});
+
 describe('pull to refresh', () => {
   it('reloads the list and the meta, and spins until they answer', async () => {
     await show(<TodayPage />);
@@ -155,6 +212,27 @@ describe('pull to refresh', () => {
     api.todayTodos.mockClear();
     await pull(150);
     expect(api.todayTodos).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not spin for a pending load on the page we left', async () => {
+    api.todayTodos.mockReturnValueOnce(new Promise(() => {}));
+    await show(<TodayPage />);
+    await show(<NextActionsPage />);
+    vi.useFakeTimers();
+    await pull(150);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(spinner()).toBeNull();
+  });
+
+  it('rechecks whether the weekly review is due', async () => {
+    api.getReviewStatus.mockResolvedValue({ review_due: true, days_since_review: null });
+    await show(<ReviewPage />);
+    expect(container.textContent).toContain('Review due');
+    api.getReviewStatus.mockResolvedValue({ review_due: false, days_since_review: 0 });
+    await pull(150);
+    expect(container.textContent).toContain('Last review today');
   });
 
   it('drops an older Review answer that lands after the pull', async () => {

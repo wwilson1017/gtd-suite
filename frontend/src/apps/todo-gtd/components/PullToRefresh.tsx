@@ -1,6 +1,7 @@
 // Pull down at the top of a list to reload it. Installed on a phone's home screen the
 // app has no browser bar, so without this there is no way to ask for the latest.
 import { useEffect, useRef, useState } from 'react';
+import { editing } from '../refreshGuard';
 
 /** How far the spinner has to come down (px) for letting go to refresh. */
 const TRIGGER = 56;
@@ -14,25 +15,17 @@ const MAX_SPIN_MS = 10_000;
 
 const wait = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
 
-/** Text in the field being typed in: a reload could take it away. */
-function isTyping(): boolean {
-  const el = document.activeElement;
-  if (el instanceof HTMLTextAreaElement) return el.value !== '';
-  if (el instanceof HTMLInputElement) return el.type !== 'checkbox' && el.value !== '';
-  return el instanceof HTMLElement && el.isContentEditable;
-}
-
 /** Whether a finger put down on `target` can pull the page: not in a sheet or a bar over
  *  it (they are `fixed`), nor in a box scrolled down, which the pull scrolls back up. */
 function canPull(target: EventTarget | null): boolean {
-  if (window.scrollY > 0 || isTyping()) return false;
+  if (window.scrollY > 0 || editing()) return false;
   for (let el = target instanceof Element ? target : null; el && el !== document.body; el = el.parentElement) {
     if (el.scrollTop > 0 || getComputedStyle(el).position === 'fixed') return false;
   }
   return true;
 }
 
-export function PullToRefresh({ onRefresh }: { onRefresh: () => Promise<void> }) {
+export function PullToRefresh({ onRefresh }: { onRefresh: (quiet?: boolean) => Promise<void> }) {
   const [offset, setOffset] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const onRefreshRef = useRef(onRefresh);
@@ -41,6 +34,18 @@ export function PullToRefresh({ onRefresh }: { onRefresh: () => Promise<void> })
   });
 
   useEffect(() => {
+    // Focus and visibility often arrive together. Give quick switches between
+    // windows two seconds to settle before accepting another return.
+    let last = -Infinity;
+    const resume = () => {
+      if (document.visibilityState !== 'visible' || busy || editing()) return;
+      const now = Date.now();
+      if (now - last < 2000) return;
+      last = now;
+      void onRefreshRef.current(true);
+    };
+    window.addEventListener('focus', resume);
+    document.addEventListener('visibilitychange', resume);
     let start: { x: number; y: number } | null = null;
     let pulling = false;
     let pulled = 0;
@@ -95,6 +100,8 @@ export function PullToRefresh({ onRefresh }: { onRefresh: () => Promise<void> })
     document.addEventListener('touchcancel', reset);
     return () => {
       gone = true;
+      window.removeEventListener('focus', resume);
+      document.removeEventListener('visibilitychange', resume);
       document.removeEventListener('touchstart', onStart);
       document.removeEventListener('touchmove', onMove);
       document.removeEventListener('touchend', onEnd);

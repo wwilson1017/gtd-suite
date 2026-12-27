@@ -115,6 +115,27 @@ const click = (el: Element) =>
   });
 
 describe('InboxPage triage selection', () => {
+  it('keeps the default card when a newer capture comes in first', async () => {
+    await render();
+    listTodosMock.mockResolvedValue([SECOND, FIRST]);
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(listTodosMock).toHaveBeenCalledTimes(2);
+    expect(onCard()).toBe(FIRST.title);
+  });
+
+  it('leaves the sheet open and ignores a return read that lands while editing', async () => {
+    await render();
+    let finish!: (items: Todo[]) => void;
+    listTodosMock.mockReturnValueOnce(new Promise((r) => (finish = r)));
+    window.dispatchEvent(new Event('focus'));
+    click(button('Edit'));
+    await act(async () => finish([SECOND]));
+    expect(onCard()).toBe(FIRST.title);
+    expect(container.textContent).toContain('Edit todo');
+  });
+
   it('keeps a manually selected item on the card through an in-place change', async () => {
     await render();
     expect(onCard()).toBe('first captured');
@@ -322,6 +343,14 @@ describe('InboxPage — undoing a filing', () => {
 
     expect(onCard()).toBe('second captured');
     expect(search.value).toBe('');
+  });
+
+  it('waits for an undone item the list has not got back yet', async () => {
+    listTodosMock.mockResolvedValue([FIRST]);
+    await render();
+    listTodosMock.mockResolvedValue([FIRST, SECOND]);
+    await act(async () => notifyTodosChanged(SECOND.id));
+    expect(onCard()).toBe(SECOND.title);
   });
 
   it('takes a focus raised while the Inbox was not even mounted', async () => {

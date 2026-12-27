@@ -92,6 +92,18 @@ function setValue(el: HTMLInputElement | HTMLSelectElement, value: string, event
 }
 
 describe('SearchPage context rename', () => {
+  it('returns to all contexts when the selection disappears elsewhere', async () => {
+    await render();
+    act(() => setValue(filterSelect(), 'Old', 'change'));
+    expect(container.textContent).not.toContain(BAKE.title);
+    getFiltersMock.mockResolvedValue(filters(['@Baking', 'New']));
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(filterSelect().value).toBe('');
+    expect(container.textContent).toContain(BAKE.title);
+  });
+
   it('offers Rename on a context group and the filter follows the new name', async () => {
     await render();
     act(() => {
