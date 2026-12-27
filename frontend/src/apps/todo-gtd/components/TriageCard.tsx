@@ -104,6 +104,8 @@ function StepBar({ n, required = false, children }: { n: number; required?: bool
 export function TriageCard({ todo, projects, contexts, onProcessed, onChanged, onEdit }: Props) {
   // Filing or creating a project: the card waits for the answer.
   const [busy, setBusy] = useState(false);
+  // Filed, done or deleted: whatever is left on it no longer holds up a refresh (refreshGuard.ts).
+  const [spent, setSpent] = useState(false);
   const [error, setError] = useState('');
   const key = todoKey(todo.id);
   const d = useDraft(key, { ...todoDraft(todo, ['notes']), onSaved: onChanged });
@@ -174,6 +176,7 @@ export function TriageCard({ todo, projects, contexts, onProcessed, onChanged, o
     // title and the rule it completed under are the ones just stored.
     if (kind) queueUndo({ ...before, title: next.title, repeat: next.repeat }, kind);
     else dropUndo(todo.id);
+    setSpent(true);
     // Deliberately stays busy — this card is spent. The parent's reload is async and keeps
     // rendering the just-filed todo until it lands; re-enabling in that window would let a
     // second write hit an item that has already left the inbox. Normally the reload swaps in
@@ -232,7 +235,11 @@ export function TriageCard({ todo, projects, contexts, onProcessed, onChanged, o
   };
 
   return (
-    <div className="rounded-xl border border-line bg-cream p-4 sm:p-5 shadow-sm">
+    <div
+      data-spent={spent || undefined}
+      data-hold-refresh={d.status !== 'saved' || newContext !== null || newProject !== null || undefined}
+      className="rounded-xl border border-line bg-cream p-4 sm:p-5 shadow-sm"
+    >
       <div className="flex items-start justify-between gap-3">
         <InlineTitle
           title={draft.title.trim() ? draft.title : latest.title}
@@ -456,6 +463,7 @@ export function TriageCard({ todo, projects, contexts, onProcessed, onChanged, o
           <>
             <span className={`${fieldCls} mt-3`}>Notes</span>
             <textarea
+              data-triage-notes
               value={draft.notes}
               disabled={busy}
               onChange={(e) => d.edit({ notes: e.target.value })}

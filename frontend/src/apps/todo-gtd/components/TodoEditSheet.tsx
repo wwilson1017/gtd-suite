@@ -264,6 +264,7 @@ function Frame({
   });
   return (
     <div
+      data-hold-refresh
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-charcoal/40 p-0 sm:p-4"
       // Mousedown, before any field's blur: closing reads the draft, not the blur.
       onMouseDown={(e) => {

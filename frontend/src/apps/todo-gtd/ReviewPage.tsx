@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { compareTimestampsAsc } from '../../core/utils/date';
 import { getReviewStatus, listProjects, listTodos, markReviewDone, type ReviewStatus } from './api';
@@ -7,7 +7,7 @@ import { todoPath } from './publicMode';
 import { LoadFailed, LoadingRows, TodoShell } from './TodoShell';
 import type { Todo, TodoProject } from './types';
 import { useTodoMeta } from './useTodoMeta';
-import { trackLoad, useTodosChanged } from './hooks';
+import { useListLoad } from './hooks';
 import { daysSince, formatAge } from './util';
 
 interface ReviewData {
@@ -25,32 +25,27 @@ function daysAgo(n: number): string {
 export function ReviewPage() {
   const { filters } = useTodoMeta();
   const [data, setData] = useState<ReviewData | null>(null);
-  const [failed, setFailed] = useState(false);
   // The "review due" clock. Loaded on its own so a failure here never hides the
   // lists below; null while loading or after a failed read, which renders nothing.
   const [review, setReview] = useState<ReviewStatus | null>(null);
   const [marking, setMarking] = useState(false);
   const [markFailed, setMarkFailed] = useState(false);
-  useEffect(() => {
-    getReviewStatus()
-      .then(setReview)
-      .catch(() => setReview(null));
-  }, []);
+  const { invalidate } = useListLoad(getReviewStatus, setReview, null, true);
 
   const markDone = () => {
     setMarking(true);
     setMarkFailed(false);
     markReviewDone()
-      .then(setReview)
+      .then((result) => {
+        invalidate();
+        setReview(result);
+      })
       .catch(() => setMarkFailed(true))
       .finally(() => setMarking(false));
   };
 
-  // A slow answer overtaken by a newer load (an undo, a pull to refresh) is dropped.
-  const loadSeq = useRef(0);
-  const load = () => {
-    const seq = ++loadSeq.current;
-    trackLoad(
+  const { failed, reload: load } = useListLoad(
+    () =>
       Promise.all([
         // Deferred next actions included — they still cover their project.
         listTodos({ status: 'next_action', limit: 500, include_deferred: true }),
@@ -62,32 +57,21 @@ export function ReviewPage() {
         // list's own date; sorting them here would mean guessing with this browser's.
         listTodos({ status: 'next_action', limit: 500 }),
       ]),
-    )
-      .then(([next, waiting, delegated, activeProjects, nextNow]) => {
-        if (seq !== loadSeq.current) return;
-        const stale = [...nextNow, ...waiting, ...delegated]
-          .filter((t) => daysSince(t.updated_at) >= STALE_DAYS)
-          .sort((a, b) => compareTimestampsAsc(a.updated_at, b.updated_at));
-        // "Stalled" = no NEXT ACTION — a project full of someday/waiting items
-        // has open_count > 0 but still has no decided next physical step.
-        // `next` is every next action, however many (`listTodos` pages), so a
-        // project missing from it has none.
-        const projectsWithNext = new Set(next.map((t) => t.project_id).filter((id): id is number => id !== null));
-        setData({
-          stale,
-          stalledProjects: activeProjects.filter((p) => !projectsWithNext.has(p.id)),
-        });
-        setFailed(false);
-      })
-      .catch(() => {
-        if (seq === loadSeq.current) setFailed(true);
+    ([next, waiting, delegated, activeProjects, nextNow]) => {
+      const stale = [...nextNow, ...waiting, ...delegated]
+        .filter((t) => daysSince(t.updated_at) >= STALE_DAYS)
+        .sort((a, b) => compareTimestampsAsc(a.updated_at, b.updated_at));
+      // "Stalled" = no NEXT ACTION — a project full of someday/waiting items
+      // has open_count > 0 but still has no decided next physical step.
+      // `next` is every next action, however many (`listTodos` pages), so a
+      // project missing from it has none.
+      const projectsWithNext = new Set(next.map((t) => t.project_id).filter((id): id is number => id !== null));
+      setData({
+        stale,
+        stalledProjects: activeProjects.filter((p) => !projectsWithNext.has(p.id)),
       });
-  };
-  useEffect(load, []);
-  // Review owns its own fetch, so the undo broadcast has to be taken explicitly.
-  // Without it, undoing a project's next action from here leaves that
-  // project listed under "no next action" until the page is remounted.
-  useTodosChanged(load);
+    },
+  );
 
   const counts = filters?.status_counts;
   const tiles: { label: string; value: number; to: string }[] = counts
@@ -130,6 +114,7 @@ export function ReviewPage() {
           <button
             type="button"
             onClick={markDone}
+            data-hold-refresh={marking || undefined}
             disabled={marking}
             className="rounded-lg border border-line-faint bg-cream px-3 py-1 text-sm text-charcoal transition hover:border-brand/50 disabled:opacity-60"
           >

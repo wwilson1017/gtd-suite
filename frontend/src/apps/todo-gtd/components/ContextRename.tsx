@@ -74,6 +74,7 @@ export function ContextRename({ context, onRenamed }: { context: string; onRenam
 
   return (
     <form
+      data-hold-refresh
       onSubmit={(e) => {
         e.preventDefault();
         void submit(false);

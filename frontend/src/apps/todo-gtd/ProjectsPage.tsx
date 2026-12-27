@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { SearchFilterBar } from '../../shared/search';
 import { apiErrorMessage } from '../../core/api/client';
 import { createProject, listProjects, listTodos } from './api';
 import { ProjectCard } from './components/ProjectCard';
 import { PROJECT_STATUSES } from './constants';
-import { trackLoad, useTodosChanged } from './hooks';
+import { useListLoad } from './hooks';
 import { useAppHref } from './hop';
 import { updateProjectStatus } from './projectActions';
 import { linkShown, useProjectLinks } from './projectLinks';
@@ -23,7 +23,6 @@ export function ProjectsPage() {
   const [status, setStatus] = useState<TodoProjectStatus>('active');
   const [projects, setProjects] = useState<TodoProject[] | null>(null);
   const [projectsWithNext, setProjectsWithNext] = useState<Set<number>>(new Set());
-  const [failed, setFailed] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [name, setName] = useState('');
   const [notes, setNotes] = useState('');
@@ -36,36 +35,21 @@ export function ProjectsPage() {
   const { links } = useProjectLinks();
   const linkOf = useMemo(() => new Map((links ?? []).map((l) => [l.project_id, l])), [links]);
 
-  // Only the latest load for the tab now showing may land. `shown` covers a caller
-  // holding a tab the user has since left (a create or close-out that awaited its
-  // write); `loadSeq` covers a slow answer overtaken by a newer request.
-  const shown = useRef(status);
-  const loadSeq = useRef(0);
-  const load = (requested: TodoProjectStatus) => {
-    const s = requested === shown.current ? requested : shown.current;
-    const seq = ++loadSeq.current;
-    // Next actions ride along so the stalled warning measures the GTD thing
-    // ("no next action"), not open_count — someday/waiting items keep
-    // open_count > 0 on a project that is still stalled. Deferred next actions
-    // count: a project whose next step is scheduled to come back is not stalled.
-    trackLoad(Promise.all([listProjects(s), listTodos({ status: 'next_action', limit: 500, include_deferred: true })]))
-      .then(([p, next]) => {
-        if (seq !== loadSeq.current) return;
-        setProjects(p);
-        // `next` is every next action, however many (`listTodos` pages), so a
-        // project missing from it has none.
-        setProjectsWithNext(new Set(next.map((t) => t.project_id).filter((id): id is number => id !== null)));
-        setFailed(false);
-      })
-      .catch(() => {
-        if (seq === loadSeq.current) setFailed(true);
-      });
-  };
-  useEffect(() => {
-    shown.current = status;
-    load(status);
-  }, [status]);
-  useTodosChanged(() => load(status));
+  const { failed, reload } = useListLoad(
+    () =>
+      // Next actions ride along so the stalled warning measures the GTD thing
+      // ("no next action"), not open_count — someday/waiting items keep
+      // open_count > 0 on a project that is still stalled. Deferred next actions
+      // count: a project whose next step is scheduled to come back is not stalled.
+      Promise.all([listProjects(status), listTodos({ status: 'next_action', limit: 500, include_deferred: true })]),
+    ([p, next]) => {
+      setProjects(p);
+      // `next` is every next action, however many (`listTodos` pages), so a
+      // project missing from it has none.
+      setProjectsWithNext(new Set(next.map((t) => t.project_id).filter((id): id is number => id !== null)));
+    },
+    status,
+  );
 
   const add = async () => {
     if (!name.trim()) return;
@@ -76,7 +60,7 @@ export function ProjectsPage() {
       setNotes('');
       setAreaSel('');
       setShowForm(false);
-      load(status);
+      reload();
       void refreshMeta();
     } catch (e) {
       setFormError(apiErrorMessage(e, 'Create failed'));
@@ -89,7 +73,7 @@ export function ProjectsPage() {
     e.stopPropagation();
     const reopening = p.status === 'completed' || p.status === 'dropped';
     if (await updateProjectStatus(p.id, reopening ? 'active' : 'completed')) {
-      load(status);
+      reload();
       void refreshMeta();
     }
   };
@@ -180,7 +164,7 @@ export function ProjectsPage() {
         </form>
       )}
 
-      {failed && <LoadFailed retry={() => load(status)} />}
+      {failed && <LoadFailed retry={reload} />}
       {!failed && projects === null && <LoadingRows />}
       {!failed && projects !== null && (
         <>

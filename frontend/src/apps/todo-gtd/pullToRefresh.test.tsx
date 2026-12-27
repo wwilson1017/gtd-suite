@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const api = vi.hoisted(() => ({
   getSession: vi.fn(),
+  getAiTools: vi.fn().mockResolvedValue({ ai_tools: [] }),
   getConfig: vi.fn(),
   getFilters: vi.fn(),
   listProjects: vi.fn(),
@@ -35,6 +36,7 @@ import { ReviewPage } from './ReviewPage';
 import { bootstrap, resetSession } from './session';
 import { TodayPage } from './TodayPage';
 import { TodoShell } from './TodoShell';
+import { WaitingPage } from './WaitingPage';
 
 let container: HTMLDivElement;
 let root: Root;
@@ -92,6 +94,62 @@ afterEach(async () => {
   Object.assign(window, { scrollY: 0 });
 });
 
+describe('refresh on return', () => {
+  it('ignores hidden events, combines visible and focus, and quietly retries on a later focus', async () => {
+    await show(<TodayPage />);
+    vi.useFakeTimers();
+    api.todayTodos.mockClear().mockRejectedValueOnce(new Error('offline'));
+    api.getFilters.mockClear();
+    Object.assign(window, { scrollY: 300 });
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    const resume = () =>
+      act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new Event('focus'));
+      });
+    await resume();
+    expect(api.todayTodos).not.toHaveBeenCalled();
+    visibility.mockRestore();
+    const before = container.textContent;
+    await resume();
+    await vi.advanceTimersByTimeAsync(300);
+    await resume();
+    expect(api.todayTodos).toHaveBeenCalledTimes(1);
+    expect(api.getFilters).toHaveBeenCalledTimes(1);
+    expect(spinner()).toBeNull();
+    expect(window.scrollY).toBe(300);
+    expect(container.textContent).toBe(before);
+    await vi.advanceTimersByTimeAsync(3000);
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(api.todayTodos).toHaveBeenCalledTimes(2);
+  });
+
+  it('gets new badges past a stuck read and ignores the late answer', async () => {
+    let finish!: (value: unknown) => void;
+    api.getFilters.mockReturnValue(new Promise((r) => (finish = r)));
+    await show(<TodayPage />);
+    api.getFilters.mockResolvedValue({ name: 'New list', status_counts: { inbox: 3 } });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(document.title).toBe('New list');
+    await act(async () => finish({ name: 'Old list', status_counts: { inbox: 1 } }));
+    expect(document.title).toBe('New list');
+  });
+
+  it('removes the listeners when going to Settings', async () => {
+    await show(<TodayPage />);
+    await show(<TodoShell active="connect">Settings</TodoShell>);
+    api.getFilters.mockClear();
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(api.getFilters).not.toHaveBeenCalled();
+  });
+});
+
 describe('pull to refresh', () => {
   it('reloads the list and the meta, and spins until they answer', async () => {
     await show(<TodayPage />);
@@ -140,8 +198,8 @@ describe('pull to refresh', () => {
   });
 
   it('gives up on a request that never answers, so the next pull works', async () => {
-    api.todayTodos.mockReturnValueOnce(new Promise(() => {}));
     await show(<TodayPage />);
+    api.todayTodos.mockReturnValueOnce(new Promise(() => {}));
     vi.useFakeTimers();
     const later = (ms: number) =>
       act(async () => {
@@ -155,6 +213,84 @@ describe('pull to refresh', () => {
     api.todayTodos.mockClear();
     await pull(150);
     expect(api.todayTodos).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not spin for a pending load on the page we left', async () => {
+    api.todayTodos.mockReturnValueOnce(new Promise(() => {}));
+    await show(<TodayPage />);
+    await show(<NextActionsPage />);
+    vi.useFakeTimers();
+    await pull(150);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(spinner()).toBeNull();
+  });
+
+  it('waits for its own reads only, not an older one that is stuck', async () => {
+    await show(<TodayPage />);
+    vi.useFakeTimers();
+    api.todayTodos.mockReturnValueOnce(new Promise(() => {}));
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    await pull(150);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    expect(spinner()).toBeNull();
+  });
+
+  it('keeps Waiting and Delegated together when typing starts between their answers', async () => {
+    const moved = { id: 1, title: 'Fence quote', status: 'waiting_for', tags: [], notes: '', updated_at: '2026-12-01' };
+    const first = (status: string) => Promise.resolve(status === 'waiting_for' ? [moved] : []);
+    api.listTodos.mockImplementation(({ status }: { status: string }) => first(status));
+    await show(<WaitingPage />);
+    const answers: Record<string, (todos: unknown[]) => void> = {};
+    api.listTodos.mockImplementation(({ status }: { status: string }) => new Promise((r) => (answers[status] = r)));
+    await pull(150);
+    await act(async () => answers.delegated([{ ...moved, status: 'delegated' }]));
+    const field = container.appendChild(document.createElement('input'));
+    field.value = 'Call the den';
+    field.focus();
+    await act(async () => answers.waiting_for([]));
+    expect(container.textContent!.split('Fence quote')).toHaveLength(2); // shown once
+    field.remove();
+    api.listTodos.mockReset();
+  });
+
+  it('gives way to something typed while it was out, without losing the first load', async () => {
+    const answers: ((todos: unknown[]) => void)[] = [];
+    api.todayTodos.mockImplementation(() => new Promise((r) => answers.push(r)));
+    await show(<TodayPage />);
+    const title = document.title;
+    let filters!: (value: unknown) => void;
+    api.getFilters.mockReturnValue(new Promise((r) => (filters = r)));
+    await pull(150);
+    const field = container.appendChild(document.createElement('input'));
+    field.value = 'Call the den';
+    field.focus();
+    const todo = (name: string) => ({ id: 1, title: name, status: 'next_action', star: true, tags: [], notes: '' });
+    await act(async () => {
+      answers[1]([todo('From the pull')]);
+      filters({ name: 'New list', contexts: [], tags: [], status_counts: {} });
+    });
+    expect(container.textContent).not.toContain('From the pull');
+    expect(document.title).toBe(title);
+    await act(async () => answers[0]([todo('From the first load')]));
+    expect(container.textContent).toContain('From the first load');
+    field.remove();
+    api.todayTodos.mockReset();
+    api.getFilters.mockReset();
+  });
+
+  it('rechecks whether the weekly review is due', async () => {
+    api.getReviewStatus.mockResolvedValue({ review_due: true, days_since_review: null });
+    await show(<ReviewPage />);
+    expect(container.textContent).toContain('Review due');
+    api.getReviewStatus.mockResolvedValue({ review_due: false, days_since_review: 0 });
+    await pull(150);
+    expect(container.textContent).toContain('Last review today');
   });
 
   it('drops an older Review answer that lands after the pull', async () => {

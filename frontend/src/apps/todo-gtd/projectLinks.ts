@@ -1,5 +1,6 @@
 // A Todo project's home in Projects GTD (backend/project_links.py), for Todo's pages.
-import { useEffect, useState } from 'react';
+import { useListLoad } from './hooks';
+import { useState } from 'react';
 import { listProjectLinks } from './api';
 import { useSession } from './session';
 import type { ProjectLink, TodoProjectStatus } from './types';
@@ -18,20 +19,10 @@ export function linkShown(link: ProjectLink | null | undefined, status: TodoProj
 export function useProjectLinks(): { links: ProjectLink[] | null; add: (made: ProjectLink) => void } {
   const on = useSession().session?.apps.includes('projects') ?? false;
   const [links, setLinks] = useState<ProjectLink[] | null>(null);
-  useEffect(() => {
-    if (!on) return;
-    let live = true;
-    listProjectLinks().then(
-      (all) => {
-        if (live) setLinks(all);
-      },
-      () => {},
-    );
-    return () => {
-      live = false;
-    };
-  }, [on]);
-  const add = (made: ProjectLink) =>
+  const { invalidate } = useListLoad(() => (on ? listProjectLinks() : Promise.resolve(null)), setLinks, on, true);
+  const add = (made: ProjectLink) => {
+    invalidate();
     setLinks((all) => [...(all ?? []).filter((l) => l.project_id !== made.project_id), made]);
+  };
   return { links: on ? links : null, add };
 }

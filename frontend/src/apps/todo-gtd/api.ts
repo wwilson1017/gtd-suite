@@ -8,6 +8,7 @@ import type { OffersConfig } from '../../plans/types';
 // handed to the session store (session.ts). The landing, sign-in and capture pages
 // make the handful of public calls at the bottom.
 import { ApiError } from '../../core/api/client';
+import { trackSave } from './refreshGuard';
 import { TODO_API_BASE } from './publicMode';
 import { listChanged, pinnedListId, putAway, setCapped, signedOut } from './session';
 import type {
@@ -36,7 +37,8 @@ export function todoFetch<T = unknown>(
   options: RequestInit = {},
   responseType: 'json' | 'blob' = 'json',
 ): Promise<T> {
-  return rawFetch<T>(`${TODO_API_BASE}${sub}`, options, responseType);
+  const request = rawFetch<T>(`${TODO_API_BASE}${sub}`, options, responseType);
+  return options.method && options.method !== 'GET' ? trackSave(request) : request;
 }
 
 function hasKey(detail: unknown, key: string): boolean {

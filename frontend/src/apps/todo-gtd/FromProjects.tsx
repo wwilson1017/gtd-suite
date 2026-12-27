@@ -18,7 +18,7 @@ import {
 } from '../projects-gtd/api';
 import type { Card, Item } from '../projects-gtd/types';
 import { Logo } from './components/Logo';
-import { trackLoad, useListRefresh } from './hooks';
+import { trackLoad, useListRefresh, type RefreshKind } from './hooks';
 import { useCrossAppHref } from './hop';
 import { useSession } from './session';
 import { useListTz } from './useTodoMeta';
@@ -87,16 +87,30 @@ export function FromProjects({ search, facets }: { search: string; facets: boole
   const today = todayStr(new Date(), useListTz());
 
   // An extra: when it cannot be read, the page shows without it. Answers whether it was read.
-  // Only the latest read lands, and none while a row's write is out or after one that ended
+  // Only the latest successful read lands, and none while a row's write is out or after one that ended
   // since: it may be from before the write. So a pull during a save leaves the group as it is.
   // `always` is a changed card's own read, which has to land.
+  const accepted = useRef(0);
   const loadSeq = useRef(0);
   const saving = useRef(0);
-  const load = useCallback((always = false) => {
+  const load = useCallback((always = false, quiet = false) => {
     const seq = ++loadSeq.current;
     return trackLoad(getAssignments()).then(
       (mine) => {
-        if (always || (seq === loadSeq.current && saving.current === 0)) setRows(toRows(mine));
+        if (always || (seq > accepted.current && saving.current === 0)) {
+          accepted.current = Math.max(accepted.current, seq);
+          // Coming back to the app keeps the checked rows in place, with their Undo.
+          setRows((shown) => {
+            const fresh = toRows(mine);
+            if (quiet) {
+              shown.forEach((r, i) => {
+                if (r.done && !fresh.some((f) => f.key === r.key)) fresh.splice(i, 0, r);
+              });
+            }
+            return fresh;
+          });
+          setNote('');
+        }
         return true;
       },
       () => false,
@@ -106,9 +120,12 @@ export function FromProjects({ search, facets }: { search: string; facets: boole
     if (on) void load();
   }, [on, load]);
   // Not on Todo's undo, which would take away the checked rows and their own Undo.
-  const refresh = useCallback(() => {
-    if (on) void load();
-  }, [on, load]);
+  const refresh = useCallback(
+    (kind: RefreshKind) => {
+      if (on) void load(false, kind === 'return');
+    },
+    [on, load],
+  );
   useListRefresh(refresh);
 
   const patch = (key: string, change: Partial<Row>) =>
@@ -124,7 +141,7 @@ export function FromProjects({ search, facets }: { search: string; facets: boole
     try {
       const change = await call().finally(() => {
         saving.current--;
-        loadSeq.current++;
+        accepted.current = ++loadSeq.current;
       });
       patch(row.key, { busy: false, ...change });
     } catch (e) {

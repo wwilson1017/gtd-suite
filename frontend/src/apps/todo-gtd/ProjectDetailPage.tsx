@@ -10,7 +10,7 @@ import { isTypingTarget, projectNeighbours } from './projectNav';
 import { Logo } from './components/Logo';
 import { TodoEditSheet } from './components/TodoEditSheet';
 import { TodoRow } from './components/TodoRow';
-import { trackLoad, useRowActions, useTodosChanged } from './hooks';
+import { useListLoad, useRowActions } from './hooks';
 import { LoadFailed, LoadingRows, TodoShell } from './TodoShell';
 import type { Todo, TodoProject, TodoProjectStatus } from './types';
 import { withOwnArea } from './util';
@@ -45,7 +45,6 @@ export function ProjectDetailPage() {
   const projectId = Number(id);
   const [project, setProject] = useState<TodoProject | null>(null);
   const [todos, setTodos] = useState<Todo[] | null>(null);
-  const [failed, setFailed] = useState(false);
   const [newAction, setNewAction] = useState('');
   const [editTodo, setEditTodo] = useState<Todo | null>(null);
   /**
@@ -85,38 +84,23 @@ export function ProjectDetailPage() {
     return () => window.removeEventListener('keydown', onKey);
   }, [prevId, nextId, sheetOpen, navigate]);
 
-  const [loadSeq, setLoadSeq] = useState(0);
-  const reload = useCallback(() => {
-    setLoadSeq((s) => s + 1);
-  }, []);
-  // This page fetches its own project + todos rather than going through
-  // `useTodos`, so it subscribes to the undo broadcast itself.
-  useTodosChanged(reload);
-
-  useEffect(() => {
-    let cancelled = false;
-    trackLoad(
+  const { failed, reload } = useListLoad(
+    () =>
       Promise.all([
         listProjects(),
         // A project's own page shows its deferred todos too, each saying when it comes
         // back — this is a record view, not a working list.
         listTodos({ project: String(projectId), limit: 500, include_deferred: true }),
       ]),
-    )
-      .then(([allProjects, items]) => {
-        if (cancelled) return;
-        const p = allProjects.find((x) => x.id === projectId) ?? null;
-        setProject(p);
-        setTodos(items);
-        setFailed(!p);
-      })
-      .catch(() => {
-        if (!cancelled) setFailed(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [projectId, loadSeq]);
+    ([allProjects, items]) => {
+      const p = allProjects.find((x) => x.id === projectId) ?? null;
+      // A read that began before a save here keeps the saved row, and still brings its todos.
+      setProject((cur) => (p && cur?.id === p.id && cur.updated_at > p.updated_at ? cur : p));
+      if (!p) throw new Error('Project missing');
+      setTodos(items);
+    },
+    projectId,
+  );
 
   const { toggleDone, toggleStar, after } = useRowActions(reload);
 
@@ -420,6 +404,7 @@ export function ProjectDetailPage() {
             className="mt-4 flex gap-2"
           >
             <input
+              data-hold-refresh={!!newAction || undefined}
               value={newAction}
               onChange={(e) => setNewAction(e.target.value)}
               placeholder="Add a next action to this project…"
@@ -448,6 +433,7 @@ export function ProjectDetailPage() {
                       </p>
                       <button
                         type="button"
+                        data-hold-refresh={givingHome || undefined}
                         disabled={givingHome}
                         onClick={() => void giveHome()}
                         className="mt-3 inline-flex items-center gap-2 rounded-lg bg-teal-700 px-3 py-1.5 text-sm font-heading font-semibold text-white hover:bg-teal-800 disabled:opacity-40"

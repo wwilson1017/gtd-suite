@@ -22,6 +22,10 @@ export interface DraftOptions<R, D> {
   payload: (draft: D) => Fields;
   /** Write these fields; resolve to the saved record, throw on failure. */
   write: (fields: Fields, latest: R, opened: R) => Promise<R>;
+  /** The draft without differences in spelling alone, for telling whether it is saved. */
+  same?: (draft: D) => D;
+  /** The record `write` gets as `opened`, once a copy from elsewhere (`now`) replaced `was`. */
+  rebase?: (opened: R, was: R, now: R) => R;
   /** Read the record again after a 409. Without it the record has no conflicts. */
   reload?: (latest: R) => Promise<R>;
   /** Keys typed into: sent after a pause and when the tab is hidden. */
@@ -617,7 +621,8 @@ export function takeDraft<R>(key: string, record: R) {
   const e = entry<R, object>(key);
   if (!e || !newer(record, e.latest) || e.out || e.error || e.conflict || e.uncertain) return;
   // The screen is exactly the record: nothing unsaved, no blank title, no space just typed.
-  if (json(e.draft) !== json(e.opts.open(e.latest))) return;
+  if (json(e.opts.same?.(e.draft) ?? e.draft) !== json(e.opts.open(e.latest))) return;
+  e.opened = e.opts.rebase?.(e.opened, e.latest, record) ?? e.opened;
   e.latest = record;
   e.draft = e.opts.open(record);
   e.base = sendable(e, e.draft);

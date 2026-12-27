@@ -379,6 +379,10 @@ describe('the "From Projects GTD" group', () => {
     expect(alerts(group())).toEqual([CARD_CHANGED_UNREAD]);
     // The rows are the ones read before, unchecked.
     expect([box('Order the umbrellas').checked, box('Order the umbrellas').disabled]).toEqual([false, false]);
+
+    projects.getAssignments.mockResolvedValue({ todos: [todo()], cards: [card()] });
+    await act(async () => refreshLists());
+    expect(alerts(group())).toEqual([]);
   });
 
   it('shows the latest of a changed card though another row was checked off meanwhile', async () => {
@@ -444,6 +448,31 @@ describe('the "From Projects GTD" group', () => {
       finish(todo({ completed: true }));
     });
     expect([box('Book the inspection').disabled, struck('Book the inspection')]).toEqual([false, true]);
+  });
+
+  it('still shows a slow first read after a failed refresh', async () => {
+    let finish!: (mine: { todos: Item[]; cards: Card[] }) => void;
+    projects.getAssignments.mockReturnValueOnce(new Promise((r) => (finish = r)));
+    await show();
+    projects.getAssignments.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await act(async () => finish({ todos: [todo()], cards: [] }));
+    expect(group()?.textContent).toContain('Book the inspection');
+  });
+
+  it('keeps a checked row and its Undo in place when the person comes back', async () => {
+    projects.completeItem.mockResolvedValue(todo({ completed: true }));
+    await show();
+    await click(box('Book the inspection'));
+    projects.getAssignments.mockResolvedValue({ todos: [], cards: [card()] });
+    const before = group()?.textContent;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(projects.getAssignments).toHaveBeenCalledTimes(2);
+    expect([group()?.textContent, undo('Book the inspection')?.textContent]).toEqual([before, 'Undo']);
   });
 
   it('keeps a row checked when a refresh read before the check answers after it', async () => {

@@ -92,6 +92,38 @@ function setValue(el: HTMLInputElement | HTMLSelectElement, value: string, event
 }
 
 describe('SearchPage context rename', () => {
+  it('returns to all contexts when the selection disappears elsewhere', async () => {
+    await render();
+    act(() => setValue(filterSelect(), 'Old', 'change'));
+    expect(container.textContent).not.toContain(BAKE.title);
+    getFiltersMock.mockResolvedValue(filters(['@Baking', 'New']));
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    expect(filterSelect().value).toBe('');
+    expect(container.textContent).toContain(BAKE.title);
+  });
+
+  it('keeps a new name when an older read of the filters answers without it', async () => {
+    await render();
+    act(() => setValue(filterSelect(), '@Baking', 'change'));
+    let older!: (f: unknown) => void;
+    getFiltersMock.mockReturnValueOnce(new Promise((r) => (older = r)));
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    act(() => renameButtons()[0].click());
+    act(() => setValue(container.querySelector('input[aria-label^="New name"]')!, 'Baking', 'input'));
+    let newer!: (f: unknown) => void;
+    getFiltersMock.mockReturnValueOnce(new Promise((r) => (newer = r)));
+    await act(async () => {
+      [...container.querySelectorAll('button')].find((b) => b.textContent === 'Save')!.click();
+    });
+    await act(async () => older(filters(['@Baking', 'Old'])));
+    await act(async () => newer(filters(['Baking', 'Old'])));
+    expect(filterSelect().value).toBe('Baking');
+  });
+
   it('offers Rename on a context group and the filter follows the new name', async () => {
     await render();
     act(() => {

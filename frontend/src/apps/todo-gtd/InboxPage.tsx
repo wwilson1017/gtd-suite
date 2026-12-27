@@ -22,6 +22,10 @@ export function InboxPage() {
   const { projects, filters } = useTodoMeta();
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [editTodo, setEditTodo] = useState<Todo | null>(null);
+  // The card on show when nobody picked one, so a newer capture coming in ahead of it
+  // does not take its place. Apart from `selectedId`, which an undo can point at an
+  // item the list has not got back yet.
+  const [shownId, setShownId] = useState<number | null>(null);
   const [search, setSearch] = useState('');
   const [contexts, setContexts] = useState<(string | number)[]>([]);
   const [people, setPeople] = useState<(string | number)[]>([]);
@@ -65,7 +69,8 @@ export function InboxPage() {
   const items = (todos ?? []).filter(
     (t) => matchesContexts(t.context, contexts) && matchesPeople(t.people, people) && matchesFilter(t, search),
   );
-  const head = items.find((t) => t.id === selectedId) ?? items[0];
+  const head = items.find((t) => t.id === selectedId) ?? items.find((t) => t.id === shownId) ?? items[0];
+  if (head && shownId !== head.id) setShownId(head.id);
   const rest = items.filter((t) => head && t.id !== head.id);
 
   // Two callbacks, because they mean different things to the selection. An
@@ -79,6 +84,7 @@ export function InboxPage() {
 
   const processed = () => {
     setSelectedId(null);
+    setShownId(null);
     changed();
   };
 

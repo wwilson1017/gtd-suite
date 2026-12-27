@@ -132,6 +132,16 @@ afterEach(async () => {
 });
 
 describe("a Todo project's page", () => {
+  it('picks up a new board on return', async () => {
+    await signIn();
+    await show('/projects/5');
+    api.listProjectLinks.mockResolvedValue([link()]);
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(bar()).toBeDefined();
+  });
+
   it('offers the step up, and shows the way to its home once the button is pressed', async () => {
     await signIn();
     api.createProjectLink.mockResolvedValue(link());
@@ -322,6 +332,18 @@ describe("Todo's Projects list", () => {
     [...container.querySelectorAll('span')]
       .filter((s) => s.textContent === 'Board')
       .map((s) => s.closest('.relative.rounded-xl')!.querySelector('p')!.textContent);
+
+  it('removes the chip on return when the board was archived', async () => {
+    await signIn();
+    api.listProjectLinks.mockResolvedValue([link()]);
+    await show('/projects');
+    expect(chips()).toHaveLength(1);
+    api.listProjectLinks.mockResolvedValue([link({ board_status: 'archived' })]);
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(chips()).toEqual([]);
+  });
 
   it('marks a project that has a home with a "Board" chip, and only a link that shows', async () => {
     await signIn();
