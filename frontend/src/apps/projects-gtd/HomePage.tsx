@@ -87,7 +87,8 @@ export function ActivityLine({ e, showProject = true }: { e: ActivityEvent; show
             {title}
           </Link>
         )}
-        {e.action === 'moved' && e.detail && <> to {e.detail}</>}
+        {(e.action === 'moved' || e.action === 'mirrored') && e.detail && <> to {e.detail}</>}
+        {e.action === 'unmirrored' && e.detail && <> from {e.detail}</>}
         {e.action === 'boosted' && e.detail && <> with {e.detail}</>}
         {e.action === 'chatted' && e.detail && <span className="text-bc-subtle">: “{e.detail}”</span>}
         {showProject && e.action !== 'started' && <span className="text-bc-subtle"> — {e.board_name}</span>}

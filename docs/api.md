@@ -200,13 +200,31 @@ quote), a clear change updates the entry, and anything unclear becomes a questio
 An entry reworded after the flag refuses the answer until the pair is flagged again.
 Folder-limited keys cannot call either tool.
 
+## Site history
+
+Use `site_history(id=3)` or `GET LINK?cmd=SITE_HISTORY&id=3` for the current page and its
+earlier versions, newest first. Each entry gives the version number, title, format, layout,
+page size in bytes, author (`by`), time (`at`), `current` and `available`. Add `version=1`
+to read one version with its `content` or its list of `files` (`path`, `size`, `sha256`).
+
+Use `site_restore(id=3, version=1)` or `POST LINK?cmd=RESTORE_SITE&id=3&version=1` to bring
+the content, format and title back as a new version. An identical version changes nothing.
+A restore never republishes a page or changes its lock, expiry, takedown, data, records,
+builder link or owner key. A legacy data page can return to its original coded path.
+Old Setup content can contain an embedded owner key, which works only until rotated or revoked.
+
+Each page keeps up to 20 earlier versions within 6 MB of bodies or manifests, always
+keeping the most recent one. Folder versions show `file_count` and keep only the manifest.
+Unused files are removed after 30 days. If any file is gone, the version stays listed
+with `available: false` and cannot be restored. Current page size limits apply on restore.
+
 ## Copy a site
 
 Use `site_copy` with a page's `id`, or `POST LINK?cmd=COPY_SITE&id=3` with optional
 `name` and `title` in the JSON body. The copy gets a new address and keeps the page's
-status and password lock. It starts with no records or views. Folder copies share
-the stored files. Content stays unchanged, so embedded data URLs and owner keys
-still refer to the original page.
+status and password lock. It starts at version 1 with no history, records or views.
+Folder copies share the stored files. Content stays unchanged, so embedded data URLs
+and owner keys still refer to the original page.
 
 ## Site sync
 

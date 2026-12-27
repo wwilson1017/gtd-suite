@@ -32,7 +32,7 @@ account routes, which the put-away page uses.
 The agent and capture links rotate independently and only from a signed-in
 browser: their tokens resolve against their own columns and cannot reach link
 management. There are no DELETE routes here; archiving is status 'dropped' (Simple
-Sites' one delete, of a page or link, is in site_routes.py).
+Sites' deletes, of a page or link and of a page's records, are in site_routes.py).
 
 The CRUD lives in ``build_router(owner_dep)``, whose dependency returns the
 list id; every handler is list-scoped through it. Handlers are plain ``def`` so

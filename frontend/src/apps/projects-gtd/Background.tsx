@@ -4,13 +4,14 @@ import { COLORS } from './ui';
 export const GRADIENTS = ['sunset', 'ocean', 'meadow', 'dusk'] as const;
 
 // One queue per board, kept outside the page so leaving and coming back keeps the tap order.
+// A board's saved filters have their own, `filters:<id>`.
 // A queue is dropped once its newest save settles.
-const queues = new Map<number, { saving: Promise<void>; latest: number }>();
+const queues = new Map<number | string, { saving: Promise<void>; latest: number }>();
 let picks = 0;
 
 /** Runs a board's saves one at a time in tap order. Resolves true when this was the board's
  * newest pick; only the newest pick's failure rejects. */
-export function saveInOrder(boardId: number, write: () => Promise<void>): Promise<boolean> {
+export function saveInOrder(boardId: number | string, write: () => Promise<void>): Promise<boolean> {
   const queue = queues.get(boardId) ?? { saving: Promise.resolve(), latest: 0 };
   queues.set(boardId, queue);
   const pick = (queue.latest = ++picks);
@@ -28,7 +29,7 @@ export function saveInOrder(boardId: number, write: () => Promise<void>): Promis
 }
 
 /** Settles once every save queued for the board has (it never rejects). */
-export function saved(boardId: number): Promise<void> {
+export function saved(boardId: number | string): Promise<void> {
   return queues.get(boardId)?.saving ?? Promise.resolve();
 }
 

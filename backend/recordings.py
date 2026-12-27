@@ -174,6 +174,8 @@ ACTIONS = {
     "started": "started the project",
     "copied": "copied",
     "chatted": "chatted in",
+    "mirrored": "mirrored",
+    "unmirrored": "removed the mirror of",
 }
 
 
@@ -1584,6 +1586,7 @@ def project(list_id: int, board_ref) -> dict:
 
     conn = db.get_db()
     board = _board(conn, list_id, board_ref)
+    board.pop("filters", None)  # the card table's saved filters: get_board serves them
     board["dock"] = dock(board)
     board["sample"] = bool(board["sample"])
     previews: dict = {}

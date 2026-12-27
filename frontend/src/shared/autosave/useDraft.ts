@@ -624,10 +624,15 @@ export function takeDraft<R>(key: string, record: R) {
   changed(e);
 }
 
-/** A write to the record from outside its editor (an undo): it waits its turn. */
-export function inTurn<T>(key: string, write: () => Promise<T>): Promise<T> {
+/** A write to the record from outside its editor (an undo): it waits its turn. With no editor,
+ *  its answer replaces the copy kept for the 30-second rule. */
+export async function inTurn<T>(key: string, write: () => Promise<T>): Promise<T> {
   const e = entry<T, object>(key);
-  if (!e) return write();
+  if (!e) {
+    const next = await write();
+    if (recent.has(key)) recent.set(key, { record: next, at: Date.now() });
+    return next;
+  }
   return queue(e, async () => {
     const next = await write();
     takeIn(e, next, {}, null, false);

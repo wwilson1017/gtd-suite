@@ -1,9 +1,9 @@
 // The Card Table's filter (Trello's: words, person, label, due) and its date chip
 // (Trello's five states), as BoardPage applies them.
 import { describe, expect, it } from 'vitest';
-import { matches, type Filter } from './BoardPage';
+import { matches } from './BoardPage';
 import { dueTone } from './ui';
-import type { Card } from './types';
+import type { Card, Filter } from './types';
 
 const card = (over: Partial<Card>): Card => ({
   id: 1,

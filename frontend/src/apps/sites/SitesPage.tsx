@@ -23,6 +23,7 @@ import {
   updateSite,
 } from './api';
 import { SitesData } from './SitesData';
+import { SitesHistory } from './SitesHistory';
 import { SitesViews } from './SitesViews';
 import { SitesShell } from './SitesShell';
 import type { Site, SiteCaps } from './types';
@@ -614,6 +615,7 @@ function Row({
       )}
       <SitesViews site={site} />
       {site.kind === 'page' && <SitesData site={site} onChanged={onChanged} />}
+      {site.kind === 'page' && <SitesHistory site={site} onChanged={onChanged} />}
       {editing && <Details site={site} onSaved={onSaved} onClose={() => setEditing(false)} />}
       {locking && (
         <form
