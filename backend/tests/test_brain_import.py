@@ -100,6 +100,15 @@ def test_cap_failure_commits_progress_does_not_archive_and_resumes(L, zipped, mo
     assert brain.get_page(brain.first_brain(L), page_id=old["id"])["status"] == "archived"
 
 
+def test_missing_pages_are_archived_on_a_full_account(L, zipped, monkeypatch):
+    bid = brain.first_brain(L)
+    imp.run(bid, zipped([("a.md", "A"), ("b.md", "B")]), "one", brain.YOU)
+    monkeypatch.setattr(common, "text_cap_for", lambda *args: 1)
+    report = imp.run(bid, zipped([("a.md", "A")]), "two", brain.YOU, archive_missing=True)
+    assert report["complete"] and report["archived"] == 1
+    assert brain.get_page(bid, path="b")["status"] == "archived"
+
+
 def test_chunks_share_a_pass_and_keep_caps_inside_transaction(L, zipped, monkeypatch):
     confirm_list(L)
     path = zipped([(f"page-{i}.md", f"Page {i}") for i in range(501)])

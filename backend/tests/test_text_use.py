@@ -246,6 +246,10 @@ def test_archive_only_and_retry(L, monkeypatch):
     after = total(L)
     archive("Assistant")
     assert total(L) == recount(L) == after
+    assert recordings.update(L, msg["id"], {"status": "trashed"})["status"] == "trashed"
+    assert recordings.update(L, msg["id"], {"status": "trashed"})["status"] == "trashed"
+    with pytest.raises(common.ValidationError, match="total text limit"):  # or the two could take turns for ever
+        recordings.update(L, msg["id"], {"status": "archived"})
     with pytest.raises(common.ValidationError, match="total text limit"):
         brain.write_page(bid, "new", "More", status="archived")
 

@@ -1124,14 +1124,16 @@ def update(
 ) -> dict:
     """Edit a recording; a status of archived or trashed puts it away, active
     brings it back. With `version`, refused when it has changed since."""
-    archive = fields == {"status": "archived"}
-    with db.transaction(check_text=not archive) as conn:
+    put_away = fields in ({"status": "archived"}, {"status": "trashed"})
+    # Free of the text limit, but not back and forth: each move writes to the trail.
+    free = put_away and _get_row(db.get_db(), list_id, rec_id)["status"] != "trashed"
+    with db.transaction(check_text=not free) as conn:
         row = dict(_get_row(conn, list_id, rec_id))
         if source == "agent" and row["type"] in PERSON_ONLY:
             raise ValidationError(f"The {TYPES[row['type']].label} is the person's to set. You can read it.")
         if version is not None and version != row["version"]:
             raise ConflictError("This changed since it was opened. Nothing was saved; reload it to see the change.")
-        if archive and row["status"] == "archived":
+        if put_away and row["status"] == fields["status"]:
             return get(list_id, rec_id)
         cols = _clean(conn, list_id, row["type"], fields, creating=False)
         if set(cols.get("data_mentions") or []) - set(json.loads(row["data"] or "{}").get("mentions") or []):
