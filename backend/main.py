@@ -201,7 +201,8 @@ class _AppPrefix:
                 headers["location"] = to._replace(scheme="", netloc="", path=path).geturl()
             if message["type"] == "http.response.start" and not scope.get("site_response"):
                 headers = MutableHeaders(raw=message["headers"])
-                if settings.cookie_secure():
+                app_url = settings.app_base_url(settings.app_for(request)) or settings.configured_base_url()
+                if app_url.startswith("https://"):
                     headers["Strict-Transport-Security"] = "max-age=31536000"
                 if headers.get("content-type", "").startswith("text/html"):
                     headers["X-Content-Type-Options"] = "nosniff"

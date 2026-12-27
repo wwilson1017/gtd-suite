@@ -419,6 +419,13 @@ def test_a_short_link_cannot_point_at_a_short_address_on_the_main_host(single, m
             assert c.post("/sites/api/app/sites/links", json={"url": url}).status_code == 200, url
 
 
+def test_an_app_on_its_own_https_host_sends_hsts_without_a_main_address(single, monkeypatch):
+    monkeypatch.setenv("SITES_BASE_URL", "https://sites.example")
+    res = single.get("/signin/demo", headers={"Host": "sites.example"})
+    assert res.headers["strict-transport-security"] == "max-age=31536000"
+    assert "strict-transport-security" not in single.get("/signin/demo").headers
+
+
 def test_another_apps_host_never_stands_in_for_the_main_address(single, monkeypatch):
     # Sites has its own domain and no main address is configured: on the Sites host the
     # other apps have no address to offer, since their paths are served on the main host only.

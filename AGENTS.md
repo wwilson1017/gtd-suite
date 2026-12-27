@@ -467,9 +467,10 @@ the call budget charged; every other request goes to FastMCP untouched.
 - **One place decides the client address:** `ratelimit.client_ip`. Do not read
   `request.client` or a forwarded header anywhere else, and do not turn on uvicorn's
   `--proxy-headers`.
-- FastAPI's documentation routes and automatic slash redirects stay off. App HTML gets
-  its CSP in `_AppPrefix`. Brain HTML frames inherit it. Simple Sites visitor routes set
-  `site_response` to keep their own headers.
+- FastAPI's documentation routes stay off. `_AppPrefix` rewrites its automatic slash
+  redirects to a path alone, never an `http://` address, and gives app HTML its CSP.
+  Brain HTML frames inherit it. Simple Sites visitor routes set `site_response` to keep
+  their own headers.
 - `pages.router` ends in a catch-all that is one path segment deep, so it cannot shadow
   `/api/...` or `/mcp/...`. Only the `/<token>/mcp` route is registered after it, so that
   route can never shadow an existing one.
