@@ -139,7 +139,11 @@ def confirm():
 def confirm_list(list_id: int, email: str = "me@example.com") -> None:
     """The one place a test stamps a confirmed email (the fixture above returns it)."""
     with db.transaction() as conn:
-        lists.set_email_in(conn, list_id, email)
+        # Model the original browser saving the address before confirmation.
+        browser = conn.execute(
+            "SELECT token_hash FROM sessions WHERE list_id = ? ORDER BY rowid LIMIT 1", (list_id,)
+        ).fetchone()
+        lists.set_email_in(conn, list_id, email, keep_hash=browser[0] if browser else None)
         lists.verify_email_in(conn, list_id)
 
 

@@ -291,23 +291,22 @@ def rotate_capture(list_id: int) -> str | None:
     return token
 
 
-def set_email_in(conn, list_id: int, email: str | None) -> tuple[str | None, bool]:
+def set_email_in(conn, list_id: int, email: str | None, *, keep_hash: str | None = None) -> tuple[str | None, bool]:
     """Set, change or clear (None/'') the list's email inside the caller's
-    transaction: ``(stored, verified)``. A new address is unconfirmed, and the
-    list's unspent sign-in links are cancelled — one already mailed to the old
-    address must stop working. The same address again changes nothing. Sessions
-    are left alone: the browser making the change stays signed in."""
+    transaction. Return (stored, verified). A change clears confirmation,
+    cancels unspent sign-in links and signs out all browsers except the one
+    identified by keep_hash. The same address again changes nothing."""
     new = common.validate_email(email)
     row = conn.execute("SELECT email, email_verified_at FROM lists WHERE id = ?", (list_id,)).fetchone()
     if row is None or row["email"] == new:
         return new, bool(row and row["email_verified_at"])
     conn.execute("UPDATE lists SET email = ?, email_verified_at = NULL WHERE id = ?", (new, list_id))
-    conn.execute("DELETE FROM signin_tokens WHERE list_id = ?", (list_id,))
+    sessions.revoke_all_in(conn, list_id, keep_hash=keep_hash)
     return new, False
 
 
 def set_email(list_id: int, email: str | None) -> str | None:
-    """set_email_in in its own transaction, mailing nothing (scripts/admin.py)."""
+    """set_email_in in its own transaction, mailing nothing."""
     with db.transaction() as conn:
         return set_email_in(conn, list_id, email)[0]
 

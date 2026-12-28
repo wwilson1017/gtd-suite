@@ -187,6 +187,7 @@ export function EmailSection() {
       <button type="submit" disabled={busy} className={primary ? primaryCls : `${btnCls} px-4`}>
         {label}
       </button>
+      <p className="basis-full text-xs text-muted">Changing your email signs you out on other devices.</p>
     </form>
   );
   const status = (

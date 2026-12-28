@@ -120,7 +120,7 @@ backend/
                  weekly-review stamp, the apps turned on (apps_on, served, set_app_in), the AI
                  tools that have called (seen_ai, ai_tools: the Connect your AI status);
                  Enhanced security (set_enhanced_security, AGENT_IDLE, agent_link_expired)
-  sessions.py    the session cookie: one hashed row per signed-in browser, ≤20 per list, revoke, expire
+  sessions.py    the session cookie: one hashed row per signed-in browser, ≤20 per list, ends after 365 days
   keys.py        program keys (kind=key, cb_…, Bearer only) and staff links (kind=link, path only):
                  named, hashed, shown once, revoke; ordered brains, scope (brain | all), access
                  (read | write), single-brain key write folders; separate key and staff-link caps;
@@ -392,7 +392,8 @@ the call budget charged; every other request goes to FastMCP untouched.
 - **Sign-in mail by request goes only to a confirmed email; the one mail an unconfirmed address
   gets is its confirmation link.** `lists.email_verified_at` is stamped only
   when a link mailed to the list's current email is redeemed (`signin.redeem`); any change of
-  address clears it and cancels the list's sign-in links (`lists.set_email_in`). The PUT that
+  address clears it, cancels the list's sign-in links and signs out every browser except
+  the one making the change (`lists.set_email_in`). Admin email changes sign out every browser. The PUT that
   saves an address mints its confirmation link in the same transaction; only the send runs
   after the response. The caps come from `common.caps_for` (hosting mode, confirmed or not).
   The one other mail is Enhanced security's alert (`signin.send_new_ai`), under the same
