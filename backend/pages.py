@@ -448,6 +448,8 @@ async def site_data(name: str, request: Request):
     """A page's data address, and a builder page's Finish (sites.finish): the same CORS,
     limits and body cap. A POST with X-Owner-Key to /data is an owner write (403 if wrong)."""
 
+    request.scope["site_response"] = True
+
     def miss():
         status = ratelimit.wrong_token_status(request)
         return _data_response(
@@ -510,6 +512,7 @@ async def site_unlock(name: str, request: Request):
     """A locked page's password form posts here. Every try is charged to the address
     first (ratelimit.password_limiter), before any hashing; a miss is a wrong link.
     Right: a pass for this page (sites.unlock_cookie) and back to it. Wrong: the form."""
+    request.scope["site_response"] = True
     if not _site_host(request) or not sites.ADDRESS_RE.fullmatch(name):
         raise _not_found()
     # Only this site's own form, before anything is charged: another site could make a
@@ -571,12 +574,14 @@ def root_file(name: str, request: Request):
     if name in _NOT_PAGES:
         raise _not_found()
     if _site_host(request) and sites.ADDRESS_RE.fullmatch(name):
+        request.scope["site_response"] = True
         return _site(request, name)
     if _site_host(request):
         short = sites.lookup_short(name)
         if short is not None:
             if request.method == "GET" and short["kind"] == "link":  # a page counts its own view
                 sites.count_view(short["id"])
+            request.scope["site_response"] = True
             return RedirectResponse(sites.short_target(short, request.url.query), status_code=302, headers=PAGE_HEADERS)
     page = extension.page(name) if settings.open_signup() else None  # the extension's own pages
     if page is not None:

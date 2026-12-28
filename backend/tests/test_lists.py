@@ -72,6 +72,18 @@ def test_a_session_idle_for_a_year_is_signed_out_and_then_expired(todo_db, freez
     assert db.get_db().execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
 
 
+def test_recent_use_does_not_extend_a_session_past_365_days(todo_db, freeze):
+    freeze("2026-01-01T12:00:00")
+    token = lists.create_list()["session_token"]
+    freeze("2027-01-01T11:59:59")
+    sessions.touch(lists.hash_token(token))
+    assert sessions.resolve(token) is not None
+    assert sessions.expire(common.utcnow()) == 0
+    freeze("2027-01-01T12:00:00")
+    assert sessions.resolve(token) is None
+    assert sessions.expire(common.utcnow()) == 1
+
+
 def test_a_session_touch_is_hourly_and_moves_only_the_row(todo_db, freeze):
     freeze("2026-08-08T10:00:00")
     made = lists.create_list()
@@ -168,10 +180,11 @@ def test_set_email_normalizes_and_clears(todo_db):
         lists.set_email(lid, "not-an-email")
 
 
-def test_changing_or_clearing_the_email_cancels_sign_in_links_but_no_session(todo_db):
+def test_changing_or_clearing_the_email_cancels_only_this_lists_links_and_sessions(todo_db):
     a, b = lists.create_list(), lists.create_list()
     lists.set_email(a["list_id"], "me@example.com")
-    lists.set_email(b["list_id"], "me@example.com")
+    with db.transaction() as conn:
+        lists.set_email_in(conn, b["list_id"], "me@example.com", keep_hash=lists.hash_token(b["session_token"]))
     signin.issue_link(a["list_id"])
     signin.issue_link(b["list_id"])
 
@@ -184,8 +197,8 @@ def test_changing_or_clearing_the_email_cancels_sign_in_links_but_no_session(tod
     signin.issue_link(a["list_id"])
     lists.set_email(a["list_id"], None)  # cleared: gone
     assert _signin_count(a["list_id"]) == 0
-    # The browser that changed it stays signed in.
-    assert sessions.resolve(a["session_token"])["list_id"] == a["list_id"]
+    assert sessions.resolve(a["session_token"]) is None
+    assert sessions.resolve(b["session_token"])["list_id"] == b["list_id"]
 
 
 def test_only_a_change_of_address_clears_its_confirmation(todo_db, confirm, freeze):

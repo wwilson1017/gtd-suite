@@ -10,9 +10,9 @@ import zipfile
 import httpx2 as httpx
 import pytest
 
-from backend import brain, brain_import as imp, db, files, keys, logscrub
+from backend import brain, brain_import as imp, common, db, files, keys, logscrub
 from backend.common import ConflictError, NotFoundError, ValidationError
-from backend.tests.conftest import confirm_list, turn_on
+from backend.tests.conftest import confirm_list, drop_text_triggers, turn_on
 from backend.tests.test_files import store, upload  # noqa: F401, F811 (fixture)
 
 
@@ -98,6 +98,15 @@ def test_cap_failure_commits_progress_does_not_archive_and_resumes(L, zipped, mo
     assert again["complete"] and again["processed"] == 12 and again["skipped"] == 9
     assert again["written"] == 3 and again["archived"] == 1
     assert brain.get_page(brain.first_brain(L), page_id=old["id"])["status"] == "archived"
+
+
+def test_missing_pages_are_archived_on_a_full_account(L, zipped, monkeypatch):
+    bid = brain.first_brain(L)
+    imp.run(bid, zipped([("a.md", "A"), ("b.md", "B")]), "one", brain.YOU)
+    monkeypatch.setattr(common, "text_cap_for", lambda *args: 1)
+    report = imp.run(bid, zipped([("a.md", "A")]), "two", brain.YOU, archive_missing=True)
+    assert report["complete"] and report["archived"] == 1
+    assert brain.get_page(bid, path="b")["status"] == "archived"
 
 
 def test_chunks_share_a_pass_and_keep_caps_inside_transaction(L, zipped, monkeypatch):
@@ -287,6 +296,7 @@ def test_concurrent_appends_to_new_page_keep_every_line(L):
 def test_migration_is_idempotent(L):
     brain.write_page(brain.first_brain(L), "old", "old")
     with db.transaction() as conn:
+        drop_text_triggers(conn)
         conn.execute("ALTER TABLE brain_versions DROP COLUMN pass")
         conn.execute("ALTER TABLE brain_versions DROP COLUMN reason")
     db._migrate(db.get_db())
@@ -464,3 +474,12 @@ def test_a_bad_utf8_name_is_a_malformed_zip(L, tmp_path):
     path.write_bytes(path.read_bytes().replace("é.md".encode(), b"\xff\xa9.md"))
     with pytest.raises(ValidationError, match="Malformed"):
         imp.plan(brain.first_brain(L), path, brain.YOU)
+
+
+def test_text_refusal_rolls_back_whole_chunk(L, zipped, monkeypatch):
+    bid = brain.first_brain(L)
+    monkeypatch.setattr(common, "text_cap_for", lambda *args: 1)
+    report = imp.run(bid, zipped([("a.md", "One"), ("b.md", "Two")]), "Sample", brain.YOU)
+    assert not report["complete"] and "total text limit" in report["error"]
+    assert report["processed"] == report["written"] == 0
+    assert not brain.pages(bid)

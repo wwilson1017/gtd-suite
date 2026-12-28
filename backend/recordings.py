@@ -1124,12 +1124,19 @@ def update(
 ) -> dict:
     """Edit a recording; a status of archived or trashed puts it away, active
     brings it back. With `version`, refused when it has changed since."""
-    with db.transaction() as conn:
+    put_away = fields in ({"status": "archived"}, {"status": "trashed"})
+    # Free of the text limit, but not back and forth: each move writes to the trail.
+    free = put_away and _get_row(db.get_db(), list_id, rec_id)["status"] != "trashed"
+    with db.transaction(check_text=not free) as conn:
         row = dict(_get_row(conn, list_id, rec_id))
         if source == "agent" and row["type"] in PERSON_ONLY:
             raise ValidationError(f"The {TYPES[row['type']].label} is the person's to set. You can read it.")
         if version is not None and version != row["version"]:
             raise ConflictError("This changed since it was opened. Nothing was saved; reload it to see the change.")
+        if free and row["status"] == "trashed" and fields["status"] != "trashed":
+            raise ConflictError("This changed since it was opened. Nothing was saved; reload it to see the change.")
+        if put_away and row["status"] == fields["status"]:
+            return get(list_id, rec_id)
         cols = _clean(conn, list_id, row["type"], fields, creating=False)
         if set(cols.get("data_mentions") or []) - set(json.loads(row["data"] or "{}").get("mentions") or []):
             cols["data_mentioned_at"] = common.now_iso()  # someone newly mentioned hears it now
@@ -2005,23 +2012,26 @@ def publish_scheduled(now: datetime.datetime | None = None) -> int:
     )
     posted = 0
     for rec in due:
-        with db.transaction() as conn:
-            # Read again under the lock: it may have been posted, cancelled or put off since.
-            row = conn.execute(
-                "SELECT * FROM recordings WHERE id = ? AND list_id = ? AND status = 'drafted' "
-                "AND json_extract(data, '$.post_at') IS NOT NULL AND json_extract(data, '$.post_at') <= ?",
-                (rec["id"], rec["list_id"], now_iso),
-            ).fetchone()
-            if row is None:
-                continue
-            board = conn.execute("SELECT status FROM boards WHERE id = ?", (row["board_id"],)).fetchone()
-            if board is None or board["status"] != "active":
-                continue  # posts when its project comes back
-            _apply_data(conn, row["id"], {"data_post_at": None})
-            _write(conn, row["id"], {"status": "active"})
-            event_in(conn, rec["list_id"], row["board_id"], "posted", row["creator_id"], rec_id=row["id"])
-            _touch_board(conn, row["board_id"])
-            posted += 1
+        try:
+            with db.transaction() as conn:
+                # Read again under the lock: it may have been posted, cancelled or put off since.
+                row = conn.execute(
+                    "SELECT * FROM recordings WHERE id = ? AND list_id = ? AND status = 'drafted' "
+                    "AND json_extract(data, '$.post_at') IS NOT NULL AND json_extract(data, '$.post_at') <= ?",
+                    (rec["id"], rec["list_id"], now_iso),
+                ).fetchone()
+                if row is None:
+                    continue
+                board = conn.execute("SELECT status FROM boards WHERE id = ?", (row["board_id"],)).fetchone()
+                if board is None or board["status"] != "active":
+                    continue  # posts when its project comes back
+                _apply_data(conn, row["id"], {"data_post_at": None})
+                _write(conn, row["id"], {"status": "active"})
+                event_in(conn, rec["list_id"], row["board_id"], "posted", row["creator_id"], rec_id=row["id"])
+                _touch_board(conn, row["board_id"])
+        except db.TextLimit:
+            continue
+        posted += 1
     return posted
 
 

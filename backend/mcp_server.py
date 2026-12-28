@@ -1066,13 +1066,12 @@ def card_update(
         completed=completed,
         repeat=repeat,
     )
-    card = (
-        boards.update_card(list_id, id, fields, source="agent", client=_client_name())
-        if fields
-        else boards.get_card(list_id, id)
-    )
-    if append is not None:
+    if fields:
+        card = boards.update_card(list_id, id, fields, append=append, source="agent", client=_client_name())
+    elif append is not None:
         card = boards.append_note(list_id, id, append, by=_client_name() or "agent")
+    else:
+        card = boards.get_card(list_id, id)
     return {"card": card}
 
 

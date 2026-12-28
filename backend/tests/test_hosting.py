@@ -1322,13 +1322,15 @@ def test_confirming_an_email_brings_a_removed_list_back_for_good(client, new_lis
     res = c.put("/api/app/email", json={"email": "me@example.com"})
     assert res.status_code == 200 and res.json()["sent"] is True
     (token,) = _links(mail[0][1])
+    client.base_url = c.base_url  # Both browsers use HTTPS for the Secure cookie.
     redeemed = client.post(f"/api/signin/{token}")
     assert redeemed.status_code == 200 and redeemed.json() == {"verified": True}
     assert _untouched(made) == ("active", True, True)
     assert c.get("/api/app/todos").status_code == 200
-    # Confirmed, it never ages again.
+    # The original session ends, but the confirmed list stays active.
     _idle(freeze, days=500)
-    assert _untouched(made) == ("active", True, True)
+    assert c.get("/api/app/session").status_code == 401
+    assert _untouched({**made, "client": client}) == ("active", True, True)
     assert _use(client, made, "agent") == 200 and _use(client, made, "capture") == 200
 
 

@@ -10,6 +10,7 @@ from fastmcp.exceptions import ToolError
 
 from backend import boards, common, db, people, recordings, reports, schedules, templates
 from backend.common import NotFoundError, ValidationError
+from backend.tests.conftest import drop_text_triggers
 from backend.tests.test_mcp import (  # noqa: F401 (fixtures)
     anyio_backend,
     app,
@@ -375,6 +376,7 @@ def test_step_11_adds_the_template_and_repeat_columns(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     db.init_db()
     conn = db.get_db()
+    drop_text_triggers(conn)
     conn.execute("ALTER TABLE boards DROP COLUMN template")
     conn.execute("ALTER TABLE cards DROP COLUMN template")
     conn.execute("ALTER TABLE cards DROP COLUMN repeat")
@@ -388,6 +390,7 @@ def test_step_11_adds_the_template_and_repeat_columns(tmp_path, monkeypatch):
 def test_step_13_adds_the_home_folder(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     db.init_db()
+    drop_text_triggers(db.get_db())
     db.get_db().execute("ALTER TABLE boards DROP COLUMN folder")
     db.close_db()
     db.init_db()

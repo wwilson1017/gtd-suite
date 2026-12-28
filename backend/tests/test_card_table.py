@@ -8,6 +8,7 @@ import pytest
 
 from backend import boards, db, people, recordings
 from backend.common import ConflictError, NotFoundError, ValidationError
+from backend.tests.conftest import drop_text_triggers
 
 
 @pytest.fixture()
@@ -145,6 +146,7 @@ def test_step_9_gives_an_old_board_triage_not_now_and_done(tmp_path, monkeypatch
     boards.create_card(list_id, board["id"], "z", column="Done")
     db.close_db()
     conn = sqlite3.connect(tmp_path / "todo.db")
+    drop_text_triggers(conn)
     conn.executescript(
         "DELETE FROM board_columns WHERE kind IN ('triage', 'not_now'); "
         "UPDATE cards SET completed_at = NULL; "

@@ -10,8 +10,8 @@ link, the self-host reset — and NOTHING ever clears it. Signing out revokes th
 row and leaves the cookie in place: a stale cookie is harmless (the app answers
 401 and the browser goes to /, where the next sign-in overwrites it), whereas a
 sign-out response that cleared it could erase a sign-in another tab had just
-finished. The cookie lasts a year from sign-in with no renewal; the row's
-last_used_at slides, and expire() drops rows idle for a year.
+finished. The cookie and session both end 365 days after sign-in. Updating
+last_used_at never extends that deadline.
 
 At most MAX_PER_LIST sessions per list: signing in one more browser revokes the
 least recently used, so a throwaway list cannot grow the table.
@@ -54,19 +54,20 @@ def create_in(conn, list_id: int) -> str:
 
 def resolve(token: str | None) -> dict | None:
     """The live session behind a cookie value — ``{token_hash, list_id}`` — or
-    None: missing, unknown, revoked, idle for a year, or the list is disabled."""
+    None: missing, unknown, revoked, expired, or the list is disabled."""
+    return resolve_in(db.get_db(), token)
+
+
+def resolve_in(conn, token: str | None) -> dict | None:
+    """resolve on the caller's connection, for a second look inside its transaction."""
     if not token:
         return None
     cutoff = common.to_iso(common.utcnow() - LIFETIME)
-    row = (
-        db.get_db()
-        .execute(
-            "SELECT s.token_hash, s.list_id FROM sessions s JOIN lists l ON l.id = s.list_id "
-            "WHERE s.token_hash = ? AND l.disabled_at IS NULL AND s.last_used_at >= ?",
-            (lists.hash_token(token), cutoff),
-        )
-        .fetchone()
-    )
+    row = conn.execute(
+        "SELECT s.token_hash, s.list_id FROM sessions s JOIN lists l ON l.id = s.list_id "
+        "WHERE s.token_hash = ? AND l.disabled_at IS NULL AND s.last_used_at >= ? AND s.created_at > ?",
+        (lists.hash_token(token), cutoff, cutoff),
+    ).fetchone()
     return dict(row) if row else None
 
 
@@ -89,16 +90,11 @@ def revoke(token: str | None) -> None:
             conn.execute("DELETE FROM sessions WHERE token_hash = ?", (lists.hash_token(token),))
 
 
-def revoke_all_in(conn, list_id: int) -> None:
-    """Sign every browser out of the list and cancel its unspent sign-in links,
-    inside the caller's transaction (sign out everywhere, the self-host reset)."""
-    conn.execute("DELETE FROM sessions WHERE list_id = ?", (list_id,))
+def revoke_all_in(conn, list_id: int, *, keep_hash: str | None = None) -> None:
+    """Cancel unspent sign-in links and sign out every browser except the
+    session, if any, changing the email."""
+    conn.execute("DELETE FROM sessions WHERE list_id = ? AND token_hash IS NOT ?", (list_id, keep_hash))
     conn.execute("DELETE FROM signin_tokens WHERE list_id = ?", (list_id,))
-
-
-def revoke_all(list_id: int) -> None:
-    with db.transaction() as conn:
-        revoke_all_in(conn, list_id)
 
 
 def set_cookie(response: Response, token: str) -> None:
@@ -116,6 +112,7 @@ def set_cookie(response: Response, token: str) -> None:
 
 
 def expire(now: datetime.datetime) -> int:
-    """Drop sessions idle for a year (their cookies have expired too); how many."""
+    """Drop expired sessions and return the number removed."""
+    cutoff = common.to_iso(now - LIFETIME)
     with db.transaction() as conn:
-        return conn.execute("DELETE FROM sessions WHERE last_used_at < ?", (common.to_iso(now - LIFETIME),)).rowcount
+        return conn.execute("DELETE FROM sessions WHERE last_used_at < ? OR created_at <= ?", (cutoff, cutoff)).rowcount

@@ -139,8 +139,20 @@ def confirm():
 def confirm_list(list_id: int, email: str = "me@example.com") -> None:
     """The one place a test stamps a confirmed email (the fixture above returns it)."""
     with db.transaction() as conn:
-        lists.set_email_in(conn, list_id, email)
+        # Model the original browser saving the address before confirmation.
+        browser = conn.execute(
+            "SELECT token_hash FROM sessions WHERE list_id = ? ORDER BY rowid LIMIT 1", (list_id,)
+        ).fetchone()
+        lists.set_email_in(conn, list_id, email, keep_hash=browser[0] if browser else None)
         lists.verify_email_in(conn, list_id)
+
+
+def drop_text_triggers(conn) -> None:
+    """Before recreating an older schema, remove triggers that name newer columns."""
+    for (name,) in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'text_use_*'"
+    ).fetchall():
+        conn.execute(f'DROP TRIGGER "{name}"')
 
 
 def turn_on(list_id: int, app: str) -> None:

@@ -7,6 +7,7 @@ import pytest
 
 from backend import boards, cleanup, common, db, lists, recordings, sessions, templates
 from backend.common import ConflictError, NotFoundError, ValidationError
+from backend.tests.conftest import drop_text_triggers
 from backend.tests.test_mcp import (  # noqa: F401 (fixtures)
     anyio_backend,
     app,
@@ -201,6 +202,7 @@ def test_cleanup_keeps_a_list_that_only_has_a_board(todo_db):
 
 def test_existing_boards_gain_empty_saved_filters(L, B):
     with db.transaction() as conn:
+        drop_text_triggers(conn)
         conn.execute("ALTER TABLE boards DROP COLUMN filters")
     db.init_db()
     assert boards.get_board(L, B)["filters"] == []
@@ -211,6 +213,7 @@ def test_existing_boards_gain_empty_saved_filters(L, B):
 
 def test_existing_boards_gain_an_empty_background(L, B):
     with db.transaction() as conn:
+        drop_text_triggers(conn)
         conn.execute("ALTER TABLE boards DROP COLUMN background")
     db.init_db()
     assert boards.get_board(L, B)["background"] == ""
@@ -355,6 +358,7 @@ def test_restoring_a_snapshot_with_boards_or_from_before_them(L, B):
     assert titles(boards.get_board(L, B))["To do"] == ["in the snapshot"]
     # A snapshot from before the Basecamp tables and the boards' project fields.
     old = sqlite3.connect(snapshot)
+    drop_text_triggers(old)
     old.executescript(
         "DROP TABLE boosts; DROP TABLE bookmarks; DROP TABLE events; "
         "DROP TABLE recordings; DROP TABLE people; DROP TABLE labels; "

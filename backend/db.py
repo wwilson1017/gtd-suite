@@ -11,11 +11,14 @@ whole read-check-write sequence, committed or rolled back as a unit.
 
 import logging
 import os
+import shutil
 import sqlite3
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from backend.plans import caps
+
+from backend import apps, common, settings
+from backend.plans import caps, plans
 
 
 logger = logging.getLogger(__name__)
@@ -934,6 +937,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     51. Mirrored cards: `card_mirrors` is a new table (in _SCHEMA); nothing here.
     52. Sites history: version, version_by and version_at. Existing pages start at version 1
         with updated_at as the best available version_at. site_versions is new in _SCHEMA.
+    53. Account text use, counted after all column additions and table rebuilds.
     """
     from backend import brain, lists, sites  # here, not at the top: lists imports this module
 
@@ -944,6 +948,13 @@ def _migrate(conn: sqlite3.Connection) -> None:
     try:
         conn.execute("BEGIN IMMEDIATE")
         try:
+            fresh = not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='text_use'").fetchone()
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS text_use (list_id INTEGER PRIMARY KEY REFERENCES lists(id) ON DELETE CASCADE, "
+                "bytes INTEGER NOT NULL DEFAULT 0, settled INTEGER NOT NULL DEFAULT 0)"
+            )
+            conn.execute("CREATE INDEX IF NOT EXISTS text_growth ON text_use(list_id) WHERE bytes > settled")
+            conn.execute("CREATE INDEX IF NOT EXISTS text_changes ON text_use(list_id) WHERE bytes != settled")
             # Read under the write lock: scripts/admin.py also runs this, in a second process.
             columns = {row["name"] for row in conn.execute("PRAGMA table_info(lists)")}
             if "agent_token" not in columns:
@@ -1245,12 +1256,59 @@ def _migrate(conn: sqlite3.Connection) -> None:
             # After the rebuild: SQLite refuses to drop a table a trigger names.
             for trigger in _rev_triggers():
                 conn.execute(trigger)
+            _text_triggers(conn, fresh)
         except BaseException:
             conn.execute("ROLLBACK")
             raise
         conn.execute("COMMIT")
     finally:
         conn.execute("PRAGMA foreign_keys=ON")
+
+
+def _text_bytes(cols: list[str], prefix: str = "") -> str:
+    return " + ".join(f"coalesce(length(CAST({prefix}{col} AS BLOB)), 0)" for col in cols)
+
+
+def _text_triggers(conn: sqlite3.Connection, recount: bool) -> None:
+    """Count stored bytes, including history. Compare the generated SQL so a new
+    table or column updates the triggers and pays for a recount just once."""
+    existing = dict(conn.execute("SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name GLOB 'text_use_*'"))
+    tables = {}
+    for table in apps.content_tables():
+        info = conn.execute(f"PRAGMA table_info({table})").fetchall()
+        cols = [f'"{r["name"]}"' for r in info if r["type"] in ("TEXT", "BLOB")]
+        if not cols or not any(r["name"] == "list_id" for r in info):
+            continue
+        tables[table] = cols
+        add = (
+            f"INSERT INTO text_use(list_id, bytes) VALUES (NEW.list_id, {_text_bytes(cols, 'NEW.')}) "
+            "ON CONFLICT(list_id) DO UPDATE SET bytes = bytes + excluded.bytes;"
+        )
+        subtract = f"UPDATE text_use SET bytes = bytes - ({_text_bytes(cols, 'OLD.')}) WHERE list_id = OLD.list_id;"
+        watched = ["list_id", *cols]
+        changed = " OR ".join(f"NEW.{c} IS NOT OLD.{c}" for c in watched)
+        for event, body in (("INSERT", add), ("DELETE", subtract), ("UPDATE", subtract + add)):
+            name = f"text_use_{table}_{event}"
+            when = (
+                f"UPDATE OF {', '.join(watched)} ON {table} WHEN {changed}"
+                if event == "UPDATE"
+                else f"{event} ON {table}"
+            )
+            sql = f"CREATE TRIGGER {name} AFTER {when} BEGIN {body} END"
+            if existing.pop(name, None) != sql:
+                conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+                conn.execute(sql)
+                recount = True
+    for name in existing:
+        conn.execute(f'DROP TRIGGER "{name}"')
+    if recount or existing:
+        conn.execute("DELETE FROM text_use")
+        for table, cols in tables.items():
+            conn.execute(
+                f"INSERT INTO text_use(list_id, bytes) SELECT list_id, sum({_text_bytes(cols)}) FROM {table} "
+                "GROUP BY list_id ON CONFLICT(list_id) DO UPDATE SET bytes = bytes + excluded.bytes"
+            )
+    conn.execute("UPDATE text_use SET settled = bytes WHERE bytes != settled")
 
 
 def _fill_ai_tools(conn: sqlite3.Connection) -> None:
@@ -1506,8 +1564,27 @@ def write_lock() -> threading.Lock:
     return _write_lock
 
 
+class TextLimit(common.ValidationError):
+    """Growth refused at commit, after the transaction body has run."""
+
+
+def _check_text(conn: sqlite3.Connection) -> None:
+    rows = conn.execute(
+        f"SELECT bytes, {caps.PLAN_COLUMNS} FROM text_use JOIN lists ON lists.id = list_id WHERE bytes > settled"
+    ).fetchall()
+    if not rows:
+        return
+    for row in rows:
+        cap = common.text_cap_for(bool(row["email_verified_at"]), settings.open_signup(), plans.of(row))
+        if cap is not None and row["bytes"] > cap:
+            raise TextLimit("This account has reached its total text limit. Nothing was changed.")
+    disk = shutil.disk_usage((_path or db_path()).parent)  # the open database, not what the settings say now
+    if disk.free < min(2_000_000_000, disk.total / 20):
+        raise TextLimit("This server is nearly out of space. Nothing was changed.")
+
+
 @contextmanager
-def transaction(conn: sqlite3.Connection | None = None):
+def transaction(conn: sqlite3.Connection | None = None, *, check_text: bool = True):
     """The one write path: write lock + BEGIN IMMEDIATE, commit or roll back as a unit.
 
     The write lock is per process. A second process on the same file (the
@@ -1520,6 +1597,11 @@ def transaction(conn: sqlite3.Connection | None = None):
         conn.execute("BEGIN IMMEDIATE")
         try:
             yield conn
+            # Compare with the start of the transaction, even for a delete followed
+            # by an insert. Settle decreases and exempt writes as well as growth.
+            if check_text:
+                _check_text(conn)
+            conn.execute("UPDATE text_use SET settled = bytes WHERE bytes != settled")
         except BaseException:
             conn.execute("ROLLBACK")
             raise

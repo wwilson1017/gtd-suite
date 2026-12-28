@@ -50,7 +50,7 @@ Only two matter for most people: a persistent `DATA_DIR`, and `PUBLIC_BASE_URL`.
 | Variable | Default | What it does |
 |---|---|---|
 | `DATA_DIR` | `data` (`/data` in the image) | Where `todo.db` and `backups/` live. Must be persistent and writable, or the app won't start. |
-| `PUBLIC_BASE_URL` | Railway's domain, else the request's address | The start of every link the app makes. Set it for your own domain. `https://` makes the session cookie `Secure`. |
+| `PUBLIC_BASE_URL` | Railway's domain, else the request's address | The start of every link the app makes. Set it for your own domain. `https://` makes the session cookie `Secure` and enables one year of HSTS on app responses. |
 | `OPEN_SIGNUP` | `false` | `true` lets anyone create an account. Unset runs a single account. |
 | `SIGNUP_CLOSED` | `false` | With open signup, `true` stops new accounts (403). Everyone else carries on as normal. |
 | `FREE_MAX` | `true` | With open signup, a confirmed email gets the biggest limits. `false` keeps confirmed accounts on the smaller ones (`backend/plans/caps.py`). |
@@ -73,6 +73,18 @@ Only two matter for most people: a persistent `DATA_DIR`, and `PUBLIC_BASE_URL`.
 
 Keep open and click tracking **off** on the Resend domain (the default), so sign-in links
 don't pass through a third party.
+
+## Account text limits
+
+With open signup, each account can store 25 MB before email confirmation, 250 MB
+when confirmed without a level, 1 GB on Pro or 3 GB on Max. The default
+`FREE_MAX=true` gives confirmed accounts 3 GB. A single-list server has no total text cap.
+
+The total counts text and binary fields in SQLite content across all apps, including
+archives, Brain and Sites history, and file metadata. File contents in the bucket
+have a separate quota. On every server, writes that grow the total also need at least
+5% of the database volume free or 2 GB, whichever is smaller. Reads, sign-in,
+archiving, page deletion and Forget remain available.
 
 ## Files
 
@@ -253,7 +265,7 @@ Anywhere else, run it from the app directory with the app's `DATA_DIR`.
 | `show <id>` | One account's details; `--content` also prints its titles, and is logged |
 | `signin-link <id>` | A one-hour, single-use sign-in link. Nothing else changes |
 | `sign-out-all <id>` | Signs out every browser; links untouched |
-| `set-email <id> <email>`, `clear-email <id>` | Sets (unconfirmed) or removes the email |
+| `set-email <id> <email>`, `clear-email <id>` | Sets (unconfirmed) or removes the email. A change signs out every browser and cancels sign-in links. |
 | `disable <id>`, `enable <id>` | Turns an account's links and sign-ins off and back on. Deletes nothing |
 | `delete <id> --yes-delete-list-<id>` | Deletes an account for good, after a snapshot |
 | `snapshots` | The snapshot files |

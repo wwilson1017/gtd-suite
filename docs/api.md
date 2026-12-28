@@ -99,6 +99,13 @@ REST calls the same tools as MCP, so they never differ.
 
 Errors are `{error}` JSON. The key also works as the bearer on `/mcp`.
 
+The hosted text limit across all apps is 25 MB before email confirmation, 250 MB
+with a confirmed email and no level, 1 GB on Pro or 3 GB on Max (the default for
+confirmed accounts). SQLite text and binary fields count, including archives,
+Brain and Sites history and file metadata. Uploaded files have a separate quota.
+Writes that grow the total can also be refused when the database volume is nearly full.
+Archiving keeps the content and counts toward the total.
+
 What a key can do:
 
 - A **read** key sees only read-only tools. A **Brain only** key sees only `brain_` tools.
