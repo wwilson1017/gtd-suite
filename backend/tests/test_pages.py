@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from backend import pages
+from backend import apps, pages
 
 FRONTEND_INDEX = Path(__file__).resolve().parents[2] / "frontend" / "index.html"
 
@@ -222,3 +222,38 @@ def test_policy_links_still_use_public_addresses():
         assert "/legal.css" in links
         assert {f"/{page}" for page in names - {"legal.css"}} <= set(links)
         assert set(links) <= {"/", *(f"/{page}" for page in names)}
+
+
+@pytest.mark.parametrize("open_signup", ["true", "false"])
+def test_framework_docs_are_ordinary_unknown_paths(client, built, monkeypatch, open_signup):
+    monkeypatch.setenv("OPEN_SIGNUP", open_signup)
+    for key, app in apps.APPS.items():
+        monkeypatch.setenv(app.base_env, f"https://{key}.example")
+    for key in apps.APPS:
+        host = f"https://{key}.example"
+        unknown = client.get(host + "/unknown-page", follow_redirects=False)
+        for path in ("/docs", "/redoc", "/openapi.json"):
+            res = client.get(host + path, follow_redirects=False)
+            assert (res.status_code, res.content, res.headers.get("location")) == (
+                unknown.status_code,
+                unknown.content,
+                unknown.headers.get("location"),
+            )
+
+
+def test_app_html_headers(client, built, monkeypatch):
+    (built / "connect-ai.html").write_text("<html></html>")
+    (built / "policy").mkdir()
+    (built / "policy" / "terms.html").write_text("<html></html>")
+    assert "strict-transport-security" not in client.get("https://testserver/").headers
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://testserver")
+    for path in ("/", "/signin/demo", "/connect-ai.html", "/terms.html", "/brain/"):
+        res = client.get(path)
+        assert res.status_code == 200
+        assert res.headers["strict-transport-security"] == "max-age=31536000"
+        assert res.headers["x-content-type-options"] == "nosniff"
+        assert res.headers["content-security-policy"] == ("frame-ancestors 'self'; form-action 'self'")
+    for path in ("/api/config", "/icon.svg", "/api/config/"):
+        res = client.get(path, follow_redirects=False)
+        assert res.headers["strict-transport-security"] == "max-age=31536000"
+        assert "content-security-policy" not in res.headers

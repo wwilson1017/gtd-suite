@@ -50,7 +50,7 @@ Only two matter for most people: a persistent `DATA_DIR`, and `PUBLIC_BASE_URL`.
 | Variable | Default | What it does |
 |---|---|---|
 | `DATA_DIR` | `data` (`/data` in the image) | Where `todo.db` and `backups/` live. Must be persistent and writable, or the app won't start. |
-| `PUBLIC_BASE_URL` | Railway's domain, else the request's address | The start of every link the app makes. Set it for your own domain. `https://` makes the session cookie `Secure`. |
+| `PUBLIC_BASE_URL` | Railway's domain, else the request's address | The start of every link the app makes. Set it for your own domain. `https://` makes the session cookie `Secure` and enables one year of HSTS on app responses. |
 | `OPEN_SIGNUP` | `false` | `true` lets anyone create an account. Unset runs a single account. |
 | `SIGNUP_CLOSED` | `false` | With open signup, `true` stops new accounts (403). Everyone else carries on as normal. |
 | `FREE_MAX` | `true` | With open signup, a confirmed email gets the biggest limits. `false` keeps confirmed accounts on the smaller ones (`backend/plans/caps.py`). |
