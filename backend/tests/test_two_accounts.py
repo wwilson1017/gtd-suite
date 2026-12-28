@@ -756,7 +756,7 @@ HIDDEN = set(
     """
     / /app /app/manifest.webmanifest /app/{rest:path} /c /c/{token} /c/{token}/manifest.webmanifest
     /c/{token}/{rest:path} /signin/{token} /w /w/{token} /w/{token}/{rest:path}
-    /docs /docs/oauth2-redirect /redoc /openapi.json /healthz
+    /healthz
     /{name} /{name}/data /{name}/finish /{name}/unlock
     """.split()
 )
@@ -765,7 +765,7 @@ HIDDEN = set(
 # simplification: a new field read inside one of these is not noticed; declare the bodies as models to close that.
 READS: dict[str, tuple[str, ...]] = {
     # The credential. X-List and X-Brain are tried in test_a_route_refuses_another_accounts_brain_and_list.
-    **dict.fromkeys(("_signed_in", "current_brain", "sign_out", "get_config", "create_list"), ()),
+    **dict.fromkeys(("_signed_in", "_same_session_in", "current_brain", "sign_out", "get_config", "create_list"), ()),
     "_authorize": ("brain",),  # and the program key
     # The JSON body
     "_arguments": ("body{}",),
