@@ -254,6 +254,19 @@ async def test_a_page_is_served_sandboxed_with_no_referrer_or_indexing(http, acc
     assert "<h1>Hi <script>x()</script></h1>" in res.text and "<table>" in res.text
     assert "<title>Hi &lt;script&gt;x()&lt;/script&gt;</title>" in res.text
     head = await http.head(path_of(p), headers=ON_SITES)  # link checkers ask first
+    for response in (res, head):
+        assert response.headers.raw == [
+            (b"cache-control", b"no-store"),
+            (b"x-robots-tag", b"noindex, nofollow"),
+            (b"referrer-policy", b"no-referrer"),
+            (
+                b"content-security-policy",
+                b"sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads",
+            ),
+            (b"x-content-type-options", b"nosniff"),
+            (b"content-length", str(len(res.content)).encode()),
+            (b"content-type", b"text/html; charset=utf-8"),
+        ]
     assert head.status_code == 200 and head.headers["content-security-policy"] == sites.SANDBOX
 
 
@@ -352,7 +365,8 @@ async def test_a_put_away_list_keeps_its_pages_until_it_is_removed(http, acct, m
 async def test_pages_answer_only_on_the_sites_host(http, acct):
     p = page(acct["id"], "# Only on Sites")
     res = await http.get(path_of(p))  # todo's host: the landing shell, not the page
-    assert "Only on Sites" not in res.text and "content-security-policy" not in res.headers
+    assert "Only on Sites" not in res.text
+    assert res.headers["content-security-policy"] == ("frame-ancestors 'self'; form-action 'self'")
 
 
 # ── The short host (SITES_SHORT_URL) ──────────────────────────────────────────
@@ -397,7 +411,8 @@ async def test_the_short_host_serves_pages_and_links_and_nothing_else(http, shor
     assert res.status_code == 200 and "Short and sweet" in res.text
     assert res.headers["content-security-policy"] == sites.SANDBOX
     assert (await http.head(path, headers=ON_SHORT)).status_code == 200
-    assert (await http.get(path, headers=ON_SITES)).status_code == 200  # the long address too
+    long = await http.get(path, headers=ON_SITES)
+    assert long.status_code == 200 and long.headers.raw == res.headers.raw
     confirm_list(lid)
     link = sites.shorten(lid, "https://example.com/far")
     res = await http.get(link["address"].removeprefix(SHORT), headers=ON_SHORT)

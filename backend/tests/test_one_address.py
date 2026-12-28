@@ -387,12 +387,17 @@ def test_origin_is_local_to_concurrent_requests_and_resets_on_error(single):
     asyncio.run(exercise())
 
 
-def test_a_trailing_slash_redirect_keeps_the_prefix(single):
-    res = single.get("/notes/api/config/", follow_redirects=False)
-    assert res.status_code == 307 and urlsplit(res.headers["location"]).path == "/notes/api/config"
+def test_a_trailing_slash_redirect_names_no_host_or_scheme(single):
+    # Behind a proxy the app sees http, and these addresses carry tokens.
+    made = lists.create_list()
+    page = urlsplit(sites.publish(made["list_id"], "Plans")["address"]).path
+    for path in ("/notes/api/config", "/api/config", "/link/" + made["agent_token"], "/signin/demo", page):
+        res = single.get(path + "/?a=1", follow_redirects=False)
+        assert res.status_code == 307 and res.headers["location"] == path + "?a=1", path
     assert single.get("/notes/api/config/").json()["app"] == "notes"
-    res = single.get("/api/config/", follow_redirects=False)
-    assert urlsplit(res.headers["location"]).path == "/api/config"
+    assert "Plans" in single.get(page + "/").text
+    for path in ("//evil.example/", "/notes//evil.example/", "/%2Fevil.example/"):
+        assert not single.get(path, follow_redirects=False).headers.get("location", "/").startswith("//")
 
 
 def test_a_short_link_cannot_point_at_a_short_address_on_the_main_host(single, monkeypatch):
@@ -412,6 +417,13 @@ def test_a_short_link_cannot_point_at_a_short_address_on_the_main_host(single, m
         # The apps' own paths, and anything deeper, are ordinary targets.
         for url in ("http://testserver/notes", "http://testserver/brain/app/connect"):
             assert c.post("/sites/api/app/sites/links", json={"url": url}).status_code == 200, url
+
+
+def test_an_app_on_its_own_https_host_sends_hsts_without_a_main_address(single, monkeypatch):
+    monkeypatch.setenv("SITES_BASE_URL", "https://sites.example")
+    res = single.get("/signin/demo", headers={"Host": "sites.example"})
+    assert res.headers["strict-transport-security"] == "max-age=31536000"
+    assert "strict-transport-security" not in single.get("/signin/demo").headers
 
 
 def test_another_apps_host_never_stands_in_for_the_main_address(single, monkeypatch):

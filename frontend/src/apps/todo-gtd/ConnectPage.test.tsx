@@ -205,12 +205,14 @@ describe('the email in Settings', () => {
     expect(host.textContent).not.toContain(NONE);
     expect(host.querySelector('[role="status"]')!.textContent).toBe(''); // the card already says it
     expect(input()).toBeNull();
+    expect(host.textContent).not.toContain('Changing your email signs you out on other devices.');
 
     // Another address: the form comes back, empty; saving none removes the email.
     await act(async () => {
       button('Use a different email').click();
     });
     expect(input().value).toBe('');
+    expect(host.textContent).toContain('Changing your email signs you out on other devices.');
     await save('');
     expect(api.setEmail).toHaveBeenLastCalledWith('');
     expect(host.textContent).toContain(NONE);
@@ -245,6 +247,7 @@ describe('the email in Settings', () => {
     expect(host.textContent).toContain('It holds up to 5,000 todos, 1,000 projects and 100 areas.');
     expect(host.textContent).not.toContain('Send again');
     expect(input().value).toBe('me@example.com');
+    expect(host.textContent).toContain('Changing your email signs you out on other devices.');
   });
 
   it('starts over when a confirmed list gets a new address', async () => {

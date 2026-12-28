@@ -579,6 +579,15 @@ router.include_router(links_router)
 account_router = APIRouter(prefix="/app", dependencies=[Depends(session_owner)])
 
 
+def _same_session_in(conn, request: Request, owner: int) -> str:
+    """The session's hash, read again under the write lock: a browser signed out while
+    its request waited changes no email, mints no link and signs nobody out."""
+    session = sessions.resolve_in(conn, request.cookies.get(sessions.COOKIE))
+    if session is None or session["list_id"] != owner:
+        raise HTTPException(status_code=401, detail="Not signed in", headers=_NO_STORE)
+    return session["token_hash"]
+
+
 @account_router.put("/email")
 def set_email(body: EmailUpdate, request: Request, background: BackgroundTasks, owner: int = Depends(session_owner)):
     """Set, change or clear ('') the list's email, all in one transaction. A new
@@ -593,9 +602,10 @@ def set_email(body: EmailUpdate, request: Request, background: BackgroundTasks, 
     email = _call(validate_email, body.email)
     token = None
     with db.transaction() as conn:
+        keep = _same_session_in(conn, request, owner)
         if not email:
             plan_routes.require_email_in(conn, owner)
-        stored, verified = lists.set_email_in(conn, owner, email)
+        stored, verified = lists.set_email_in(conn, owner, email, keep_hash=keep)
         existing, taken = [], []
         if (
             stored
@@ -655,7 +665,9 @@ def create_signin_link(request: Request, app: str | None = None, owner: int = De
         base = settings.app_url(app, request) if app in apps.APPS else ""
         if not base:
             raise HTTPException(status_code=404, detail="Not found", headers=_NO_STORE)
-    token, expires_at = signin.issue_link(owner)
+    with db.transaction() as conn:
+        _same_session_in(conn, request, owner)
+        token, expires_at = signin.issue_link_in(conn, owner)
     return {"url": f"{base}/signin/{token}", "expires_at": expires_at}
 
 
@@ -679,10 +691,12 @@ def sign_out(request: Request):
 
 
 @account_router.post("/signout-all")
-def sign_out_everywhere(owner: int = Depends(session_owner)):
+def sign_out_everywhere(request: Request, owner: int = Depends(session_owner)):
     """Sign every browser out of the list, this one included, and cancel its
     unspent sign-in links. The agent and capture links are untouched."""
-    sessions.revoke_all(owner)
+    with db.transaction() as conn:
+        _same_session_in(conn, request, owner)
+        sessions.revoke_all_in(conn, owner)
     return {"ok": True}
 
 
