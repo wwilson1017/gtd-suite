@@ -4,7 +4,7 @@ import pytest
 
 from backend import brain, db
 from backend.common import ValidationError
-from backend.tests.conftest import confirm_list
+from backend.tests.conftest import confirm_list, drop_text_triggers
 
 AI = "Claude"
 
@@ -157,6 +157,7 @@ def test_the_person_sets_a_memory_review_date_in_the_app(new_list):
 def test_migration_adds_the_columns_once(B):
     brain.remember(B, ["Kept"], AI)
     with db.transaction() as conn:
+        drop_text_triggers(conn)
         conn.execute("ALTER TABLE brains DROP COLUMN tidied_at")
         conn.execute("ALTER TABLE brain_memories DROP COLUMN review_on")
     db._migrate(db.get_db())

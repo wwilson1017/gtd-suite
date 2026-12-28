@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 import pytest
 from fastmcp.exceptions import ToolError
 
-from backend import backup, board_links, boards, db, keys, meetings, sites
+from backend import backup, board_links, boards, common, db, keys, meetings, sites
 from backend.common import NotFoundError, ValidationError
 from backend.tests.conftest import confirm_list, only, turn_on
 from backend.tests.test_mcp import call
@@ -395,6 +395,16 @@ def test_revoke_moves_the_store(lid):
     run(lid, "add_host", host=ODD)
     run(lid, "revoke_host", host=ODD)  # back, and revoked again: not taken for the retry
     assert list(check_pages(lid)["builders"]) == [ANA, "Ben"]
+
+
+def test_a_host_is_revoked_on_a_full_account(lid, monkeypatch):
+    create(lid)
+    old = state(lid)["builders"][ODD]
+    monkeypatch.setattr(common, "text_cap_for", lambda *args: 1)
+    with pytest.raises(ValidationError, match="total text limit"):
+        run(lid, "add_host", host="Cy")
+    run(lid, "revoke_host", host=ODD)
+    assert row(old)["status"] == "unpublished" and row(old)["fills"] is None
 
 
 @pytest.mark.parametrize("how", ["turned back on", "restored", "deleted"])

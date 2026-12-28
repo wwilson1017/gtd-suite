@@ -190,7 +190,7 @@ def seed(list_id: int) -> dict:
 def turn(list_id: int, on: bool) -> dict:
     """Off: archive every active sample project. On: restore the archived ones. Their
     contents stay as they were either way. Returns `state`."""
-    with db.transaction() as conn:
+    with db.transaction(check_text=on) as conn:
         if _state(conn, list_id) is None:
             raise ValidationError("This account has no sample projects.")
         conn.execute(

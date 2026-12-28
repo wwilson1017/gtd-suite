@@ -289,7 +289,7 @@ def update(list_id: int, note_id: int, fields: dict, version: int | None = None,
         sets["pinned"] = int(bool(fields["pinned"]))
     if "status" in fields:
         sets["status"] = _status(fields["status"])
-    with db.transaction() as conn:
+    with db.transaction(check_text=fields != {"status": "archived"}) as conn:
         note = _get(conn, list_id, note_id)
         if version is not None and version != note["version"]:
             raise ConflictError(

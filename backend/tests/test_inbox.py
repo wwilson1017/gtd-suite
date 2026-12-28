@@ -7,6 +7,7 @@ import pytest
 
 from backend import boards, common, db, inbox, recordings
 from backend.common import NotFoundError, ValidationError
+from backend.tests.conftest import drop_text_triggers
 from backend.tests.test_mcp import (  # noqa: F401 (fixtures)
     anyio_backend,
     app,
@@ -282,6 +283,7 @@ def test_step_10_adds_up_next_to_an_older_database(tmp_path, monkeypatch):
     boards.create_board(list_id, "Old")  # makes "me"
     db.close_db()
     conn = sqlite3.connect(tmp_path / "todo.db")
+    drop_text_triggers(conn)
     conn.execute("ALTER TABLE people DROP COLUMN up_next")
     conn.close()
     db.init_db()

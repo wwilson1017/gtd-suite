@@ -360,7 +360,7 @@ def set_status(brain_id: int, file_id: int, status: str) -> dict:
     """Archive a finished file, or bring an archived one back."""
     if status not in ("active", "archived"):
         raise ValidationError("status must be 'active' or 'archived'")
-    with db.transaction() as conn:
+    with db.transaction(check_text=status != "archived") as conn:
         row = _row(conn, brain_id, file_id)
         if row["status"] not in ("active", "archived"):
             raise NotFoundError(f"File not found: {file_id}")
@@ -391,7 +391,7 @@ def forget(brain_id: int, file_id: int) -> dict:
     version whose upload link has expired loses its bytes now. The rest wait an hour for
     the sweeper: a finish still copying, or a PUT on a live link, could otherwise write
     bytes back after the delete, with no row left to charge or find them."""
-    with db.transaction() as conn:
+    with db.transaction(check_text=False) as conn:
         path = _row(conn, brain_id, file_id)["path"]
         settled = conn.execute(
             f"SELECT id, object_key, staging_key FROM brain_files WHERE "
@@ -456,7 +456,7 @@ def sweep() -> int:
     if not on():
         return 0
     cutoff = common.to_iso(common.utcnow() - STALE)
-    with db.transaction() as conn:
+    with db.transaction(check_text=False) as conn:
         conn.execute(
             "UPDATE brain_files SET status = 'abandoned' WHERE status IN ('pending', 'finalizing') AND updated_at < ?",
             (cutoff,),

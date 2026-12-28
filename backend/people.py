@@ -152,7 +152,7 @@ def update(list_id: int, person_id: int, fields: dict) -> dict:
     unknown = sorted(set(fields) - FIELDS)
     if unknown:
         raise ValidationError(f"Unknown fields: {', '.join(unknown)}. Valid: {', '.join(sorted(FIELDS))}")
-    with db.transaction() as conn:
+    with db.transaction(check_text=fields != {"status": "archived"}) as conn:
         person = _row(conn, list_id, person_id)
         sets = {}
         if "name" in fields:

@@ -447,7 +447,7 @@ def _check_fields(fields: dict, valid_fields: frozenset = TODO_FIELDS) -> None:
 def update_todo(list_id: int, todo_id: int, fields: dict) -> dict | None:
     """Update one todo. Returns the updated todo, or None if not found."""
     _check_fields(fields)
-    with db.transaction() as conn:
+    with db.transaction(check_text=fields != {"status": "dropped"}) as conn:
         found = _apply_update(conn, list_id, int(todo_id), fields)
     return get_todo(list_id, todo_id) if found else None
 
@@ -473,7 +473,7 @@ def bulk_update(list_id: int, ids: list[int], fields: dict, *, all_or_nothing: b
         raise ValidationError("ids must be integers")
     updated: list[int] = []
     not_found: list[int] = []
-    with db.transaction() as conn:
+    with db.transaction(check_text=fields != {"status": "dropped"}) as conn:
         for todo_id in id_list:
             if _apply_update(conn, list_id, todo_id, fields):
                 updated.append(todo_id)
@@ -830,7 +830,7 @@ def update_area(list_id: int, area_id: int, fields: dict) -> dict | None:
     """Update one area (archive it with status 'dropped'). None if not found.
     Projects and todos keep pointing at an archived area."""
     _check_fields(fields, AREA_FIELDS)
-    with db.transaction() as conn:
+    with db.transaction(check_text=fields != {"status": "dropped"}) as conn:
         if not conn.execute("SELECT id FROM areas WHERE id = ? AND list_id = ?", (area_id, list_id)).fetchone():
             return None
         sets: list[str] = []
@@ -928,7 +928,7 @@ def create_project(
 
 def update_project(list_id: int, project_id: int, fields: dict) -> dict | None:
     _check_fields(fields, PROJECT_FIELDS)
-    with db.transaction() as conn:
+    with db.transaction(check_text=fields != {"status": "dropped"}) as conn:
         if not conn.execute("SELECT id FROM projects WHERE id = ? AND list_id = ?", (project_id, list_id)).fetchone():
             return None
         sets: list[str] = []

@@ -236,7 +236,7 @@ def update_rule(list_id: int, rule_id: int, fields: dict) -> dict:
     unknown = set(fields) - {"name", "trigger", "actions", "status"}
     if unknown:
         raise ValidationError(f"Unknown fields: {', '.join(sorted(unknown))}")
-    with db.transaction() as conn:
+    with db.transaction(check_text=fields != {"status": "archived"}) as conn:
         rule = conn.execute("SELECT * FROM rules WHERE id = ? AND list_id = ?", (rule_id, list_id)).fetchone()
         if rule is None:
             raise NotFoundError(f"Rule not found: {rule_id}")
@@ -344,7 +344,8 @@ def _run(list_id: int, rule: dict, card_ids: list[int]) -> int:
                 break
     finally:
         _running.reset(token)
-    with db.transaction() as conn:
+    # Exempt from the text limit: the run is over, and an unstamped one would run again each minute.
+    with db.transaction(check_text=False) as conn:
         conn.execute(
             "UPDATE rules SET runs = runs + ?, last_run_at = ?, last_error = ? WHERE id = ? AND list_id = ?",
             (done, common.now_iso(), error, rule["id"], list_id),
@@ -433,7 +434,7 @@ def due_tick(now: datetime.datetime | None = None) -> int:
             (list_id, rule["board_id"], until, rule["id"]),
         ).fetchall()
         for card in cards:
-            with db.transaction() as tx:
+            with db.transaction(check_text=False) as tx:
                 tx.execute(
                     "INSERT OR IGNORE INTO rule_fired (list_id, rule_id, card_id, key, created_at) "
                     "VALUES (?, ?, ?, ?, ?)",
@@ -491,7 +492,7 @@ def scheduled_tick(now: datetime.datetime | None = None) -> int:
             if not isinstance(e, ValidationError):
                 logger.exception("Scheduled rule %s failed", rule["id"])
             error = str(e) if isinstance(e, ValidationError) else "Something went wrong; it will run again next time."
-            with db.transaction() as conn:
+            with db.transaction(check_text=False) as conn:
                 conn.execute(
                     "UPDATE rules SET last_run_at = ?, last_error = ? WHERE id = ? AND list_id = ?",
                     (common.now_iso(), error, rule["id"], list_id),

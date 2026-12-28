@@ -275,6 +275,11 @@ the call budget charged; every other request goes to FastMCP untouched.
   the first-list claim, rotation and sign-in redemption. Every write goes through
   `db.transaction()`; a helper that must join a caller's transaction takes `conn` and ends in
   `_in` (`sessions.create_in`, `signin.issue_link_in`).
+- **Account text use** is bookkeeping. After migrations, `db._text_triggers` counts TEXT and
+  BLOB bytes in `apps.content_tables()`, including history. `db.transaction()` checks net growth
+  against `common.text_cap_for` and free disk space before commit, then settles all changes.
+  Archive-only writes, Forget, cleanup and operator repairs can settle without the checks.
+  Background jobs must isolate commit refusals by account.
 - **Nothing is deleted.** No DELETE routes, no delete functions in `service.py` or
   `lists.py`. Archiving is status `dropped`. `cleanup.py` is the one exception in the app
   and only touches lists with no content at all; `files.py`'s sweeper is the same kind: it

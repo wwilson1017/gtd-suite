@@ -27,7 +27,7 @@ from backend import (
     storage,
 )
 from backend.common import NotFoundError, ValidationError
-from backend.tests.conftest import confirm_list, turn_on
+from backend.tests.conftest import confirm_list, drop_text_triggers, turn_on
 from backend.tests.test_files import store as store, item
 from scripts import admin, restore_list
 
@@ -480,6 +480,7 @@ def test_restore_new_host_confirmed_expiry_and_inventory_not_snapshot(store, acc
 def test_migration_29_idempotent_and_old_body_size(account):
     page = sites.publish(account, "# body")
     with db.transaction() as conn:
+        drop_text_triggers(conn)
         conn.execute("DROP INDEX idx_sites_client_ref")
         for column in ("layout", "size", "client_ref"):
             conn.execute(f"ALTER TABLE sites DROP COLUMN {column}")
@@ -663,3 +664,15 @@ def test_restore_restarts_file_retention_even_before_the_next_sweep(store, accou
     assert sites.sweep_blobs() == 0
     freeze("2026-12-31T12:00:00")
     assert sites.sweep_blobs() == 1
+
+
+def test_text_refusal_at_manifest_commit(store, account, monkeypatch):
+    data = manifest({"index.html": b"Page"})
+    first = sites.sync(account, data, client_ref="pages")
+    assert store.put(first["missing"][0]["put"], b"Page") == 200
+    store.hooks["HEAD"] = lambda: monkeypatch.setattr(common, "text_cap_for", lambda *args: 0)
+    with pytest.raises(ValidationError, match="total text limit"):
+        sites.sync(account, data, client_ref="pages")
+    assert blob()["status"] == "pending"
+    assert not db.get_db().execute("SELECT 1 FROM site_files").fetchone()
+    assert sites.get_site(account, first["site"]["id"])["status"] == "unpublished"

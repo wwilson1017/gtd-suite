@@ -37,6 +37,7 @@ import sqlite3
 import string
 import threading
 import unicodedata
+from contextlib import suppress
 from datetime import date, datetime, timedelta, timezone
 from urllib.parse import unquote, urlsplit
 
@@ -551,7 +552,10 @@ def update(
         # lock; the write below checks them again. The hash itself runs outside the lock.
         _may_lock(db.get_db(), list_id, _row(db.get_db(), list_id, site_id, kind))
         hashed = _hash_password(password)
-    with db.transaction() as conn:
+    with db.transaction(
+        check_text=status != "unpublished"
+        or any(v is not None for v in (content, fmt, title, password, note, folder, data, expires, short_name))
+    ) as conn:
         return _update_in(
             conn,
             list_id,
@@ -1139,7 +1143,7 @@ def short_name_grace() -> None:
     """Stamp the first observed lapse; restore a level to keep the name, otherwise free it."""
     if not settings.open_signup():
         return
-    with db.transaction() as conn:
+    with db.transaction(check_text=False) as conn:
         now = common.now_iso()
         until = common.to_iso(common.utcnow() + timedelta(days=30))
         for row in conn.execute(
@@ -1483,7 +1487,7 @@ def read_data(list_id: int, site_id: int, since=0, limit=100, *, before=None, br
     if not browser:
         cutoff = common.to_iso(common.utcnow() - timedelta(seconds=30))
         if row["data_read_at"] is None or row["data_read_at"] <= cutoff:
-            with db.transaction() as conn:
+            with suppress(db.TextLimit), db.transaction() as conn:
                 conn.execute(
                     "UPDATE sites SET data_read_at = ? WHERE id = ? AND list_id = ? "
                     "AND (data_read_at IS NULL OR data_read_at <= ?)",
@@ -1764,7 +1768,7 @@ _DUE = (
 
 def expire_due() -> int:
     """Take down sites due by owner request, retaining their deadline and content."""
-    with db.transaction() as conn:
+    with db.transaction(check_text=False) as conn:
         return conn.execute(_DUE, (common.now_iso(),)).rowcount
 
 
@@ -1777,7 +1781,8 @@ def flush_views() -> int:
     if not pending:
         return 0
     try:
-        with db.transaction() as conn:
+        # At most a row per site and day, pruned: a full account still counts its views.
+        with db.transaction(check_text=False) as conn:
             conn.executemany(
                 "UPDATE sites SET views = views + ? WHERE id = ?", [(n, site_id) for site_id, n in pending.items()]
             )
@@ -2257,7 +2262,7 @@ def sweep_blobs() -> int:
     referenced = (
         "EXISTS (SELECT 1 FROM site_files f WHERE f.list_id = site_blobs.list_id AND f.sha256 = site_blobs.sha256)"
     )
-    with db.transaction() as conn:
+    with db.transaction(check_text=False) as conn:
         conn.execute(f"UPDATE site_blobs SET unref_since = NULL WHERE status = 'active' AND {referenced}")
         conn.execute(
             f"UPDATE site_blobs SET unref_since = ? WHERE status = 'active' AND unref_since IS NULL "

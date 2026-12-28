@@ -409,7 +409,7 @@ def _archive_missing(brain_id, entries, source, by, label, report):
             missing.append(("file", dict(file)))
     kwargs = {"by": by, "pass_label": label, "reason": "Import Markdown"}
     for offset in range(0, len(missing), CHUNK):
-        with db.transaction() as conn:
+        with db.transaction(check_text=False) as conn:
             for kind, item in missing[offset : offset + CHUNK]:
                 if kind == "page":
                     brain.write_page_in(

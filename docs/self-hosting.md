@@ -74,6 +74,18 @@ Only two matter for most people: a persistent `DATA_DIR`, and `PUBLIC_BASE_URL`.
 Keep open and click tracking **off** on the Resend domain (the default), so sign-in links
 don't pass through a third party.
 
+## Account text limits
+
+With open signup, each account can store 25 MB before email confirmation, 250 MB
+when confirmed without a level, 1 GB on Pro or 3 GB on Max. The default
+`FREE_MAX=true` gives confirmed accounts 3 GB. A single-list server has no total text cap.
+
+The total counts text and binary fields in SQLite content across all apps, including
+archives, Brain and Sites history, and file metadata. File contents in the bucket
+have a separate quota. On every server, writes that grow the total also need at least
+5% of the database volume free or 2 GB, whichever is smaller. Reads, sign-in,
+archiving, page deletion and Forget remain available.
+
 ## Files
 
 Common Brain's files and Simple Sites' file sites live in an S3-compatible bucket, never

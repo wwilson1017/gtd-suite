@@ -47,7 +47,7 @@ def test_a_failed_write_keeps_its_counts_for_the_next_minute(acct, monkeypatch):
     real = db.transaction
 
     @contextlib.contextmanager
-    def broken():
+    def broken(**_):
         raise RuntimeError("disk full")
         yield  # pragma: no cover
 
@@ -64,9 +64,9 @@ def test_views_counted_during_a_write_are_not_lost(acct, monkeypatch):
     real = db.transaction
 
     @contextlib.contextmanager
-    def busy():
+    def busy(**kwargs):
         sites.count_view(shown["id"])  # a visitor opens the page mid-write
-        with real() as conn:
+        with real(**kwargs) as conn:
             yield conn
 
     monkeypatch.setattr(db, "transaction", busy)

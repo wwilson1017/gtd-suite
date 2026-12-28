@@ -26,7 +26,7 @@ follows (onboard_script, curate).
 
 # simplification: one FTS index for every account, filtered after the match — fine at this size; per-account rowid ranges or a brain_id column if it slows
 # simplification: a page version stores the whole body — fine at these caps; diffs if history outgrows the disk
-# simplification: archived items don't count toward the caps (archiving makes room), so rows can grow past them — bounded by the write limits; count them too if that is abused
+# Archived items count toward the text limit but leave room under the active item caps.
 """
 
 import bisect
@@ -36,6 +36,7 @@ import json
 import re
 import zipfile
 from collections import Counter
+from contextlib import suppress
 from typing import cast
 
 from backend.plans import caps as plan_caps
@@ -807,7 +808,9 @@ def update_memory(
     reason: str = "",
     review_on=None,
 ) -> dict:
-    with db.transaction() as conn:
+    with db.transaction(
+        check_text=status != "archived" or text is not None or locked is not None or review_on is not None
+    ) as conn:
         return update_memory_in(
             conn,
             brain_id,
@@ -854,7 +857,8 @@ def update_memory_in(
         raise ValidationError("Only the person can lock or unlock a memory, in Common Brain.")
     memory = _memory(conn, brain_id, memory_id)
     _policy_in(conn, brain_id, by)
-    _writer_in(conn, brain_id, by)
+    if status != "archived" or memory["status"] != status or any(v is not None for v in (text, locked, review_on)):
+        _writer_in(conn, brain_id, by)
     if by != YOU and memory["locked"]:
         raise ValidationError(
             "That memory is locked: only the person can change it. Ask them to, in Common Brain. Nothing was changed."
@@ -1113,7 +1117,9 @@ def write_page(
     pass_label: str = "",
     reason: str = "",
 ) -> dict:
-    with db.transaction() as conn:
+    with db.transaction(
+        check_text=status != "archived" or any(v is not None for v in (body, title, fmt, move_to))
+    ) as conn:
         return write_page_in(
             conn,
             brain_id,
@@ -1159,7 +1165,6 @@ def write_page_in(
     this write's transaction, so no write returns its body or strips its flag."""
     path = path_of(path)
     _policy_in(conn, brain_id, by, path, path_of(move_to) if move_to else path)
-    _writer_in(conn, brain_id, by)
     if restricted:
         for p in (path, path_of(move_to) if move_to else None):
             if (
@@ -1173,6 +1178,14 @@ def write_page_in(
         page = _page_row(conn, brain_id, path=path)
     except NotFoundError:
         page = None
+    # An archive retry leaves the item and the list of writers unchanged.
+    if (
+        status != "archived"
+        or not page
+        or page["status"] != status
+        or any(v is not None for v in (body, title, fmt, move_to))
+    ):
+        _writer_in(conn, brain_id, by)
     if expected_id is not None and (page is None or page["id"] != expected_id):
         raise ConflictError("This page moved or was forgotten; read again.")
     if page is None:
@@ -1255,7 +1268,7 @@ def update_page(
     turn `confidential` off (as it would be stored, secrets blanked) is refused unless
     `allow_visible`: a half-edited frontmatter block must not show the page to every key.
     A stale version is a 409 first, so a confirmation is only asked of the current page."""
-    with db.transaction() as conn:
+    with db.transaction(check_text=fields != {"status": "archived"}) as conn:
         page = _page_row(conn, brain_id, page_id)
         body = fields.get("body")
         if (
@@ -1464,7 +1477,7 @@ def forget(brain_id: int, kind: str, item_id: int) -> dict:
     removed. Browser only (brain_routes.py); never reachable from the agent link.
     Snapshots (backup.py) age out on their own schedule."""
     _kind(kind)
-    with db.transaction() as conn:
+    with db.transaction(check_text=False) as conn:
         table = "brain_memories" if kind == "memory" else "brain_pages"
         if not conn.execute(f"SELECT 1 FROM {table} WHERE id = ? AND brain_id = ?", (item_id, brain_id)).fetchone():
             raise NotFoundError(f"Not found: {item_id}")
@@ -1638,15 +1651,16 @@ def search(
         ).fetchone()
     ):
         # simplification: a blended link's misses go to its first brain
-        with db.transaction() as w:
-            w.execute(
-                "INSERT INTO brain_misses (list_id, brain_id, query, by, at) VALUES (?, ?, ?, ?, ?)",
-                (_list_of(w, ids[0]), ids[0], " ".join(words)[:300], by, common.now_iso()),
-            )
-        if not pg:
-            found["miss"] = (
-                "Nothing in the brain. Logged as a miss for the next tidy. If the person tells you, save it."
-            )
+        with suppress(db.TextLimit):
+            with db.transaction() as w:
+                w.execute(
+                    "INSERT INTO brain_misses (list_id, brain_id, query, by, at) VALUES (?, ?, ?, ?, ?)",
+                    (_list_of(w, ids[0]), ids[0], " ".join(words)[:300], by, common.now_iso()),
+                )
+            if not pg:
+                found["miss"] = (
+                    "Nothing in the brain. Logged as a miss for the next tidy. If the person tells you, save it."
+                )
     return found
 
 
@@ -1813,7 +1827,10 @@ def start(brain_id: int, by: str, apps_on: list[str], *, restricted: bool = Fals
     `restricted` (a folder-limited key): no confidential page, and no catch-up, which
     reads old versions; nor the set-up and the tidy, which it cannot call."""
     by = by or UNKNOWN_AI
-    with db.transaction() as conn:
+    conn = db.get_db()
+    seen = nudge = None
+    # A visit stamp is optional when the account cannot grow.
+    with suppress(db.TextLimit), db.transaction():
         # The last visit before this one: a first visit has none, so no catch-up.
         seen = conn.execute(
             "SELECT last_seen_at, onboarded_at FROM brain_ais WHERE brain_id = ? AND name = ?", (brain_id, by)
@@ -1824,17 +1841,16 @@ def start(brain_id: int, by: str, apps_on: list[str], *, restricted: bool = Fals
                 "UPDATE brain_ais SET last_seen_at = ? WHERE brain_id = ? AND name = ?",
                 (common.now_iso(), brain_id, by),
             )
-        plan = _plan(conn, brain_id)
         nudge = None if joined else _email_nudge(conn, brain_id, by)
-        others = [
-            r["name"]
-            for r in conn.execute("SELECT name FROM brain_ais WHERE brain_id = ? AND name != ?", (brain_id, by))
-        ]
-        n_files = conn.execute(
-            "SELECT COUNT(*) FROM brain_files WHERE brain_id = ? AND status = 'active'", (brain_id,)
-        ).fetchone()[0]
-        # The caps are the account's, so fullness is too.
-        n_mems, n_pages = _count(conn, "brain_memories", brain_id), _count(conn, "brain_pages", brain_id)
+    plan = _plan(conn, brain_id)
+    others = [
+        r["name"] for r in conn.execute("SELECT name FROM brain_ais WHERE brain_id = ? AND name != ?", (brain_id, by))
+    ]
+    n_files = conn.execute(
+        "SELECT COUNT(*) FROM brain_files WHERE brain_id = ? AND status = 'active'", (brain_id,)
+    ).fetchone()[0]
+    # The caps are the account's, so fullness is too.
+    n_mems, n_pages = _count(conn, "brain_memories", brain_id), _count(conn, "brain_pages", brain_id)
     mems, all_pages = memories(brain_id), pages(brain_id, restricted=restricted)
     recent = sorted(all_pages, key=lambda p: p["updated_at"], reverse=True)[:8]
     shown, left = _core(mems)
@@ -2077,7 +2093,7 @@ def curate(
     until = common.to_iso(now)
     # simplification: stamped when the tidy starts (there is no finish call), as Todo's weekly review is
     if stamp:
-        with db.transaction() as conn:
+        with suppress(db.TextLimit), db.transaction() as conn:
             # Only a caller that can write here tidies: the person, or one of the brain's AIs.
             if by == YOU or _join_in(conn, brain_id, by, write=False):
                 conn.execute(

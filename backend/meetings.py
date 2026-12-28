@@ -598,7 +598,8 @@ def run(list_id: int, action, *, client_ref=None, template=None, hosts=None, hos
     names = _hosts(hosts) if "hosts" in takes else []
     who = _host(host) if "host" in takes else ""
     asked = hashlib.sha256(json.dumps([template, names, renamed], sort_keys=True).encode()).hexdigest()
-    with db.transaction() as conn:
+    # Taking a host's access away works on a full account too.
+    with db.transaction(check_text=action != "revoke_host") as conn:
         row = conn.execute("SELECT * FROM meetings WHERE list_id = ? AND client_ref = ?", (list_id, ref)).fetchone()
         _need(action == "create" or row is not None, f"No meeting {ref!r}: action 'get' lists them.")
         work = _Work(conn, list_id, client, row, title=template.get("title", "") if isinstance(template, dict) else "")
